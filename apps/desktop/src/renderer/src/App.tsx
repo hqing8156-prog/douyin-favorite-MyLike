@@ -403,6 +403,12 @@ export function App() {
               likesLibrary.setSearch(author)
               setTab('library')
             }}
+            openPeriod={(year, month) => {
+              likesLibrary.resetFilters()
+              likesLibrary.setYear(year)
+              likesLibrary.setMonth(month)
+              setTab('library')
+            }}
           />
         )}
         {(tab === 'faq' || tab === 'guide') && <HelpPage kind={tab} />}

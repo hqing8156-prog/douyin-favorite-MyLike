@@ -604,7 +604,24 @@ export function Player({
     node?.addEventListener('wheel', wheel, { passive: false })
     return () => node?.removeEventListener('wheel', wheel)
   }, [])
-  const hasContent = article ? !!media : !!source || !!slide
+  const hasContent = article ? !!media : !!source || !!slide,
+    unavailable = !!(error || mediaError),
+    captionVisible = !article && (unavailable || (media && hasContent)),
+    // With a cached cover the notice moves into the caption band so the cover
+    // stays unobstructed; without one it stays centered on the stage.
+    noticeInCaption = !!unavailableCover && captionVisible,
+    playbackNotice = (
+      <>
+        <h2>暂时无法播放</h2>
+        <p>{error || mediaError}</p>
+        <div className="panel-actions">
+          <button title="刷新播放地址" onClick={retryMedia}>
+            刷新地址重试
+          </button>
+          <button onClick={login}>打开登录 / 验证</button>
+        </div>
+      </>
+    )
   return (
     <section
       ref={stage}
@@ -660,16 +677,9 @@ export function Player({
               <h2>正在获取播放地址</h2>
             </div>
           )}
-          {(error || mediaError) && (
-            <div className={`stage-message${unavailableCover ? ' is-unavailable' : ''}`} role="alert">
-              <h2>暂时无法播放</h2>
-              <p>{error || mediaError}</p>
-              <div className="panel-actions">
-                <button title="刷新播放地址" onClick={retryMedia}>
-                  刷新地址重试
-                </button>
-                <button onClick={login}>打开登录 / 验证</button>
-              </div>
+          {unavailable && !noticeInCaption && (
+            <div className="stage-message" role="alert">
+              {playbackNotice}
             </div>
           )}
           {media && !hasContent && (
@@ -863,7 +873,10 @@ export function Player({
               </button>
             </>
           )}
-          {!article && media && hasContent && !mediaError && (
+          {/* Author and caption stay readable even when the work itself can no
+              longer be played; they come from the stored work when the detail
+              request failed. */}
+          {captionVisible && (
             <MediaCaption
               author={captionAuthor}
               authorId={captionAuthorId}
@@ -878,6 +891,7 @@ export function Player({
               hint="展开 / 收起文案"
               openAuthor={openAuthor}
               copyAuthor={copyAuthor}
+              notice={noticeInCaption ? playbackNotice : undefined}
             />
           )}
           {gallery && media && (

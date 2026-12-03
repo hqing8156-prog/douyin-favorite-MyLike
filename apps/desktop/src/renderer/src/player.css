@@ -298,7 +298,8 @@
   color: var(--accent);
 }
 /* A work that can no longer be read keeps its cached cover on stage instead of
-   a blank screen; the status bar at the bottom carries the explanation. */
+   a blank screen. The notice joins the caption band so it sits just above the
+   author and the cover stays unobstructed. */
 .unavailable-backdrop {
   position: absolute;
   z-index: 0;
@@ -327,20 +328,25 @@
   pointer-events: none;
   user-select: none;
 }
-.stage-message.is-unavailable {
-  inset: auto 0 0;
-  width: 100%;
-  max-width: none;
+.caption-notice {
+  display: flex;
+  flex-direction: column;
   align-items: flex-start;
-  text-align: left;
   gap: 10px;
-  padding: 88px 28px 24px;
-  background: linear-gradient(to bottom, #0d0d1200 0%, #0d0d12d9 55%, #0d0d12f2 100%);
+  width: min(560px, 100%);
+  margin-bottom: 16px;
+  pointer-events: auto;
+  text-align: left;
 }
-.stage-message.is-unavailable h2 {
+.caption-notice h2 {
   font-size: 19px;
 }
-.stage-message.is-unavailable .panel-actions {
+.caption-notice p {
+  font-size: 12px;
+  line-height: 1.9;
+  color: #c5c5cf;
+}
+.caption-notice .panel-actions {
   justify-content: flex-start;
   margin-top: 2px;
 }
@@ -487,6 +493,11 @@
   background: linear-gradient(transparent, #0009);
   pointer-events: none;
   text-shadow: 0 1px 5px #0008;
+}
+/* The unreadable-work notice makes the caption band taller, so the scrim needs
+   to reach further up for the explanation to stay legible. */
+.media-caption.has-notice {
+  background: linear-gradient(to bottom, transparent 0%, #00000059 12%, #000000b3 45%, #000000e6 100%);
 }
 .caption-author {
   display: flex;

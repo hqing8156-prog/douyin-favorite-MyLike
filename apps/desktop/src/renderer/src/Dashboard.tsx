@@ -1,5 +1,6 @@
-import { useLayoutEffect, useRef, type UIEvent } from 'react'
+import { useEffect, useLayoutEffect, useRef, useState, type UIEvent } from 'react'
 import {
+  ArrowLeft,
   ArrowRight,
   Film,
   Heart,
@@ -20,6 +21,7 @@ import './dashboard-extra.css'
 import { formatBytes as size } from './format'
 import { cachedCoverUrl } from './CoverImage'
 import { BrandMark } from './BrandMark'
+import { call } from './api'
 
 type Props = {
   account: Account | undefined
@@ -31,6 +33,8 @@ type Props = {
   play: (work?: Work) => void
   resume: () => void
   searchAuthor: (author: string) => void
+  /** Opens the likes list filtered to a publication year, optionally a month. */
+  openPeriod: (year: number, month: number | null) => void
 }
 const number = (value: number | undefined) => (value === undefined ? '—' : value.toLocaleString('zh-CN'))
 
@@ -55,7 +59,8 @@ export function Dashboard({
   add,
   play,
   resume,
-  searchAuthor
+  searchAuthor,
+  openPeriod
 }: Props) {
   const data = overview.data
   const playback = snapshot?.playback && !snapshot.playback.completed ? snapshot.playback : null
@@ -83,6 +88,53 @@ export function Dashboard({
     list.scrollTop = scrollMemory.authors
   }, [data])
 
+  /**
+   * 左键点年份柱跳到喜欢列表并按年筛选；右键则原地切换到该年的月份分布。
+   * 月份数据按需向后端请求，不阻塞仪表盘首次加载；月份柱左右键都在喜欢列表中筛选年月。
+   */
+  const accountId = account?.id ?? null
+  const [selectedYear, setSelectedYear] = useState<number | null>(null)
+  const [months, setMonths] = useState<{
+    year: number
+    items: { month: number; count: number }[]
+  } | null>(null)
+  const [monthsLoading, setMonthsLoading] = useState(false)
+  const [monthsError, setMonthsError] = useState('')
+  const [monthsRetry, setMonthsRetry] = useState(0)
+
+  useEffect(() => {
+    setSelectedYear(null)
+  }, [accountId])
+
+  // `data` 变化代表重新统计或收录更新，月份分布需要跟着刷新。
+  useEffect(() => {
+    if (selectedYear === null || !accountId) {
+      setMonths(null)
+      setMonthsError('')
+      setMonthsLoading(false)
+      return
+    }
+    let current = true
+    setMonthsLoading(true)
+    setMonthsError('')
+    void call(window.mylike.invoke('libraryOverview', { accountId, year: selectedYear }))
+      .then((next) => {
+        if (current) setMonths({ year: selectedYear, items: next.months ?? [] })
+      })
+      .catch((error) => {
+        if (current) {
+          setMonths(null)
+          setMonthsError(error instanceof Error ? error.message : '月份数据读取失败')
+        }
+      })
+      .finally(() => {
+        if (current) setMonthsLoading(false)
+      })
+    return () => {
+      current = false
+    }
+  }, [selectedYear, accountId, monthsRetry, data])
+
   const rememberPage = (event: UIEvent<HTMLDivElement>) => {
     scrollMemory.page = event.currentTarget.scrollTop
   }
@@ -98,6 +150,10 @@ export function Dashboard({
     scrollMemory.anchor = anchor?.dataset.authorId ?? null
     scrollMemory.anchorDelta = anchor ? node.scrollTop - anchor.offsetTop : 0
   }
+
+  const currentMonths = months?.year === selectedYear ? months.items : []
+  const monthCount = (month: number) => currentMonths.find((item) => item.month === month)?.count ?? 0
+  const maxMonthCount = Math.max(1, ...currentMonths.map((item) => item.count))
 
   if (!account)
     return (
@@ -231,38 +287,131 @@ export function Dashboard({
           <div className="dashboard-section-title">
             <TrendingUp size={16} />
             <h2>收录足迹</h2>
-            <span>按作品发布年份</span>
+            <span>{selectedYear === null ? '按作品发布年份' : `${selectedYear} 年 · 按发布月份`}</span>
+            {selectedYear !== null && (
+              <button className="text-action" onClick={() => setSelectedYear(null)}>
+                <ArrowLeft size={13} />
+                返回年份
+              </button>
+            )}
           </div>
           {data ? (
-            <div
-              className="collection-chart"
-              role="img"
-              aria-label={
-                data.years.length
-                  ? data.years.map((item) => `${item.year ?? '未知年份'}：${item.count} 条`).join('，')
-                  : '暂无收录作品'
-              }
-            >
-              {data.years.map((item) => (
-                <div
-                  className="chart-column"
-                  key={item.year ?? 'unknown'}
-                  tabIndex={0}
-                  title={`${item.year ?? '未知年份'} · ${item.count} 条`}
-                >
-                  <strong>{number(item.count)}</strong>
-                  <div>
-                    <i
-                      style={{
-                        height: `${Math.max(4, (100 * item.count) / Math.max(1, ...data.years.map((v) => v.count)))}%`
+            selectedYear === null ? (
+              <div
+                className="collection-chart"
+                role="group"
+                aria-label={
+                  data.years.length
+                    ? data.years.map((item) => `${item.year ?? '未知年份'}：${item.count} 条`).join('，')
+                    : '暂无收录作品'
+                }
+              >
+                {data.years.map((item) => {
+                  const year = item.year
+                  return (
+                    <div
+                      className={`chart-column${year === null ? '' : ' is-drillable'}`}
+                      key={year ?? 'unknown'}
+                      tabIndex={year === null ? undefined : 0}
+                      role={year === null ? undefined : 'button'}
+                      aria-label={
+                        year === null
+                          ? undefined
+                          : `${year} 年，${item.count} 条。左键在喜欢中筛选，右键查看各月收录`
+                      }
+                      title={
+                        year === null
+                          ? `未知年份 · ${item.count} 条`
+                          : `左键：在喜欢中筛选 ${year} 年；右键：查看 ${year} 年各月收录`
+                      }
+                      onClick={year === null ? undefined : () => openPeriod(year, null)}
+                      onContextMenu={
+                        year === null
+                          ? undefined
+                          : (event) => {
+                              event.preventDefault()
+                              setSelectedYear(year)
+                            }
+                      }
+                      onKeyDown={
+                        year === null
+                          ? undefined
+                          : (event) => {
+                              if (event.key === 'ContextMenu' || (event.key === 'Enter' && event.shiftKey)) {
+                                event.preventDefault()
+                                setSelectedYear(year)
+                              } else if (event.key === 'Enter' || event.key === ' ') {
+                                event.preventDefault()
+                                openPeriod(year, null)
+                              }
+                            }
+                      }
+                    >
+                      <strong>{number(item.count)}</strong>
+                      <div>
+                        <i
+                          style={{
+                            height: `${Math.max(4, (100 * item.count) / Math.max(1, ...data.years.map((v) => v.count)))}%`
+                          }}
+                        />
+                      </div>
+                      <span>{year ?? '未知'}</span>
+                    </div>
+                  )
+                })}
+                {!data.years.length && <div className="recent-empty">暂无收录作品</div>}
+              </div>
+            ) : monthsError ? (
+              <div className="recent-empty" role="alert">
+                月份数据读取失败：{monthsError}
+                <button className="text-action" onClick={() => setMonthsRetry((value) => value + 1)}>
+                  重试
+                </button>
+              </div>
+            ) : monthsLoading && months?.year !== selectedYear ? (
+              <div className="recent-empty">正在读取 {selectedYear} 年各月收录…</div>
+            ) : (
+              <div
+                className="collection-chart is-monthly"
+                role="group"
+                aria-label={Array.from(
+                  { length: 12 },
+                  (_, index) => `${index + 1} 月：${monthCount(index + 1)} 条`
+                ).join('，')}
+              >
+                {Array.from({ length: 12 }, (_, index) => {
+                  const month = index + 1
+                  const count = monthCount(month)
+                  return (
+                    <div
+                      className="chart-column is-navigable"
+                      key={month}
+                      tabIndex={0}
+                      role="button"
+                      aria-label={`${selectedYear} 年 ${month} 月，${count} 条。左键或右键在喜欢中筛选`}
+                      title={`${selectedYear} 年 ${month} 月 · ${count} 条；左键或右键：在喜欢中筛选 ${selectedYear} 年 ${month} 月`}
+                      onClick={() => openPeriod(selectedYear, month)}
+                      onContextMenu={(event) => {
+                        event.preventDefault()
+                        openPeriod(selectedYear, month)
                       }}
-                    />
-                  </div>
-                  <span>{item.year ?? '未知'}</span>
-                </div>
-              ))}
-              {!data.years.length && <div className="recent-empty">暂无收录作品</div>}
-            </div>
+                      onKeyDown={(event) => {
+                        if (event.key === 'Enter' || event.key === ' ' || event.key === 'ContextMenu') {
+                          event.preventDefault()
+                          openPeriod(selectedYear, month)
+                        }
+                      }}
+                    >
+                      <strong>{number(count)}</strong>
+                      <div>
+                        <i style={{ height: `${Math.max(4, (100 * count) / maxMonthCount)}%` }} />
+                      </div>
+                      <span>{month}月</span>
+                    </div>
+                  )
+                })}
+              </div>
+            )
           ) : (
             <div className="recent-empty">正在读取收录记录…</div>
           )}

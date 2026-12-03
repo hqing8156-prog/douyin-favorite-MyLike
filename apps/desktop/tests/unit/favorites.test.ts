@@ -382,6 +382,13 @@ it('counts publication years once per account work across likes and favorites, i
     { year: null, count: 1 }
   ])
   expect(overview.years.reduce((sum, item) => sum + item.count, 0)).toBe(overview.total)
+  expect(store.call('libraryOverview', { accountId: 'a', year: 2023 }).months).toEqual([
+    { month: 11, count: 1 }
+  ])
+  expect(store.call('libraryOverview', { accountId: 'a', year: 2020 }).months).toEqual([
+    { month: 1, count: 1 }
+  ])
+  expect(store.call('libraryOverview', { accountId: 'a' }).months).toBeUndefined()
   expect(store.call('libraryOverview', { accountId: 'b' }).years).toEqual([
     { year: 2023, count: 2 },
     { year: 2020, count: 1 }

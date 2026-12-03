@@ -233,7 +233,10 @@ export const commands = {
   }),
   stopRequest: z.object({}),
   query: querySchema,
-  libraryOverview: z.object({ accountId: idSchema }),
+  libraryOverview: z.object({
+    accountId: idSchema,
+    year: z.number().int().min(2000).max(2200).optional()
+  }),
   matchingIds: filterSchema,
   deleteLocal: z.object({ accountId: idSchema, workIds: z.array(workIdSchema).min(1).max(100000) }),
   unlikeStart: z.object({
@@ -439,6 +442,8 @@ export interface LibraryOverview {
   overlap: number
   folders: number
   years: { year: number | null; count: number }[]
+  /** Monthly breakdown for `year` when the overview is requested for one year. */
+  months?: { month: number; count: number }[]
   authors: {
     authorId: string
     name: string

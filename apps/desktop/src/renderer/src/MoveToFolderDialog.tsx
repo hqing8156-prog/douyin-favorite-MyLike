@@ -73,6 +73,12 @@ export function MoveToFolderDialog({
     ? sortedTargets.filter((folder) => folder.title.toLocaleLowerCase().includes(normalizedSearch))
     : sortedTargets
   const moving = busy || submitting || creatingFolder
+  // Seeding "keep" checkboxes must happen once. Creating a folder mutates
+  // `targets`, so a re-run keyed on the folder list would wipe the user's
+  // selections (including the newly created folder).
+  const selectionInitialized = useRef(false)
+  const targetsRef = useRef(targets)
+  targetsRef.current = targets
 
   useEffect(() => {
     try {
@@ -90,10 +96,17 @@ export function MoveToFolderDialog({
         if (current) {
           const counts = Object.fromEntries(rows.map((row) => [row.folderId, row.count]))
           setExistingCounts(counts)
-          if (!addOnly)
-            setSelectedIds(
-              targets.filter((folder) => (counts[folder.id] ?? 0) > 0).map((folder) => folder.id)
-            )
+          if (!addOnly && !selectionInitialized.current) {
+            selectionInitialized.current = true
+            setSelectedIds((ids) => [
+              ...new Set([
+                ...targetsRef.current
+                  .filter((folder) => (counts[folder.id] ?? 0) > 0)
+                  .map((folder) => folder.id),
+                ...ids
+              ])
+            ])
+          }
         }
       },
       (error: unknown) => {
@@ -106,7 +119,7 @@ export function MoveToFolderDialog({
     return () => {
       current = false
     }
-  }, [accountId, workIds, targets, addOnly])
+  }, [accountId, workIds, addOnly])
 
   const submit = async () => {
     if (!existingCounts || membershipError || moving) return
@@ -177,38 +190,49 @@ export function MoveToFolderDialog({
         event.preventDefault()
         if (!moving) cancel()
       }}
+      onClick={(event) => {
+        // Match the playback favorite dialog: a click outside the dialog box
+        // cancels the batch change. Native modals report the backdrop click on
+        // the dialog element itself, so verify the pointer is outside the rect.
+        const element = dialog.current
+        if (!element || moving || event.target !== event.currentTarget) return
+        const rect = element.getBoundingClientRect()
+        if (
+          event.clientX < rect.left ||
+          event.clientX > rect.right ||
+          event.clientY < rect.top ||
+          event.clientY > rect.bottom
+        )
+          cancel()
+      }}
     >
       <header className="favorite-dialog-heading">
         <h2 id="move-folder-title">{addOnly ? '添加到收藏夹' : '移动到其他收藏夹'}</h2>
-        {addOnly && (
-          <>
-            <button
-              type="button"
-              className="favorite-search-trigger"
-              aria-label={searchOpen ? '关闭收藏夹搜索' : '搜索收藏夹'}
-              aria-pressed={searchOpen}
-              disabled={moving}
-              onClick={() => {
-                if (searchOpen) setFolderSearch('')
-                setSearchOpen(!searchOpen)
-              }}
-            >
-              <Search size={16} />
-            </button>
-            <button
-              type="button"
-              className="favorite-create-trigger"
-              disabled={moving}
-              onClick={() => {
-                setCreating((value) => !value)
-                setCreateError('')
-              }}
-            >
-              <PlusCircle size={16} />
-              新建
-            </button>
-          </>
-        )}
+        <button
+          type="button"
+          className="favorite-search-trigger"
+          aria-label={searchOpen ? '关闭收藏夹搜索' : '搜索收藏夹'}
+          aria-pressed={searchOpen}
+          disabled={moving}
+          onClick={() => {
+            if (searchOpen) setFolderSearch('')
+            setSearchOpen(!searchOpen)
+          }}
+        >
+          <Search size={16} />
+        </button>
+        <button
+          type="button"
+          className="favorite-create-trigger"
+          disabled={moving}
+          onClick={() => {
+            setCreating((value) => !value)
+            setCreateError('')
+          }}
+        >
+          <PlusCircle size={16} />
+          新建
+        </button>
         <button
           type="button"
           className="favorite-close"
@@ -229,7 +253,7 @@ export function MoveToFolderDialog({
             : '云端写回已开启：会先加入所选收藏夹，再移除取消勾选的收藏夹。'
           : '云端写回已关闭，本次调整只记录在本机，抖音云端收藏夹不变。'}
       </p>
-      {searchOpen && addOnly && (
+      {searchOpen && (
         <FavoriteFolderSearchField
           value={folderSearch}
           onChange={setFolderSearch}
@@ -237,7 +261,7 @@ export function MoveToFolderDialog({
           disabled={moving}
         />
       )}
-      {creating && addOnly && (
+      {creating && (
         <FavoriteFolderCreateForm
           name={folderName}
           onNameChange={setFolderName}

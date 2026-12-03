@@ -197,7 +197,7 @@ export interface Inputs {
     preserveCheckpoint?: boolean
   }
   query: Query
-  libraryOverview: { accountId: string }
+  libraryOverview: { accountId: string; year?: number }
   matchingIds: Filter
   deleteLocal: { accountId: string; workIds: string[] }
   unlikeTask: { accountId: string; taskId?: string }

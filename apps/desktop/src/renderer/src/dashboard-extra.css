@@ -133,6 +133,34 @@
   font-size: 9px;
   color: var(--subtle);
 }
+.chart-column.is-drillable {
+  cursor: pointer;
+}
+.chart-column.is-drillable:hover strong {
+  color: var(--text);
+}
+.chart-column.is-navigable {
+  cursor: pointer;
+}
+.collection-chart.is-monthly {
+  gap: 6px;
+}
+.collection-chart.is-monthly .chart-column {
+  flex: 1 0 26px;
+  min-width: 26px;
+  max-width: 52px;
+}
+.collection-chart.is-monthly .chart-column strong {
+  font-size: 9px;
+  white-space: nowrap;
+}
+.collection-chart.is-monthly .chart-column > span {
+  white-space: nowrap;
+}
+.dashboard-chart-card .dashboard-section-title > button {
+  margin-left: 0;
+  flex-shrink: 0;
+}
 .brand-image {
   object-fit: contain;
   flex-shrink: 0;

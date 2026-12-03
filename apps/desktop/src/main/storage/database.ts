@@ -1235,6 +1235,25 @@ export class Store {
             count(*) AS count ${scope.from} GROUP BY year ORDER BY year DESC`
           )
           .all(...scope.params)
+        const monthScope = input.year
+          ? this.filter({
+              accountId: input.accountId,
+              search: '',
+              mediaType: 'all',
+              year: input.year,
+              month: null,
+              sort: 'collected',
+              source: 'all'
+            })
+          : null
+        const months = monthScope
+          ? this.db
+              .prepare(
+                `SELECT CAST(strftime('%m',w.publishedAt,'unixepoch','localtime') AS INTEGER) AS month,
+                count(*) AS count ${monthScope.from} GROUP BY month ORDER BY month`
+              )
+              .all(...monthScope.params)
+          : undefined
         const authors = this.db
           .prepare(
             `SELECT w.authorId, max(w.author) AS name, count(*) AS total,
@@ -1248,7 +1267,7 @@ export class Store {
             ORDER BY total DESC, name COLLATE NOCASE, w.authorId`
           )
           .all(input.accountId)
-        return { accountId: input.accountId, ...counts, ...sources, years, recent, authors }
+        return { accountId: input.accountId, ...counts, ...sources, years, months, recent, authors }
       }
       case 'matchingIds': {
         this.account(input.accountId)

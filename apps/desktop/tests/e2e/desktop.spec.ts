@@ -4112,12 +4112,30 @@ test('keeps the cached cover on stage when a work can no longer be read', async 
   await page.getByRole('button', { name: '顺序播放', exact: true }).click()
   const player = page.getByRole('region', { name: '播放器' })
   await expect(player).toContainText('暂时无法播放')
-  await expect(page.locator('.stage-message.is-unavailable')).toBeVisible()
+  await expect(page.locator('.media-caption .caption-notice')).toBeVisible()
   const cover = page.locator('.unavailable-cover')
   await expect(cover).toHaveAttribute('src', /^mylike:\/\/cover\/\?url=/)
   await expect
     .poll(() => cover.evaluate((image) => (image as HTMLImageElement).naturalWidth))
     .toBeGreaterThan(0)
+  // Author and caption stay visible under the cached cover.
+  const caption = page.locator('.media-caption')
+  await expect(caption).toContainText('测试作者')
+  await expect(caption).toContainText('队列作品 1')
+})
+
+test('shows the stored author and caption when an unreadable work has no cover', async () => {
+  const { ids } = await prepareQueue(1)
+  await app.evaluate((_electron, id) => {
+    ;(globalThis as any).__favoriteUnavailableDetail = id
+  }, ids[0]!)
+  await page.getByRole('button', { name: '顺序播放', exact: true }).click()
+  const player = page.getByRole('region', { name: '播放器' })
+  await expect(player).toContainText('暂时无法播放')
+  await expect(page.locator('.unavailable-cover')).toHaveCount(0)
+  const caption = page.locator('.media-caption')
+  await expect(caption).toContainText('测试作者')
+  await expect(caption).toContainText('队列作品 1')
 })
 
 test('uses focused player shortcuts and keeps inputs and unlike confirmation protected', async ({}, info) => {
@@ -4308,6 +4326,20 @@ test('shows a concise dashboard with publication years and recent works', async 
   await screenshot(info.outputPath('dashboard-complete.png'))
   await page.getByRole('region', { name: '作品年份分布' }).scrollIntoViewIfNeeded()
   await screenshot(info.outputPath('dashboard-trends.png'))
+  const yearChart = page.getByRole('region', { name: '作品年份分布' })
+  const firstYear = yearChart.locator('.chart-column').first()
+  const yearLabel = ((await firstYear.getAttribute('aria-label')) ?? '').match(/^(\d{4}) 年/)?.[1]
+  await firstYear.click()
+  await expect(page.getByRole('heading', { name: '喜欢的内容', exact: true })).toBeVisible()
+  await expect(page.getByRole('combobox', { name: '年份筛选' })).toContainText(`${yearLabel} 年`)
+  await page.getByRole('button', { name: '仪表盘', exact: true }).click()
+  await yearChart.locator('.chart-column').first().click({ button: 'right' })
+  await expect(yearChart).toContainText('按发布月份')
+  await expect(yearChart.locator('.chart-column')).toHaveCount(12)
+  await yearChart.locator('.chart-column').first().click()
+  await expect(page.getByRole('heading', { name: '喜欢的内容', exact: true })).toBeVisible()
+  await expect(page.getByRole('combobox', { name: '年份筛选' })).toContainText(`${yearLabel} 年`)
+  await expect(page.getByRole('combobox', { name: '月份筛选' })).toContainText('1 月')
   await page.getByRole('button', { name: '收藏的内容', exact: true }).click()
   await expect(page.getByRole('heading', { name: '收藏的内容', exact: true })).toBeVisible()
 })
@@ -6722,6 +6754,18 @@ test('moves the selected works from one favorites folder to another', async () =
   await expect(dialog.getByRole('checkbox', { name: '从 旅行', exact: true })).toHaveCount(0)
   await expect(dialog.getByRole('checkbox', { name: '从 音乐', exact: true })).toBeEnabled()
   await expect(dialog.getByRole('checkbox', { name: '从 音乐', exact: true })).toBeChecked()
+  // The move dialog shares the playback/add picker controls: search and create
+  // a folder without leaving the batch flow.
+  await dialog.getByRole('button', { name: '搜索收藏夹', exact: true }).click()
+  const search = dialog.getByRole('searchbox', { name: '搜索收藏夹名称', exact: true })
+  await search.fill('不存在的收藏夹')
+  await expect(dialog.getByText('没有找到匹配的收藏夹。', { exact: true })).toBeVisible()
+  await search.fill('')
+  await dialog.getByRole('button', { name: '关闭收藏夹搜索', exact: true }).click()
+  await dialog.getByRole('button', { name: '新建', exact: true }).click()
+  await expect(dialog.getByRole('textbox', { name: '新收藏夹名称', exact: true })).toBeVisible()
+  await dialog.getByRole('button', { name: '取消新建收藏夹', exact: true }).click()
+  await expect(dialog.getByRole('textbox', { name: '新收藏夹名称', exact: true })).toHaveCount(0)
   await dialog.getByRole('button', { name: '更新 3 条作品的收藏夹', exact: true }).click()
   await expect(dialog).toHaveCount(0)
   await expect(page.getByLabel('批量操作')).toHaveCount(0)

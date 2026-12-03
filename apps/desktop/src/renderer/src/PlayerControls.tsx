@@ -1,4 +1,12 @@
-import { useEffect, useId, useLayoutEffect, useRef, useState, type CSSProperties } from 'react'
+import {
+  useEffect,
+  useId,
+  useLayoutEffect,
+  useRef,
+  useState,
+  type CSSProperties,
+  type ReactNode
+} from 'react'
 import { AuthorName } from './AuthorName'
 
 const rates = [0.75, 1, 1.25, 1.5, 1.75, 2, 3]
@@ -227,7 +235,8 @@ export function MediaCaption({
   toggle,
   hint,
   openAuthor,
-  copyAuthor
+  copyAuthor,
+  notice
 }: {
   author: string
   authorId: string | null
@@ -248,6 +257,7 @@ export function MediaCaption({
     authorUrl?: string | null
   ) => void
   copyAuthor: (author: string) => void
+  notice?: ReactNode
 }) {
   const [overflow, setOverflow] = useState(false)
   const text = useRef<HTMLParagraphElement>(null)
@@ -264,7 +274,12 @@ export function MediaCaption({
   }, [title, expanded])
   const date = publishedAt > 0 ? new Date(publishedAt * 1000) : null
   return (
-    <div className="media-caption">
+    <div className={`media-caption${notice ? ' has-notice' : ''}`}>
+      {notice && (
+        <div className="caption-notice" role="alert">
+          {notice}
+        </div>
+      )}
       <div className="caption-author">
         <AuthorName
           author={author}

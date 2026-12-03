@@ -1,6 +1,7 @@
 import type { DatabaseSync } from 'node:sqlite'
 import type { FavoritesTask, FavoriteFolder, PendingFavoriteWrite, Work } from '../../shared/contracts'
 import { AppError } from '../errors'
+import { keptCoverUrl } from '../../shared/media-url'
 import { randomUUID } from 'node:crypto'
 import { FavoriteState } from './favorite-state'
 
@@ -926,6 +927,10 @@ export class FavoritesStore {
     return this.transaction(() => {
       if (input.remoteId) this.verifyIdentity(input.accountId, input.remoteId)
       const work = input.work
+      // Confirmed favorites come from a detail response; only fill a missing
+      // cover so the portrait list cover and its cache entry stay in place.
+      const stored = this.db.prepare('SELECT coverUrl FROM works WHERE id=?').get(work.id)?.coverUrl
+      const coverUrl = typeof stored === 'string' && stored.trim() ? null : work.coverUrl
       this.db
         .prepare(
           `INSERT INTO works(id,title,author,publishedAt,coverUrl,mediaType,isLive,authorId,authorUrl,durationMs,awemeType) VALUES(?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(id) DO UPDATE SET
@@ -936,7 +941,7 @@ export class FavoritesStore {
           work.title,
           work.author,
           work.publishedAt,
-          work.coverUrl,
+          coverUrl,
           work.mediaType,
           +work.isLive,
           work.authorId ?? null,
@@ -1262,6 +1267,7 @@ export class FavoritesStore {
     })
   }
   private writeWork(accountId: string, work: Work): number {
+    const stored = this.db.prepare('SELECT coverUrl FROM works WHERE id=?').get(work.id)?.coverUrl
     this.db
       .prepare(
         "INSERT INTO works(id,title,author,publishedAt,coverUrl,mediaType,isLive,authorId,authorUrl,durationMs,awemeType) VALUES(?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(id) DO UPDATE SET title=excluded.title,author=excluded.author,publishedAt=excluded.publishedAt,coverUrl=coalesce(excluded.coverUrl,works.coverUrl),mediaType=CASE WHEN works.mediaType='text' THEN 'text' ELSE excluded.mediaType END,isLive=excluded.isLive,authorId=coalesce(excluded.authorId,works.authorId),authorUrl=coalesce(excluded.authorUrl,works.authorUrl),durationMs=CASE WHEN excluded.durationMs>0 THEN excluded.durationMs ELSE works.durationMs END,awemeType=coalesce(excluded.awemeType,works.awemeType)"
@@ -1271,7 +1277,7 @@ export class FavoritesStore {
         work.title,
         work.author,
         work.publishedAt,
-        work.coverUrl,
+        keptCoverUrl(typeof stored === 'string' ? stored : null, work.coverUrl),
         work.mediaType,
         +work.isLive,
         work.authorId ?? null,

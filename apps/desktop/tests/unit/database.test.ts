@@ -56,7 +56,7 @@ afterEach(() => {
 })
 
 describe('SQLite transactions and account ownership', () => {
-  it('preserves a stored cover when refreshed work details omit one', () => {
+  it('keeps the collection cover when a detail refresh supplies another one', () => {
     const { store } = setup(),
       original = 'https://p3.douyinpic.com/cover.jpg'
     store.call('savePage', {
@@ -71,7 +71,22 @@ describe('SQLite transactions and account ownership', () => {
 
     expect(store.call('query', query).items[0]?.coverUrl).toBe(original)
     store.call('updateWork', { work: { ...item('1'), coverUrl: 'https://p3.douyinpic.com/new.jpg' } })
-    expect(store.call('query', query).items[0]?.coverUrl).toBe('https://p3.douyinpic.com/new.jpg')
+    expect(store.call('query', query).items[0]?.coverUrl).toBe(original)
+
+    // A work with no cover yet still takes the one a detail response offers.
+    store.call('savePage', {
+      accountId: 'a',
+      remoteId: 'remote-a',
+      cursor: '1',
+      hasMore: false,
+      items: [item('2')]
+    })
+    store.call('updateWork', {
+      work: { ...item('2'), coverUrl: 'https://p3.douyinpic.com/filled.jpg' }
+    })
+    expect(store.call('query', query).items.find((work) => work.id === '2')?.coverUrl).toBe(
+      'https://p3.douyinpic.com/filled.jpg'
+    )
   })
 
   it('stores the raw aweme type and never downgrades a text work', () => {
@@ -128,17 +143,61 @@ describe('SQLite transactions and account ownership', () => {
     expect(
       store.call('missingCoverWorks', { accountId: 'b', offset: 0, limit: 1 }).map((work) => work.id)
     ).toEqual(['3'])
+  })
+  it('refreshes an expired collection cover but keeps a valid address stable', () => {
+    const { store } = setup()
+    const expired =
+      'https://p3-pc-sign.douyinpic.com/a~noop.jpeg?x-expires=1&x-signature=old&sh=323_430&sc=cover'
+    const fresh =
+      'https://p3-pc-sign.douyinpic.com/a~noop.jpeg?x-expires=4000000000&x-signature=new&sh=323_430&sc=cover'
+    const detail =
+      'https://p3-pc-sign.douyinpic.com/image-cut/b~resize.jpeg?x-expires=4000000000&x-signature=x&sc=cover'
+    const save = (coverUrl: string) =>
+      store.call('savePage', {
+        accountId: 'a',
+        remoteId: 'remote-a',
+        cursor: '0',
+        hasMore: false,
+        items: [{ ...item('1'), coverUrl }]
+      })
+    const cover = () => store.call('query', query).items[0]?.coverUrl
 
-    store.call('coverRefreshSaveWork', {
-      accountId: 'a',
-      work: { ...item('4'), coverUrl: 'https://p3.douyinpic.com/refreshed.jpg', mediaType: 'gallery' }
-    })
+    save(expired)
     expect(
       store.call('missingCoverWorks', { accountId: 'a', offset: 0, limit: 10 }).map((work) => work.id)
-    ).toEqual(['6', '5', '1'])
+    ).toContain('1')
+
+    save(fresh)
+    expect(cover()).toBe(fresh)
+
+    // A detail response must not replace the portrait list cover.
+    store.call('updateWork', { work: { ...item('1'), coverUrl: detail } })
+    expect(cover()).toBe(fresh)
+
+    // Re-signing the same image keeps the address the cache is named after.
+    save(fresh.replace('x-signature=new', 'x-signature=reissued'))
+    expect(cover()).toBe(fresh)
+  })
+  it('replaces an expired cover with the detail fallback and marks it done', () => {
+    const { store } = setup()
+    const expired =
+      'https://p3-pc-sign.douyinpic.com/a~tplv-dy-cropcenter:323:430.jpeg?x-expires=1&sh=323_430&sc=cover'
+    const detail =
+      'https://p3-pc-sign.douyinpic.com/b~tplv-dy-resize-origshort.jpeg?x-expires=4000000000&sc=cover'
+    store.call('savePage', {
+      accountId: 'a',
+      remoteId: 'remote-a',
+      cursor: '0',
+      hasMore: false,
+      items: [{ ...item('1'), coverUrl: expired }]
+    })
+
+    store.call('coverRefreshFallbackSave', { accountId: 'a', work: { ...item('1'), coverUrl: detail } })
+
+    expect(store.call('query', query).items[0]?.coverUrl).toBe(detail)
     expect(
-      store.call('missingCoverWorks', { accountId: 'b', offset: 0, limit: 10 }).map((work) => work.id)
-    ).toEqual(['3'])
+      store.call('missingCoverWorks', { accountId: 'a', offset: 0, limit: 10 }).map((work) => work.id)
+    ).not.toContain('1')
   })
   it('finds only unknown video durations across likes and favorites for the requested account', () => {
     const { store } = setup()

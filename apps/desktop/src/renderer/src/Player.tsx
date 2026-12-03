@@ -32,6 +32,8 @@ import { usePlayerShortcuts } from './usePlayerShortcuts'
 import { useDanmaku } from './useDanmaku'
 import { keyLabel, type ShortcutAction } from '../../shared/preferences'
 import { FavoriteDialog } from './FavoriteDialog'
+import { ArticleView } from './ArticleView'
+import { cachedCoverUrl } from './CoverImage'
 import { call } from './api'
 
 type Props = {
@@ -131,6 +133,7 @@ export function Player({
     [videoTime, setVideoTime] = useState(queue.position.seconds),
     [videoDuration, setVideoDuration] = useState(0),
     [musicWarning, setMusicWarning] = useState('')
+  const [coverFailed, setCoverFailed] = useState(false)
   const [captionExpanded, setCaptionExpanded] = useState(false)
   const [rotation, setRotation] = useState(0)
   const [danmakuMenu, setDanmakuMenu] = useState(false)
@@ -226,12 +229,12 @@ export function Player({
   playingRef.current = playing
   imageRef.current = image
   const mediaType = media?.work.mediaType ?? work.mediaType,
-    gallery = mediaType === 'gallery' || mediaType === 'text',
-    textual = mediaType === 'text',
+    // Text works open as a scrollable reader instead of a one-slide gallery.
+    article = mediaType === 'text',
+    gallery = mediaType === 'gallery',
     slide = media?.images[image],
-    source = gallery ? slide?.liveUrl : media?.videos[candidate],
+    source = gallery ? slide?.liveUrl : article ? undefined : media?.videos[candidate],
     coverUrl = media?.work.coverUrl || work.coverUrl,
-    textCover = textual && !slide ? coverUrl : null,
     captionAuthor = media?.work.author || work.author,
     captionAuthorId = media?.work.authorId ?? work.authorId ?? null,
     captionAuthorUrl = media?.work.authorUrl ?? work.authorUrl ?? null,
@@ -241,6 +244,12 @@ export function Player({
     danmakuAvailable = !!danmakuInfo && danmakuInfo.enabled && danmakuInfo.count > 0,
     danmakuEnabled = preferences.danmaku && danmakuAvailable && !gallery,
     danmakuItems = useDanmaku(media, queue.accountId, video, danmakuEnabled)
+  // An unavailable work still keeps its cached cover on stage: signed cover
+  // URLs expire, so the app protocol reads the local `.img` copy first.
+  const coverSrc = coverUrl ? cachedCoverUrl(coverUrl) : null,
+    unavailableCover = coverSrc && !coverFailed && (error || mediaError) ? coverSrc : null
+  // A retry clears the playback error first, which re-attempts the cover too.
+  useEffect(() => setCoverFailed(false), [coverSrc, error, mediaError])
   const position = (): PlaybackPosition => {
     if (!media) return queue.position
     return {
@@ -579,7 +588,8 @@ export function Player({
         Math.abs(event.deltaX) > Math.abs(event.deltaY) ||
         !(event.target instanceof Element) ||
         !event.target.closest('.stage') ||
-        !!event.target.closest('.media-caption')
+        !!event.target.closest('.media-caption') ||
+        !!event.target.closest('.article-view')
       )
         return
       event.preventDefault()
@@ -594,7 +604,7 @@ export function Player({
     node?.addEventListener('wheel', wheel, { passive: false })
     return () => node?.removeEventListener('wheel', wheel)
   }, [])
-  const hasContent = !!source || !!slide || !!textCover
+  const hasContent = article ? !!media : !!source || !!slide
   return (
     <section
       ref={stage}
@@ -617,8 +627,32 @@ export function Player({
       )}
       <div className="player-body">
         <div className="stage" data-rotation={rotation}>
-          {coverUrl && textual && (
-            <div className="player-backdrop" style={{ backgroundImage: `url("${coverUrl}")` }} aria-hidden />
+          {unavailableCover && (
+            <>
+              <div
+                className="unavailable-backdrop"
+                style={{ backgroundImage: `url("${unavailableCover}")` }}
+                aria-hidden
+              />
+              <img
+                className="unavailable-cover"
+                src={unavailableCover}
+                alt=""
+                aria-hidden
+                draggable={false}
+                onError={() => setCoverFailed(true)}
+              />
+            </>
+          )}
+          {article && media && (
+            <ArticleView
+              key={work.id}
+              work={media.work}
+              caption={media.caption ?? ''}
+              accountId={queue.accountId}
+              openAuthor={openAuthor}
+              copyAuthor={copyAuthor}
+            />
           )}
           {!media && !error && (
             <div className="stage-message">
@@ -627,7 +661,7 @@ export function Player({
             </div>
           )}
           {(error || mediaError) && (
-            <div className="stage-message" role="alert">
+            <div className={`stage-message${unavailableCover ? ' is-unavailable' : ''}`} role="alert">
               <h2>暂时无法播放</h2>
               <p>{error || mediaError}</p>
               <div className="panel-actions">
@@ -735,21 +769,7 @@ export function Player({
               }}
             />
           )}
-          {textCover && (
-            <img
-              className="gallery-image text-cover-image"
-              src={textCover}
-              alt="文字作品封面"
-              onClick={() => (playingRef.current ? pause() : play())}
-              onDoubleClick={fullscreen}
-              onLoad={() => setReady(true)}
-              onError={() => {
-                setMediaError('文字作品封面未能加载，请刷新地址重试。')
-                pause()
-              }}
-            />
-          )}
-          {!source && slide && (
+          {!article && !source && slide && (
             <img
               className="gallery-image"
               src={slide.url}
@@ -807,7 +827,7 @@ export function Player({
               rotation={rotation}
             />
           )}
-          {!playing && hasContent && !queue.completed && !mediaError && (
+          {!article && !playing && hasContent && !queue.completed && !mediaError && (
             <button className="stage-play" aria-label="继续播放媒体" onClick={() => play()}>
               <Play size={52} fill="currentColor" />
             </button>
@@ -843,7 +863,7 @@ export function Player({
               </button>
             </>
           )}
-          {media && hasContent && !mediaError && (
+          {!article && media && hasContent && !mediaError && (
             <MediaCaption
               author={captionAuthor}
               authorId={captionAuthorId}
@@ -896,7 +916,7 @@ export function Player({
             select={(index) => changeSlide(index, true)}
           />
         )}
-        {!gallery && (
+        {!gallery && !article && (
           <SeekBar
             label="视频进度"
             duration={videoDuration}
@@ -932,13 +952,15 @@ export function Player({
             >
               <SkipBack size={19} />
             </button>
-            <button
-              aria-label={playing ? '暂停播放' : '开始播放'}
-              title={hint('playPause', playing ? '暂停播放' : '开始播放')}
-              onClick={() => (playingRef.current ? pause() : play())}
-            >
-              {playing ? <Pause size={20} /> : <Play size={20} />}
-            </button>
+            {!article && (
+              <button
+                aria-label={playing ? '暂停播放' : '开始播放'}
+                title={hint('playPause', playing ? '暂停播放' : '开始播放')}
+                onClick={() => (playingRef.current ? pause() : play())}
+              >
+                {playing ? <Pause size={20} /> : <Play size={20} />}
+              </button>
+            )}
             <button
               aria-label="下一条"
               title={hint('next', '下一条')}
@@ -947,9 +969,11 @@ export function Player({
             >
               <SkipForward size={19} />
             </button>
-            <span className="player-time">
-              {clock(gallery ? musicTime : videoTime)} / {clock(gallery ? musicDuration : videoDuration)}
-            </span>
+            {!article && (
+              <span className="player-time">
+                {clock(gallery ? musicTime : videoTime)} / {clock(gallery ? musicDuration : videoDuration)}
+              </span>
+            )}
             <span
               className="player-queue-position"
               title={queue.mode === 'shuffle' ? '洗牌播放' : '顺序播放'}
@@ -963,14 +987,16 @@ export function Player({
                 {musicWarning}
               </span>
             )}
-            <label className="continuous-control" title={hint('continuous', '关闭时循环当前作品')}>
-              <input
-                type="checkbox"
-                checked={preferences.continuous}
-                onChange={(event) => updatePreferences({ continuous: event.target.checked })}
-              />
-              连播
-            </label>
+            {!article && (
+              <label className="continuous-control" title={hint('continuous', '关闭时循环当前作品')}>
+                <input
+                  type="checkbox"
+                  checked={preferences.continuous}
+                  onChange={(event) => updatePreferences({ continuous: event.target.checked })}
+                />
+                连播
+              </label>
+            )}
             <label className="clean-control" title={hint('clean', '清屏 / 退出清屏')}>
               <input
                 type="checkbox"
@@ -982,15 +1008,17 @@ export function Player({
               />
               清屏
             </label>
-            <button
-              className="rotate-control"
-              aria-label="顺时针旋转画面90度"
-              title={`顺时针旋转画面90度（当前${rotation}度）`}
-              aria-pressed={rotation !== 0}
-              onClick={() => setRotation((angle) => (angle + 90) % 360)}
-            >
-              <RotateCw size={19} />
-            </button>
+            {!article && (
+              <button
+                className="rotate-control"
+                aria-label="顺时针旋转画面90度"
+                title={`顺时针旋转画面90度（当前${rotation}度）`}
+                aria-pressed={rotation !== 0}
+                onClick={() => setRotation((angle) => (angle + 90) % 360)}
+              >
+                <RotateCw size={19} />
+              </button>
+            )}
             {(!queue.source || queue.source === 'likes') && (
               <button
                 className={`unlike-control${liked ? ' is-liked' : ''}`}
@@ -1032,73 +1060,75 @@ export function Player({
                 <Star size={19} fill="currentColor" />
               </button>
             )}
-            <div className="danmaku-control-wrap" ref={danmakuControl}>
-              <button
-                className="danmaku-control"
-                aria-label={preferences.danmaku ? '关闭弹幕' : '开启弹幕'}
-                aria-pressed={danmakuEnabled}
-                disabled={!danmakuAvailable}
-                title={
-                  danmakuAvailable
-                    ? `${preferences.danmaku ? '关闭' : '开启'}弹幕（${danmakuInfo!.count.toLocaleString('zh-CN')} 条）；右键调整字号、区域和速度`
-                    : '当前作品暂无弹幕'
-                }
-                onClick={() => updatePreferences({ danmaku: !preferences.danmaku })}
-                onContextMenu={(event) => {
-                  event.preventDefault()
-                  event.stopPropagation()
-                  if (danmakuAvailable) setDanmakuMenu((open) => !open)
-                }}
-              >
-                弹
-              </button>
-              {danmakuMenu && danmakuAvailable && (
-                <div className="danmaku-menu" role="dialog" aria-label="弹幕设置">
-                  <div className="danmaku-menu-row">
-                    <span>字号</span>
-                    <div className="danmaku-menu-options">
-                      {danmakuSizes.map((option) => (
-                        <button
-                          key={option.value}
-                          aria-pressed={preferences.danmakuSize === option.value}
-                          onClick={() => updatePreferences({ danmakuSize: option.value })}
-                        >
-                          {option.label}
-                        </button>
-                      ))}
+            {!article && (
+              <div className="danmaku-control-wrap" ref={danmakuControl}>
+                <button
+                  className="danmaku-control"
+                  aria-label={preferences.danmaku ? '关闭弹幕' : '开启弹幕'}
+                  aria-pressed={danmakuEnabled}
+                  disabled={!danmakuAvailable}
+                  title={
+                    danmakuAvailable
+                      ? `${preferences.danmaku ? '关闭' : '开启'}弹幕（${danmakuInfo!.count.toLocaleString('zh-CN')} 条）；右键调整字号、区域和速度`
+                      : '当前作品暂无弹幕'
+                  }
+                  onClick={() => updatePreferences({ danmaku: !preferences.danmaku })}
+                  onContextMenu={(event) => {
+                    event.preventDefault()
+                    event.stopPropagation()
+                    if (danmakuAvailable) setDanmakuMenu((open) => !open)
+                  }}
+                >
+                  弹
+                </button>
+                {danmakuMenu && danmakuAvailable && (
+                  <div className="danmaku-menu" role="dialog" aria-label="弹幕设置">
+                    <div className="danmaku-menu-row">
+                      <span>字号</span>
+                      <div className="danmaku-menu-options">
+                        {danmakuSizes.map((option) => (
+                          <button
+                            key={option.value}
+                            aria-pressed={preferences.danmakuSize === option.value}
+                            onClick={() => updatePreferences({ danmakuSize: option.value })}
+                          >
+                            {option.label}
+                          </button>
+                        ))}
+                      </div>
                     </div>
-                  </div>
-                  <div className="danmaku-menu-row">
-                    <span>显示区域</span>
-                    <div className="danmaku-menu-options">
-                      {danmakuRegions.map((option) => (
-                        <button
-                          key={option.value}
-                          aria-pressed={preferences.danmakuRegion === option.value}
-                          onClick={() => updatePreferences({ danmakuRegion: option.value })}
-                        >
-                          {option.label}
-                        </button>
-                      ))}
+                    <div className="danmaku-menu-row">
+                      <span>显示区域</span>
+                      <div className="danmaku-menu-options">
+                        {danmakuRegions.map((option) => (
+                          <button
+                            key={option.value}
+                            aria-pressed={preferences.danmakuRegion === option.value}
+                            onClick={() => updatePreferences({ danmakuRegion: option.value })}
+                          >
+                            {option.label}
+                          </button>
+                        ))}
+                      </div>
                     </div>
+                    <div className="danmaku-menu-row">
+                      <span>速度</span>
+                      <input
+                        aria-label="弹幕速度"
+                        type="range"
+                        min="0.5"
+                        max="2"
+                        step="0.25"
+                        value={preferences.danmakuSpeed}
+                        onChange={(event) => updatePreferences({ danmakuSpeed: Number(event.target.value) })}
+                      />
+                      <span className="danmaku-menu-value">{preferences.danmakuSpeed}x</span>
+                    </div>
+                    <p className="danmaku-menu-hint">左键「弹」快速开关</p>
                   </div>
-                  <div className="danmaku-menu-row">
-                    <span>速度</span>
-                    <input
-                      aria-label="弹幕速度"
-                      type="range"
-                      min="0.5"
-                      max="2"
-                      step="0.25"
-                      value={preferences.danmakuSpeed}
-                      onChange={(event) => updatePreferences({ danmakuSpeed: Number(event.target.value) })}
-                    />
-                    <span className="danmaku-menu-value">{preferences.danmakuSpeed}x</span>
-                  </div>
-                  <p className="danmaku-menu-hint">左键「弹」快速开关</p>
-                </div>
-              )}
-            </div>
+                )}
+              </div>
+            )}
             <button
               ref={commentsButton}
               aria-label="查看评论"
@@ -1116,29 +1146,33 @@ export function Player({
             >
               <ListVideo size={19} />
             </button>
-            <SpeedMenu
-              value={preferences.speed}
-              hint={hint('rateCycle', '倍速循环（0.75x–2x）')}
-              change={(speed) => updatePreferences({ speed })}
-            />
-            <label title="音量">
-              <button
-                aria-label={preferences.volume === 0 ? '恢复音量' : '静音'}
-                title={hint('mute', '静音 / 恢复音量')}
-                onClick={toggleMute}
-              >
-                {preferences.volume === 0 ? <VolumeX size={17} /> : <Volume2 size={17} />}
-              </button>
-              <input
-                aria-label="音量"
-                type="range"
-                min="0"
-                max="1"
-                step=".05"
-                value={preferences.volume}
-                onChange={(event) => updatePreferences({ volume: Number(event.target.value) })}
+            {!article && (
+              <SpeedMenu
+                value={preferences.speed}
+                hint={hint('rateCycle', '倍速循环（0.75x–2x）')}
+                change={(speed) => updatePreferences({ speed })}
               />
-            </label>
+            )}
+            {!article && (
+              <label title="音量">
+                <button
+                  aria-label={preferences.volume === 0 ? '恢复音量' : '静音'}
+                  title={hint('mute', '静音 / 恢复音量')}
+                  onClick={toggleMute}
+                >
+                  {preferences.volume === 0 ? <VolumeX size={17} /> : <Volume2 size={17} />}
+                </button>
+                <input
+                  aria-label="音量"
+                  type="range"
+                  min="0"
+                  max="1"
+                  step=".05"
+                  value={preferences.volume}
+                  onChange={(event) => updatePreferences({ volume: Number(event.target.value) })}
+                />
+              </label>
+            )}
             <button
               aria-label={fullscreenActive ? '退出全屏' : '全屏'}
               title={hint('fullscreen', fullscreenActive ? '退出全屏' : '全屏')}

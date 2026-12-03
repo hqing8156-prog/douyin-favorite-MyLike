@@ -130,7 +130,7 @@ export function DataPanel({
           <div className="data-maintenance-copy">
             <h3>补齐缺失封面</h3>
             <p className="settings-description">
-              仅处理成功采集且缺少封面的作品，逐条读取作品详情，约每秒请求一次；需保持抖音登录，遇到验证或限制会保留进度。
+              仅处理成功采集且本地还没有封面图片的作品，按作品当前保存的竖版封面地址下载到本机；地址已过期或缺失时，改用详情接口的封面兜底。
             </p>
           </div>
           <div className="panel-actions">
@@ -176,7 +176,7 @@ export function DataPanel({
               }}
             >
               {fetchingCovers || coverRefresh?.status === 'running'
-                ? '正在获取缩略图…'
+                ? '正在获取封面…'
                 : coverRefresh?.status === 'paused'
                   ? '继续获取缺失封面'
                   : '获取缺失封面'}
@@ -203,16 +203,16 @@ export function DataPanel({
         {(coverRefresh || coverFetchResult) && (
           <p className="settings-description" role="status">
             {coverRefresh?.status === 'running'
-              ? `当前还有 ${Math.max(0, coverRefresh.total - coverRefresh.current) + coverRefresh.failed} 条成功采集的作品未补齐封面，其中 ${coverRefresh.failed} 条因详情读取失败。`
+              ? `当前还有 ${Math.max(0, coverRefresh.total - coverRefresh.current) + coverRefresh.failed} 条成功采集的作品未补齐封面，其中 ${coverRefresh.failed} 条因封面下载失败。`
               : coverFetchResult ||
                 (coverRefresh?.pauseReason === 'verification'
-                  ? `抖音要求登录或验证；当前还有 ${Math.max(0, coverRefresh.total - coverRefresh.current) + coverRefresh.failed} 条成功采集的作品未补齐封面，其中 ${coverRefresh.failed} 条因详情读取失败。`
+                  ? `抖音要求登录或验证；当前还有 ${Math.max(0, coverRefresh.total - coverRefresh.current) + coverRefresh.failed} 条成功采集的作品未补齐封面，其中 ${coverRefresh.failed} 条因封面下载失败。`
                   : coverRefresh?.status === 'paused'
                     ? coverRefresh.pauseReason === 'manual'
-                      ? `已手动停止；当前还有 ${Math.max(0, coverRefresh.total - coverRefresh.current) + coverRefresh.failed} 条成功采集的作品未补齐封面，其中 ${coverRefresh.failed} 条因详情读取失败。`
+                      ? `已手动停止；当前还有 ${Math.max(0, coverRefresh.total - coverRefresh.current) + coverRefresh.failed} 条成功采集的作品未补齐封面，其中 ${coverRefresh.failed} 条因封面下载失败。`
                       : coverRefresh.pauseReason === 'interrupted'
-                        ? `应用上次关闭后任务已暂停；当前还有 ${Math.max(0, coverRefresh.total - coverRefresh.current) + coverRefresh.failed} 条成功采集的作品未补齐封面，其中 ${coverRefresh.failed} 条因详情读取失败。`
-                        : `抖音暂时限制详情读取；当前还有 ${Math.max(0, coverRefresh.total - coverRefresh.current) + coverRefresh.failed} 条成功采集的作品未补齐封面，其中 ${coverRefresh.failed} 条因详情读取失败。`
+                        ? `应用上次关闭后任务已暂停；当前还有 ${Math.max(0, coverRefresh.total - coverRefresh.current) + coverRefresh.failed} 条成功采集的作品未补齐封面，其中 ${coverRefresh.failed} 条因封面下载失败。`
+                        : `抖音暂时限制详情读取；当前还有 ${Math.max(0, coverRefresh.total - coverRefresh.current) + coverRefresh.failed} 条成功采集的作品未补齐封面，其中 ${coverRefresh.failed} 条因封面下载失败。`
                     : null)}
           </p>
         )}

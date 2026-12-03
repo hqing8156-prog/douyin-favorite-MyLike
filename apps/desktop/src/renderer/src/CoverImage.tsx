@@ -1,12 +1,16 @@
 import { useEffect, useState } from 'react'
 import { FolderHeart } from 'lucide-react'
 import type { ReactNode } from 'react'
+import { mediaUrlExpired } from '../../shared/media-url'
 
 /**
  * Covers are served through the app protocol so they can be cached on disk:
  * remote signed URLs expire, local copies keep the list readable.
  */
-export const cachedCoverUrl = (url: string): string => `mylike://cover/?url=${encodeURIComponent(url)}`
+export const cachedCoverUrl = (url: string, accountId?: string | null): string =>
+  `mylike://cover/?url=${encodeURIComponent(url)}${
+    accountId ? `&account=${encodeURIComponent(accountId)}` : ''
+  }`
 
 export function CoverImage({
   url,
@@ -34,7 +38,8 @@ export function CoverImage({
       onError={() => {
         // A failed cache read falls back to the original address once, so a
         // broken cache directory never hides an otherwise reachable cover.
-        if (src !== url) setSrc(url)
+        // An expired signature is refused by the CDN, so skip that request.
+        if (src !== url && !mediaUrlExpired(url)) setSrc(url)
         else setFailed(true)
       }}
     />

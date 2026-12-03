@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from 'react'
 import { useVirtualizer } from '@tanstack/react-virtual'
 import type { QueueState, Work } from '../../shared/contracts'
 import { call } from './api'
+import { cachedCoverUrl } from './CoverImage'
 import { Film, FileText, ImageIcon, ListVideo, Play, X } from 'lucide-react'
 
 export function QueuePanel({
@@ -122,7 +123,7 @@ export function QueuePanel({
                 </span>
                 <span className="queue-thumb">
                   {work?.coverUrl ? (
-                    <img src={work.coverUrl} alt="" loading="lazy" />
+                    <img src={cachedCoverUrl(work.coverUrl)} alt="" loading="lazy" />
                   ) : work?.mediaType === 'text' ? (
                     <FileText size={17} />
                   ) : work?.mediaType === 'gallery' ? (

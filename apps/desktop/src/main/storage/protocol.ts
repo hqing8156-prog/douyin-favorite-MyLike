@@ -156,7 +156,7 @@ export interface Inputs {
   saveCoverRefreshCheckpoint: { checkpoint: CoverRefreshCheckpoint }
   deleteCoverRefreshCheckpoint: { accountId: string }
   coverRefreshMarkCompleted: { accountId: string; workIds: string[] }
-  coverRefreshSaveWork: { accountId: string; work: Work }
+  coverRefreshFallbackSave: { accountId: string; work: Work }
   updateWork: { work: Work }
   accounts: undefined
   createAccount: { id: string; name: string }
@@ -305,7 +305,7 @@ export interface Replies {
   saveCoverRefreshCheckpoint: null
   deleteCoverRefreshCheckpoint: null
   coverRefreshMarkCompleted: null
-  coverRefreshSaveWork: null
+  coverRefreshFallbackSave: null
   updateWork: null
   accounts: Account[]
   createAccount: Account

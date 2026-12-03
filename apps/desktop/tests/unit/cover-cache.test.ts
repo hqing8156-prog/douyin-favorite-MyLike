@@ -4,10 +4,13 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import {
   coverCacheDir,
+  coverCacheKey,
   coverCacheName,
   imageContentType,
+  legacyCoverCacheName,
   migrateCoverCache
 } from '../../src/main/cover-cache'
+import { mediaUrlExpired, coverImageIdentity, keptCoverUrl } from '../../src/shared/media-url'
 
 it('hashes cover URLs into stable, filesystem-safe cache names', () => {
   expect(coverCacheName('https://p3.douyinpic.com/a.jpeg')).toMatch(/^[a-f0-9]{64}\.img$/)
@@ -16,6 +19,52 @@ it('hashes cover URLs into stable, filesystem-safe cache names', () => {
   )
   expect(coverCacheName('https://p3.douyinpic.com/b.jpeg')).not.toBe(
     coverCacheName('https://p3.douyinpic.com/a.jpeg')
+  )
+})
+
+it('keeps one cache name when a signed URL is re-issued', () => {
+  const base = 'https://p3-pc-sign.douyinpic.com/tos-cn-i-0813/a~noop.jpeg'
+  const first = `${base}?lk3s=1&x-expires=1794366000&x-signature=abc%3D&from=1&l=20261028`
+  const second = `${base}?lk3s=1&x-expires=1796999999&x-signature=xyz%3D&from=1&l=20261119`
+  expect(coverCacheName(first)).toBe(coverCacheName(second))
+  // The pre-normalisation name still changes, which is why the protocol
+  // handler keeps reading it as a fallback.
+  expect(legacyCoverCacheName(first)).not.toBe(legacyCoverCacheName(second))
+  expect(coverCacheName(first)).not.toBe(
+    coverCacheName('https://p3-pc-sign.douyinpic.com/tos-cn-i-0813/b~noop.jpeg')
+  )
+})
+
+it('keeps crop parameters in the cache key', () => {
+  const key = coverCacheKey(
+    'https://p3-pc-sign.douyinpic.com/a~tplv-dy-cropcenter:1:2.jpeg?sh=1_2&sc=cover&x-signature=x'
+  )
+  expect(key).toContain('sh=1_2')
+  expect(key).toContain('sc=cover')
+  expect(key).not.toContain('x-signature')
+})
+
+it('detects expired signed media urls', () => {
+  expect(mediaUrlExpired('https://x/a.jpeg?x-expires=100', 100_500)).toBe(true)
+  expect(mediaUrlExpired('https://x/a.jpeg?x-expires=200', 100_500)).toBe(false)
+  expect(mediaUrlExpired('https://x/a.jpeg')).toBe(false)
+  expect(mediaUrlExpired('not a url')).toBe(false)
+})
+
+it('keeps a valid cover address for the same image and upgrades a different variant', () => {
+  const existing =
+    'https://p3-pc-sign.douyinpic.com/tos-cn-i-0813/a~noop.jpeg?x-expires=2000&x-signature=old&sh=323_430&sc=cover'
+  const reissued =
+    'https://p9-pc-sign.douyinpic.com/tos-cn-i-0813/a~noop.jpeg?x-expires=3000&x-signature=new&sh=323_430&sc=cover'
+  const detailVariant =
+    'https://p3-pc-sign.douyinpic.com/image-cut/b~tplv-dy-resize-origshort.jpeg?x-expires=3000&x-signature=new&sc=cover'
+  expect(coverImageIdentity(existing)).toBe(coverImageIdentity(reissued))
+  expect(keptCoverUrl(existing, reissued, 1_000_000)).toBe(existing)
+  expect(keptCoverUrl(existing, detailVariant, 1_000_000)).toBe(detailVariant)
+  expect(keptCoverUrl(existing, reissued, 9_000_000)).toBe(reissued)
+  expect(keptCoverUrl(null, reissued, 9_000_000)).toBe(reissued)
+  expect(keptCoverUrl('https://p3.douyinpic.com/long-lived.jpeg', detailVariant, 9_000_000)).toBe(
+    'https://p3.douyinpic.com/long-lived.jpeg'
   )
 })
 

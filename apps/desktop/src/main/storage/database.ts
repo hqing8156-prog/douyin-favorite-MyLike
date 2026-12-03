@@ -17,6 +17,7 @@ import type {
   Work
 } from '../../shared/contracts'
 import { MAX_BATCH_SIZE } from '../../shared/contracts'
+import { keptCoverUrl } from '../../shared/media-url'
 import type { Inputs, Replies } from './protocol'
 import { AppError } from '../errors'
 import { PlaybackStore } from './playback'
@@ -303,6 +304,7 @@ export class Store {
       'INSERT OR IGNORE INTO account_items(accountId,workId,firstSeen,platformSeen) VALUES(?,?,?,1)'
     )
     const proof = this.db.prepare('SELECT platformSeen FROM account_items WHERE accountId=? AND workId=?')
+    const storedCover = this.db.prepare('SELECT coverUrl FROM works WHERE id=?')
     const mark = this.db.prepare(
       'UPDATE account_items SET platformSeen=1 WHERE accountId=? AND workId=? AND platformSeen=0'
     )
@@ -311,12 +313,13 @@ export class Store {
     for (const item of input.items) {
       if (!previous.has(item.id))
         previous.set(item.id, proof.get(input.accountId, item.id)?.platformSeen === 1)
+      const stored = storedCover.get(item.id)?.coverUrl
       work.run(
         item.id,
         item.title,
         item.author,
         item.publishedAt,
-        item.coverUrl,
+        keptCoverUrl(typeof stored === 'string' ? stored : null, item.coverUrl),
         item.mediaType,
         +item.isLive,
         item.authorId ?? null,
@@ -587,25 +590,36 @@ export class Store {
       }
       case 'missingCoverWorks': {
         this.account(input.accountId)
+        // Gallery and text covers are signed for about two weeks, so a month
+        // of headroom picks up every short-lived address exactly once; the
+        // caller skips covers already on disk, and long-lived video addresses
+        // stay out of the list.
+        const refreshBefore = Math.floor(Date.now() / 1000) + 30 * 24 * 60 * 60
         return this.db
           .prepare(
             `SELECT w.id,w.title,w.author,w.authorId,w.authorUrl,w.publishedAt,w.coverUrl,w.mediaType,w.isLive,w.durationMs,w.awemeType
             FROM works w
             WHERE (
-                w.coverUrl IS NULL OR trim(w.coverUrl)='' OR w.isLive=1
+                (
+                  (w.coverUrl IS NULL OR trim(w.coverUrl)='' OR w.isLive=1)
+                  AND NOT EXISTS(
+                    SELECT 1 FROM cover_refresh_completed c
+                    WHERE c.accountId=? AND c.workId=w.id
+                  )
+                )
+                OR (
+                  instr(coalesce(w.coverUrl,''),'x-expires=')>0
+                  AND CAST(substr(w.coverUrl, instr(w.coverUrl,'x-expires=')+10, 10) AS INTEGER) < ?
+                )
               )
               AND (
                 EXISTS(SELECT 1 FROM account_items a WHERE a.accountId=? AND a.workId=w.id)
                 OR EXISTS(SELECT 1 FROM saved_items s WHERE s.accountId=? AND s.workId=w.id)
               )
-              AND NOT EXISTS(
-                SELECT 1 FROM cover_refresh_completed c
-                WHERE c.accountId=? AND c.workId=w.id
-              )
             ORDER BY w.publishedAt DESC,w.id DESC
             LIMIT ? OFFSET ?`
           )
-          .all(input.accountId, input.accountId, input.accountId, input.limit, input.offset)
+          .all(input.accountId, refreshBefore, input.accountId, input.accountId, input.limit, input.offset)
           .map((row) => ({ ...row, isLive: !!row.isLive })) as unknown as Work[]
       }
       case 'missingDurationWorks': {
@@ -893,10 +907,27 @@ export class Store {
           for (const workId of input.workIds) insert.run(input.accountId, workId, updatedAt, workId)
           return null
         })
+      case 'coverRefreshFallbackSave':
+        // The stored cover was missing or its signed link had expired. Detail
+        // responses are the only remaining source, so replace the address and
+        // mark the work done; the caller caches the image right away.
+        return this.transaction(() => {
+          this.account(input.accountId)
+          this.db.prepare('UPDATE works SET coverUrl=? WHERE id=?').run(input.work.coverUrl, input.work.id)
+          this.db
+            .prepare(
+              `INSERT OR IGNORE INTO cover_refresh_completed(accountId,workId,updatedAt)
+              SELECT ?,?,? WHERE EXISTS(SELECT 1 FROM works WHERE id=?)`
+            )
+            .run(input.accountId, input.work.id, Date.now(), input.work.id)
+          return null
+        })
       case 'updateWork':
+        // Detail responses only fill an empty cover: the collection list stays
+        // the source of the stored (portrait) cover so the cache key is stable.
         this.db
           .prepare(
-            `UPDATE works SET title=?,author=?,publishedAt=?,coverUrl=coalesce(?,coverUrl),mediaType=CASE WHEN ?='text' OR mediaType='text' THEN 'text' ELSE ? END,isLive=?,authorId=coalesce(?,authorId),authorUrl=coalesce(?,authorUrl),durationMs=CASE WHEN ?>0 THEN ? ELSE durationMs END,awemeType=coalesce(?,awemeType) WHERE id=?`
+            `UPDATE works SET title=?,author=?,publishedAt=?,coverUrl=CASE WHEN coverUrl IS NULL OR trim(coverUrl)='' THEN ? ELSE coverUrl END,mediaType=CASE WHEN ?='text' OR mediaType='text' THEN 'text' ELSE ? END,isLive=?,authorId=coalesce(?,authorId),authorUrl=coalesce(?,authorUrl),durationMs=CASE WHEN ?>0 THEN ? ELSE durationMs END,awemeType=coalesce(?,awemeType) WHERE id=?`
           )
           .run(
             input.work.title,
@@ -914,37 +945,6 @@ export class Store {
             input.work.id
           )
         return null
-      case 'coverRefreshSaveWork':
-        return this.transaction(() => {
-          this.account(input.accountId)
-          const work = input.work
-          this.db
-            .prepare(
-              `UPDATE works SET title=?,author=?,publishedAt=?,coverUrl=coalesce(?,coverUrl),mediaType=CASE WHEN ?='text' OR mediaType='text' THEN 'text' ELSE ? END,isLive=?,authorId=coalesce(?,authorId),authorUrl=coalesce(?,authorUrl),durationMs=CASE WHEN ?>0 THEN ? ELSE durationMs END,awemeType=coalesce(?,awemeType) WHERE id=?`
-            )
-            .run(
-              work.title,
-              work.author,
-              work.publishedAt,
-              work.coverUrl,
-              work.mediaType,
-              work.mediaType,
-              +work.isLive,
-              work.authorId ?? null,
-              work.authorUrl ?? null,
-              work.durationMs ?? 0,
-              work.durationMs ?? 0,
-              work.awemeType ?? null,
-              work.id
-            )
-          this.db
-            .prepare(
-              `INSERT OR IGNORE INTO cover_refresh_completed(accountId,workId,updatedAt)
-              SELECT ?,?,? WHERE EXISTS(SELECT 1 FROM works WHERE id=?)`
-            )
-            .run(input.accountId, work.id, Date.now(), work.id)
-          return null
-        })
       case 'favoritesStart':
         this.account(input.accountId)
         return this.favorites.start(input.accountId, input.id, input.mode, input.stage)

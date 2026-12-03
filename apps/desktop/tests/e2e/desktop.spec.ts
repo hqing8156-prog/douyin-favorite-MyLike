@@ -507,6 +507,20 @@ async function installPlatform(accountId: string, slow?: 'identity' | 'page') {
               video: {
                 play_addr_h264: { url_list: [`https://fixture.douyinvod.com/video-${detailId}.mp4`] }
               },
+              ...((globalThis as any).__mylikeArticle
+                ? {
+                    article_info: JSON.stringify({
+                      article_title: '测试长文',
+                      article_content: JSON.stringify({
+                        markdown:
+                          '![](https://fixture.douyinpic.com/1.svg)\n\n' +
+                          '# 一 · 时代背景\n\n' +
+                          '所有政权的长期统治，都离不开稳定的经济基础。\n\n' +
+                          '长文测试段落。\n\n'.repeat(150)
+                      })
+                    })
+                  }
+                : {}),
               ...((globalThis as any).__mylikeGallery
                 ? {
                     images: [
@@ -606,6 +620,12 @@ async function installMedia(portrait = false) {
         const delay = (globalThis as any).__mediaResponseDelayMs ?? 0
         if (delay) await new Promise((resolve) => setTimeout(resolve, delay))
         if (request.url.endsWith('/missing.svg')) return new Response('', { status: 404 })
+        if ((globalThis as any).__mylikeHoldMediaOnce === request.url) {
+          ;(globalThis as any).__mylikeHoldMediaOnce = null
+          await new Promise<void>((resolve) => {
+            ;(globalThis as any).__releaseHeldMedia = resolve
+          })
+        }
         if (request.url.endsWith('.svg'))
           return new Response(
             portrait
@@ -634,6 +654,24 @@ async function installMedia(portrait = false) {
     },
     { file, portrait }
   )
+}
+
+/** True when the application already stored the image behind a cover URL. */
+async function coverCached(url: string): Promise<boolean> {
+  return app.evaluate(({ app }, url) => {
+    const { createHash } = process.getBuiltinModule('node:crypto') as typeof import('node:crypto')
+    const { existsSync } = process.getBuiltinModule('node:fs') as typeof import('node:fs')
+    const { join } = process.getBuiltinModule('node:path') as typeof import('node:path')
+    const parsed = new URL(url),
+      kept = ['sh', 'sc']
+        .filter((name) => parsed.searchParams.has(name))
+        .map((name) => `${name}=${parsed.searchParams.get(name)}`)
+        .join('&'),
+      key = `${parsed.protocol}//${parsed.host}${parsed.pathname}${kept ? `?${kept}` : ''}`
+    return existsSync(
+      join(app.getPath('userData'), 'covers', createHash('sha256').update(key).digest('hex') + '.img')
+    )
+  }, url)
 }
 
 async function prepareQueue(count = 3, gallery = false, portrait = false, caption = '') {
@@ -2046,6 +2084,14 @@ test('keeps the comments panel and favorite folder bar across works when enabled
   const comments = page.getByRole('complementary', { name: '作品评论', exact: true })
   await page.getByRole('button', { name: '查看评论', exact: true }).click()
   await expect(comments).toBeVisible()
+  // The favorite bar makes room for the comments column instead of covering it.
+  await expect
+    .poll(async () => {
+      const bar = await favorite.boundingBox()
+      const panel = await comments.boundingBox()
+      return bar && panel ? bar.x + bar.width <= panel.x : false
+    })
+    .toBe(true)
   await expect(queuePanel).toBeVisible()
   await page.getByRole('button', { name: '关闭评论', exact: true }).click()
   await expect(comments).toBeHidden()
@@ -2692,6 +2738,46 @@ test('overlays expandable captions, selects speeds with a popup and highlights t
   await page.keyboard.press('Home')
   await page.keyboard.press('Enter')
   await expect(speed).toHaveText('0.75x')
+})
+
+test('opens text works as a scrollable reading view without playback chrome', async ({}, info) => {
+  test.setTimeout(testTimeout(60000))
+  await prepareQueue(2)
+  await app.evaluate(() => {
+    ;(globalThis as any).__mylikeArticle = true
+  })
+  await page.getByRole('button', { name: '顺序播放', exact: true }).click()
+  const article = page.locator('.article-view')
+  await expect(article).toBeVisible()
+  const title = (await invoke('snapshot')).data.playback.work.title
+  await expect(article.locator('h1')).toHaveText(title)
+  await expect(article.getByRole('heading', { name: '一 · 时代背景', exact: true })).toBeVisible()
+  await expect(article).toContainText('所有政权的长期统治，都离不开稳定的经济基础。')
+  const image = article.locator('.article-image img')
+  await expect(image).toHaveAttribute('src', /^mylike:\/\/cover\/\?url=.+&account=/)
+  await expect
+    .poll(() =>
+      image.evaluate((node) => {
+        const pixel = node as HTMLImageElement
+        return pixel.complete ? pixel.naturalWidth : 0
+      })
+    )
+    .toBe(640)
+  // The body uses the whole reading column instead of being clamped to two lines.
+  const widths = await page.evaluate(() => {
+    const sheet = document.querySelector('.article-sheet')!.getBoundingClientRect(),
+      paragraph = document.querySelector('.article-paragraph')!.getBoundingClientRect()
+    return { sheet: sheet.width, paragraph: paragraph.width }
+  })
+  expect(Math.abs(widths.sheet - widths.paragraph)).toBeLessThan(1)
+  await expect(page.getByRole('button', { name: '暂停播放', exact: true })).toHaveCount(0)
+  await expect(page.locator('.seek-bar')).toHaveCount(0)
+  await expect(page.locator('.gallery-progress')).toHaveCount(0)
+  await article.locator('.article-head').hover()
+  await page.mouse.wheel(0, 600)
+  await expect.poll(() => article.evaluate((node) => node.scrollTop)).toBeGreaterThan(0)
+  expect((await invoke('snapshot')).data.playback.index).toBe(0)
+  await screenshot(info.outputPath('article-view.png'))
 })
 
 test('confirms a single unlike from playback, pauses media and retains the fixed queue metadata', async () => {
@@ -3763,70 +3849,102 @@ test('shows both sides of a cloud folder diff in the writeback dialog', async ({
   expect(writes).toEqual(['favoriteAdd', 'favoriteFolderAdd'])
 })
 
-test('fetches missing work thumbnails from settings', async () => {
+test('caches missing work thumbnails from settings', async () => {
   const { accountId, ids } = await prepareQueue(1, true)
-  await app.evaluate(({ app }, id) => {
-    const { DatabaseSync } = process.getBuiltinModule('node:sqlite') as typeof import('node:sqlite'),
-      { join } = process.getBuiltinModule('node:path') as typeof import('node:path')
-    const db = new DatabaseSync(join(app.getPath('userData'), 'mylike.sqlite'))
-    db.prepare("UPDATE works SET coverUrl=NULL, mediaType='gallery', isLive=1 WHERE id=?").run(id)
-    db.close()
-  }, ids[0]!)
+  const coverUrl = 'https://fixture.douyinpic.com/1.svg'
+  await app.evaluate(
+    ({ app }, { id, url }) => {
+      const { DatabaseSync } = process.getBuiltinModule('node:sqlite') as typeof import('node:sqlite'),
+        { join } = process.getBuiltinModule('node:path') as typeof import('node:path')
+      const db = new DatabaseSync(join(app.getPath('userData'), 'mylike.sqlite'))
+      db.prepare("UPDATE works SET coverUrl=?, mediaType='gallery', isLive=1 WHERE id=?").run(url, id)
+      db.close()
+    },
+    { id: ids[0]!, url: coverUrl }
+  )
   await page.getByRole('button', { name: '设置', exact: true }).click()
   await page.getByRole('button', { name: '数据与存储', exact: true }).click()
   const storage = page.locator('#settings-storage')
-  await expect(storage.getByRole('button', { name: '打开封面获取日志目录', exact: true })).toBeVisible()
+  await expect(storage.getByRole('button', { name: '用记事本打开封面获取日志', exact: true })).toBeVisible()
   await storage.getByRole('button', { name: '获取缺失封面', exact: true }).click()
-  await expect(storage.getByRole('status')).toContainText('获取 1 张缩略图')
+  await expect(storage.getByRole('status')).toContainText('没有尚未补齐封面的成功采集作品。')
   const library = await invoke('query', { accountId, source: 'all' })
-  expect(library.data.items.find((work: { id: string }) => work.id === ids[0])?.coverUrl).toBe(
-    'https://fixture.douyinpic.com/1.svg'
-  )
+  expect(library.data.items.find((work: { id: string }) => work.id === ids[0])?.coverUrl).toBe(coverUrl)
+  await expect.poll(() => coverCached(coverUrl)).toBe(true)
 })
 
-test('refreshes gallery and live thumbnails even when their stored URLs are stale', async () => {
+test('caches gallery and live thumbnails without replacing their stored address', async () => {
   const { accountId, ids } = await prepareQueue(1, true)
-  await app.evaluate(({ app }, id) => {
-    const { DatabaseSync } = process.getBuiltinModule('node:sqlite') as typeof import('node:sqlite'),
-      { join } = process.getBuiltinModule('node:path') as typeof import('node:path')
-    const db = new DatabaseSync(join(app.getPath('userData'), 'mylike.sqlite'))
-    db.prepare("UPDATE works SET coverUrl=?, mediaType='gallery', isLive=1 WHERE id=?").run(
-      'https://fixture.douyinpic.com/stale.svg',
-      id
-    )
-    db.close()
-  }, ids[0]!)
+  const coverUrl = 'https://fixture.douyinpic.com/stale.svg'
+  await app.evaluate(
+    ({ app }, { id, url }) => {
+      const { DatabaseSync } = process.getBuiltinModule('node:sqlite') as typeof import('node:sqlite'),
+        { join } = process.getBuiltinModule('node:path') as typeof import('node:path')
+      const db = new DatabaseSync(join(app.getPath('userData'), 'mylike.sqlite'))
+      db.prepare("UPDATE works SET coverUrl=?, mediaType='gallery', isLive=1 WHERE id=?").run(url, id)
+      db.close()
+    },
+    { id: ids[0]!, url: coverUrl }
+  )
   await page.getByRole('button', { name: '设置', exact: true }).click()
   await page.getByRole('button', { name: '数据与存储', exact: true }).click()
   const storage = page.locator('#settings-storage')
   await storage.getByRole('button', { name: '获取缺失封面', exact: true }).click()
-  await expect(storage.getByRole('status')).toContainText('获取 1 张缩略图')
+  await expect(storage.getByRole('status')).toContainText('没有尚未补齐封面的成功采集作品。')
   const library = await invoke('query', { accountId, source: 'all' })
-  expect(library.data.items.find((work: { id: string }) => work.id === ids[0])?.coverUrl).toBe(
-    'https://fixture.douyinpic.com/1.svg'
+  expect(library.data.items.find((work: { id: string }) => work.id === ids[0])?.coverUrl).toBe(coverUrl)
+  await expect.poll(() => coverCached(coverUrl)).toBe(true)
+})
+
+test('falls back to the detail cover when the stored address has expired', async () => {
+  const { accountId, ids } = await prepareQueue(1, true)
+  const expiredUrl = 'https://fixture.douyinpic.com/expired.svg?x-expires=1'
+  const detailCover = 'https://fixture.douyinpic.com/1.svg'
+  await app.evaluate(
+    ({ app }, { id, url }) => {
+      const { DatabaseSync } = process.getBuiltinModule('node:sqlite') as typeof import('node:sqlite'),
+        { join } = process.getBuiltinModule('node:path') as typeof import('node:path')
+      const db = new DatabaseSync(join(app.getPath('userData'), 'mylike.sqlite'))
+      db.prepare("UPDATE works SET coverUrl=?, mediaType='gallery', isLive=1 WHERE id=?").run(url, id)
+      db.close()
+    },
+    { id: ids[0]!, url: expiredUrl }
   )
+  await page.getByRole('button', { name: '设置', exact: true }).click()
+  await page.getByRole('button', { name: '数据与存储', exact: true }).click()
+  const storage = page.locator('#settings-storage')
+  await storage.getByRole('button', { name: '获取缺失封面', exact: true }).click()
+  await expect(storage.getByRole('status')).toContainText('没有尚未补齐封面的成功采集作品。')
+  const library = await invoke('query', { accountId, source: 'all' })
+  expect(library.data.items.find((work: { id: string }) => work.id === ids[0])?.coverUrl).toBe(detailCover)
+  await expect.poll(() => coverCached(detailCover)).toBe(true)
 })
 
 test('stops thumbnail fetching after the in-flight work finishes and keeps the resume point', async () => {
   const { accountId, ids } = await prepareQueue(2, true)
-  await app.evaluate(({ app }, ids) => {
-    const { DatabaseSync } = process.getBuiltinModule('node:sqlite') as typeof import('node:sqlite'),
-      { join } = process.getBuiltinModule('node:path') as typeof import('node:path')
-    const db = new DatabaseSync(join(app.getPath('userData'), 'mylike.sqlite'))
-    db.prepare(
-      "UPDATE works SET coverUrl='https://fixture.douyinpic.com/stale.svg', mediaType='gallery', isLive=1 WHERE id IN (?,?)"
-    ).run(...ids)
-    db.close()
-    ;(globalThis as any).__mylikeHoldDetailOnce = ids[1]
-  }, ids)
+  const covers = ids.map((id) => `https://fixture.douyinpic.com/cover-${id}.svg`)
+  await app.evaluate(
+    ({ app }, { ids, covers }) => {
+      const { DatabaseSync } = process.getBuiltinModule('node:sqlite') as typeof import('node:sqlite'),
+        { join } = process.getBuiltinModule('node:path') as typeof import('node:path')
+      const db = new DatabaseSync(join(app.getPath('userData'), 'mylike.sqlite'))
+      const update = db.prepare("UPDATE works SET coverUrl=?, mediaType='gallery', isLive=1 WHERE id=?")
+      update.run(covers[0]!, ids[0]!)
+      update.run(covers[1]!, ids[1]!)
+      db.close()
+      // Works are processed newest first, so hold the first download.
+      ;(globalThis as any).__mylikeHoldMediaOnce = covers[1]
+    },
+    { ids, covers }
+  )
   await page.getByRole('button', { name: '设置', exact: true }).click()
   await page.getByRole('button', { name: '数据与存储', exact: true }).click()
   const storage = page.locator('#settings-storage')
   await storage.getByRole('button', { name: '获取缺失封面', exact: true }).click()
-  await expect.poll(() => app.evaluate(() => typeof (globalThis as any).__releaseHeldDetail)).toBe('function')
+  await expect.poll(() => app.evaluate(() => typeof (globalThis as any).__releaseHeldMedia)).toBe('function')
   await storage.getByRole('button', { name: '停止获取', exact: true }).click()
   await app.evaluate(() => {
-    ;(globalThis as any).__releaseHeldDetail?.()
+    ;(globalThis as any).__releaseHeldMedia?.()
   })
 
   await expect
@@ -3846,6 +3964,7 @@ test('stops thumbnail fetching after the in-flight work finishes and keeps the r
     ;(globalThis as any).__mylikeGallery = true
   }, ids)
   await installPlatform(accountId)
+  await installMedia(true)
   expect((await invoke('snapshot')).data.coverRefresh).toMatchObject({
     current: 1,
     total: 2,
@@ -3859,38 +3978,40 @@ test('stops thumbnail fetching after the in-flight work finishes and keeps the r
     .locator('#settings-storage')
     .getByRole('button', { name: '继续获取缺失封面', exact: true })
     .click()
-  await expect(page.locator('#settings-storage').getByRole('status')).toContainText('获取 1 张缩略图')
-  const resumedWorkIds = await app.evaluate(() =>
-    ((globalThis as any).__mylikeTestCalls as string[])
-      .map((raw) => new URL(raw))
-      .filter((url) => url.pathname.includes('/aweme/detail/'))
-      .map((url) => url.searchParams.get('aweme_id'))
+  await expect(page.locator('#settings-storage').getByRole('status')).toContainText(
+    '没有尚未补齐封面的成功采集作品。'
   )
-  expect(resumedWorkIds).toEqual([ids[0]])
+  const resumedCovers = await app.evaluate(() => ((globalThis as any).__mediaRequests ?? []) as string[])
+  expect(resumedCovers.some((url) => url.includes(ids[0]!))).toBe(true)
+  expect(resumedCovers.some((url) => url.includes(ids[1]!))).toBe(false)
   const coverLog = await app.evaluate(({ app }) => {
     const { readFileSync } = process.getBuiltinModule('node:fs') as typeof import('node:fs'),
       { join } = process.getBuiltinModule('node:path') as typeof import('node:path')
     return readFileSync(join(app.getPath('userData'), 'logs', 'cover-refresh.log'), 'utf8')
   })
-  expect(coverLog).toContain('刷新断点：上次进度 1/2，剩余待处理 1 条')
+  expect(coverLog).toContain('刷新断点：上次进度 1/2')
 })
 
 test('allows playback while the missing-thumbnail task is running', async () => {
   const { accountId, ids } = await prepareQueue(1, true)
-  await app.evaluate(({ app }, id) => {
-    const { DatabaseSync } = process.getBuiltinModule('node:sqlite') as typeof import('node:sqlite'),
-      { join } = process.getBuiltinModule('node:path') as typeof import('node:path')
-    const db = new DatabaseSync(join(app.getPath('userData'), 'mylike.sqlite'))
-    db.prepare('UPDATE works SET coverUrl=NULL WHERE id=?').run(id)
-    db.close()
-    ;(globalThis as any).__mylikeHoldDetailOnce = id
-  }, ids[0]!)
+  const coverUrl = 'https://fixture.douyinpic.com/cover-running.svg'
+  await app.evaluate(
+    ({ app }, { id, url }) => {
+      const { DatabaseSync } = process.getBuiltinModule('node:sqlite') as typeof import('node:sqlite'),
+        { join } = process.getBuiltinModule('node:path') as typeof import('node:path')
+      const db = new DatabaseSync(join(app.getPath('userData'), 'mylike.sqlite'))
+      db.prepare('UPDATE works SET coverUrl=?, isLive=1 WHERE id=?').run(url, id)
+      db.close()
+      ;(globalThis as any).__mylikeHoldMediaOnce = url
+    },
+    { id: ids[0]!, url: coverUrl }
+  )
 
   await page.getByRole('button', { name: '设置', exact: true }).click()
   await page.getByRole('button', { name: '数据与存储', exact: true }).click()
   const storage = page.locator('#settings-storage')
   await storage.getByRole('button', { name: '获取缺失封面', exact: true }).click()
-  await expect.poll(() => app.evaluate(() => typeof (globalThis as any).__releaseHeldDetail)).toBe('function')
+  await expect.poll(() => app.evaluate(() => typeof (globalThis as any).__releaseHeldMedia)).toBe('function')
   expect((await invoke('snapshot')).data.coverRefresh).toMatchObject({ status: 'running' })
 
   await page.getByRole('button', { name: '喜欢的内容', exact: true }).click()
@@ -3898,85 +4019,12 @@ test('allows playback while the missing-thumbnail task is running', async () => 
   await page.getByRole('button', { name: '顺序播放', exact: true }).click()
   await expect(page.getByRole('button', { name: '返回内容库', exact: true })).toBeVisible()
   await app.evaluate(() => {
-    ;(globalThis as any).__releaseHeldDetail?.()
+    ;(globalThis as any).__releaseHeldMedia?.()
   })
   await readyVideo()
   await expect.poll(async () => (await invoke('snapshot')).data.coverRefresh).toBeNull()
   expect((await invoke('snapshot')).data.playback.work.id).toBe(ids[0])
   expect((await invoke('snapshot')).data.activeAccountId).toBe(accountId)
-})
-
-test('opens verification and resumes missing-thumbnail fetch at the blocked work', async () => {
-  const { accountId, ids } = await prepareQueue(2, true)
-  await app.evaluate(
-    ({ app }, { ids, challengeId }) => {
-      const { DatabaseSync } = process.getBuiltinModule('node:sqlite') as typeof import('node:sqlite'),
-        { join } = process.getBuiltinModule('node:path') as typeof import('node:path')
-      const db = new DatabaseSync(join(app.getPath('userData'), 'mylike.sqlite'))
-      db.prepare("UPDATE works SET coverUrl=NULL, mediaType='gallery', isLive=1 WHERE id IN (?,?)").run(
-        ...ids
-      )
-      db.close()
-      ;(globalThis as any).__mylikeCoverRefreshNeedsCaptcha = challengeId
-      ;(globalThis as any).__mylikeCaptchaSolved = false
-    },
-    { ids, challengeId: ids[0]! }
-  )
-
-  await page.getByRole('button', { name: '设置', exact: true }).click()
-  await page.getByRole('button', { name: '数据与存储', exact: true }).click()
-  const storage = page.locator('#settings-storage')
-  await storage.getByRole('button', { name: '获取缺失封面', exact: true }).click()
-  await expect(storage.getByRole('status')).toContainText('完成验证，之后可继续')
-  await expect
-    .poll(() =>
-      app.evaluate(
-        ({ BrowserWindow, session }, id) =>
-          BrowserWindow.getAllWindows().some(
-            (win) =>
-              win.webContents.session === session.fromPartition(`persist:mylike-${id}`) && win.isVisible()
-          ),
-        accountId
-      )
-    )
-    .toBe(true)
-
-  const processedBeforePause = await app.evaluate(
-    (_, id) =>
-      ((globalThis as any).__mylikeTestCalls as string[]).filter((raw) => {
-        const url = new URL(raw)
-        return url.pathname.includes('/aweme/detail/') && url.searchParams.get('aweme_id') === id
-      }).length,
-    ids[1]!
-  )
-  expect(processedBeforePause).toBe(1)
-  await app.evaluate(() => {
-    ;(globalThis as any).__mylikeCaptchaSolved = true
-  })
-  await expect
-    .poll(() =>
-      app.evaluate(
-        ({ BrowserWindow, session }, id) =>
-          BrowserWindow.getAllWindows().some(
-            (win) =>
-              win.webContents.session === session.fromPartition(`persist:mylike-${id}`) && win.isVisible()
-          ),
-        accountId
-      )
-    )
-    .toBe(false)
-
-  await storage.getByRole('button', { name: '继续获取缺失封面', exact: true }).click()
-  await expect(storage.getByRole('status')).toContainText('获取 1 张缩略图')
-  const processedAfterResume = await app.evaluate(
-    (_, id) =>
-      ((globalThis as any).__mylikeTestCalls as string[]).filter((raw) => {
-        const url = new URL(raw)
-        return url.pathname.includes('/aweme/detail/') && url.searchParams.get('aweme_id') === id
-      }).length,
-    ids[1]!
-  )
-  expect(processedAfterResume).toBe(processedBeforePause)
 })
 
 test('loads library live-gallery covers through cache and follows a custom path', async () => {
@@ -4027,6 +4075,49 @@ test('loads library live-gallery covers through cache and follows a custom path'
   await expect.poll(() => cachedFiles(defaultDirectory)).toBe(0)
   expect(await loadCover('https://fixture.douyinpic.com/cover-two.svg')).toBe(true)
   await expect.poll(() => cachedFiles(customDirectory)).toBe(2)
+})
+
+test('keeps the cached cover on stage when a work can no longer be read', async () => {
+  const { ids } = await prepareQueue(1)
+  const coverUrl = 'https://fixture.douyinpic.com/1.svg'
+  await app.evaluate(
+    ({ app }, { id, url }) => {
+      const { DatabaseSync } = process.getBuiltinModule('node:sqlite') as typeof import('node:sqlite'),
+        { join } = process.getBuiltinModule('node:path') as typeof import('node:path')
+      const db = new DatabaseSync(join(app.getPath('userData'), 'mylike.sqlite'))
+      db.prepare('UPDATE works SET coverUrl=? WHERE id=?').run(url, id)
+      db.close()
+    },
+    { id: ids[0]!, url: coverUrl }
+  )
+  await page.reload()
+  // Warm the disk cache the same way the library card does.
+  await expect
+    .poll(() =>
+      page.evaluate(
+        (source) =>
+          new Promise<boolean>((resolve) => {
+            const image = new Image()
+            image.onload = () => resolve(true)
+            image.onerror = () => resolve(false)
+            image.src = source
+          }),
+        `mylike://cover/?url=${encodeURIComponent(coverUrl)}`
+      )
+    )
+    .toBe(true)
+  await app.evaluate((_electron, id) => {
+    ;(globalThis as any).__favoriteUnavailableDetail = id
+  }, ids[0]!)
+  await page.getByRole('button', { name: '顺序播放', exact: true }).click()
+  const player = page.getByRole('region', { name: '播放器' })
+  await expect(player).toContainText('暂时无法播放')
+  await expect(page.locator('.stage-message.is-unavailable')).toBeVisible()
+  const cover = page.locator('.unavailable-cover')
+  await expect(cover).toHaveAttribute('src', /^mylike:\/\/cover\/\?url=/)
+  await expect
+    .poll(() => cover.evaluate((image) => (image as HTMLImageElement).naturalWidth))
+    .toBeGreaterThan(0)
 })
 
 test('uses focused player shortcuts and keeps inputs and unlike confirmation protected', async ({}, info) => {

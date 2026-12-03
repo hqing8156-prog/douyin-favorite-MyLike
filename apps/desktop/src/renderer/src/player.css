@@ -168,24 +168,6 @@
 .gallery-progress-segment:focus-visible::before {
   box-shadow: 0 0 0 2px #ffffff90;
 }
-.player-backdrop {
-  position: absolute;
-  z-index: 0;
-  inset: -28px;
-  width: calc(100% + 56px);
-  height: calc(100% + 56px);
-  background-position: center;
-  background-size: cover;
-  filter: blur(0px);
-  opacity: 0.42;
-  transform: scale(1.04);
-}
-.player-backdrop::after {
-  content: '';
-  position: absolute;
-  inset: 0;
-  background: #0008;
-}
 .video-surface,
 .stage > video,
 .video-surface > video,
@@ -314,6 +296,53 @@
 }
 .stage-message svg {
   color: var(--accent);
+}
+/* A work that can no longer be read keeps its cached cover on stage instead of
+   a blank screen; the status bar at the bottom carries the explanation. */
+.unavailable-backdrop {
+  position: absolute;
+  z-index: 0;
+  inset: -28px;
+  width: calc(100% + 56px);
+  height: calc(100% + 56px);
+  background-position: center;
+  background-size: cover;
+  filter: blur(18px);
+  opacity: 0.55;
+  transform: scale(1.04);
+}
+.unavailable-backdrop::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  background: #0007;
+}
+.unavailable-cover {
+  position: absolute;
+  inset: 0;
+  z-index: 1;
+  width: 100%;
+  height: 100%;
+  object-fit: contain;
+  pointer-events: none;
+  user-select: none;
+}
+.stage-message.is-unavailable {
+  inset: auto 0 0;
+  width: 100%;
+  max-width: none;
+  align-items: flex-start;
+  text-align: left;
+  gap: 10px;
+  padding: 88px 28px 24px;
+  background: linear-gradient(to bottom, #0d0d1200 0%, #0d0d12d9 55%, #0d0d12f2 100%);
+}
+.stage-message.is-unavailable h2 {
+  font-size: 19px;
+}
+.stage-message.is-unavailable .panel-actions {
+  justify-content: flex-start;
+  margin-top: 2px;
 }
 .player-notice {
   position: absolute;

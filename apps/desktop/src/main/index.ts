@@ -1,6 +1,6 @@
 import { app, BrowserWindow, dialog, ipcMain, net, protocol, session, screen } from 'electron'
-import { mkdirSync } from 'node:fs'
-import { mkdir, readFile, rename, writeFile } from 'node:fs/promises'
+import { mkdirSync, existsSync } from 'node:fs'
+import { mkdir, access, readFile, rename, writeFile, appendFile } from 'node:fs/promises'
 import { randomUUID } from 'node:crypto'
 import { resolve, join, sep, isAbsolute } from 'node:path'
 import { pathToFileURL } from 'node:url'
@@ -9,9 +9,16 @@ import { CHANNEL, CHANGED, BEFORE_QUIT, QUIT_READY } from '../shared/channels'
 import { Database } from './storage/client'
 import { DouyinEngine } from './douyin/engine'
 import { safeMediaUrl } from './douyin/parse'
+import { mediaUrlExpired } from '../shared/media-url'
 import { Application } from './application'
 import { AppError, publicError } from './errors'
-import { COVER_CACHE_MAX_BYTES, coverCacheName, imageContentType, resolveCoverCacheDir } from './cover-cache'
+import {
+  COVER_CACHE_MAX_BYTES,
+  coverCacheName,
+  imageContentType,
+  legacyCoverCacheName,
+  resolveCoverCacheDir
+} from './cover-cache'
 import { restoreWindowState } from './window-state'
 
 protocol.registerSchemesAsPrivileged([
@@ -127,25 +134,96 @@ async function bootstrap(): Promise<void> {
   const root = resolve(__dirname, '../renderer')
   const uiSession = session.fromPartition('persist:mylike-ui')
   const coverInflight = new Map<string, Promise<Buffer>>()
+  /** Repeated renders of the same broken cover must not flood the console. */
+  const reportedCoverFailures = new Set<string>()
+  const accountIdPattern = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
+  /**
+   * Article images are signed CDN URLs that only answer to the logged-in
+   * Douyin session; public covers load without it. The renderer passes the
+   * queue's account id so those downloads can use that account's partition.
+   */
+  const coverSession = (accountId: string | null): Electron.Session | null => {
+    if (!accountId || !accountIdPattern.test(accountId)) return null
+    const partition = `persist:mylike-${accountId}`
+    if (!existsSync(join(app.getPath('userData'), 'Partitions', `mylike-${accountId}`))) return null
+    return session.fromPartition(partition)
+  }
   const coverDirectory = async (): Promise<string> => {
     const current = await db.call('appPreferences', {})
     return resolveCoverCacheDir(current.coverCachePath, app.getPath('userData'))
   }
-  const downloadCover = async (remote: string): Promise<Buffer> => {
-    const inflight = coverInflight.get(remote)
+  /** The refresh task skips works whose image is already on disk. */
+  const cachedCover = async (remote: string): Promise<boolean> => {
+    const directory = await coverDirectory()
+    for (const name of [coverCacheName(remote), legacyCoverCacheName(remote)]) {
+      try {
+        await access(join(directory, name))
+        return true
+      } catch {
+        // Try the next name.
+      }
+    }
+    return false
+  }
+  /** A small on-disk trail makes CDN refusals diagnosable after the fact. */
+  const logCoverFailure = async (message: string) => {
+    try {
+      const logs = join(app.getPath('userData'), 'logs')
+      await mkdir(logs, { recursive: true })
+      await appendFile(join(logs, 'covers.log'), `${new Date().toISOString()} ${message}\n`)
+    } catch {
+      // Diagnostics must never stop a cover from rendering.
+    }
+  }
+  const fetchCover = async (
+    fetcher: Electron.Session,
+    remote: string,
+    referer: string | null
+  ): Promise<Buffer> => {
+    const response = await fetcher.fetch(remote, {
+      headers: referer ? { Referer: referer } : {}
+    })
+    if (!response.ok) throw new Error(`HTTP ${response.status}`)
+    const type = response.headers.get('content-type') ?? ''
+    if (!type.startsWith('image/')) throw new Error(`not an image (${type || 'unknown'})`)
+    const bytes = Buffer.from(await response.arrayBuffer())
+    if (!bytes.length || bytes.length > COVER_CACHE_MAX_BYTES) throw new Error('image too large')
+    if (!imageContentType(bytes).startsWith('image/')) throw new Error('unsupported image')
+    return bytes
+  }
+  const downloadCover = async (remote: string, accountId: string | null): Promise<Buffer> => {
+    // An expired signature is refused by the CDN no matter which session or
+    // referer is used, so fail before spending requests on it.
+    if (mediaUrlExpired(remote)) throw new Error('signed URL expired')
+    const key = `${accountId ?? 'ui'}:${remote}`
+    const inflight = coverInflight.get(key)
     if (inflight) return inflight
     const task = (async () => {
-      // Use the UI session so covers share its network stack and webRequest
-      // headers; the app's tests also intercept this session.
-      const response = await uiSession.fetch(remote, {
-        headers: { Referer: 'https://www.douyin.com/' }
-      })
-      if (!response.ok) throw new Error(`HTTP ${response.status}`)
-      const type = response.headers.get('content-type') ?? ''
-      if (!type.startsWith('image/')) throw new Error(`not an image (${type || 'unknown'})`)
-      const bytes = Buffer.from(await response.arrayBuffer())
-      if (!bytes.length || bytes.length > COVER_CACHE_MAX_BYTES) throw new Error('image too large')
-      if (!imageContentType(bytes).startsWith('image/')) throw new Error('unsupported image')
+      const accountSession = coverSession(accountId)
+      // Signed-in session first; the UI session keeps public covers working.
+      // The CDN's hotlink check varies per URL, so both a same-site Referer
+      // and no Referer at all are tried before giving up.
+      const attempts: { fetcher: Electron.Session; referer: string | null }[] = []
+      if (accountSession)
+        attempts.push(
+          { fetcher: accountSession, referer: 'https://www.douyin.com/' },
+          { fetcher: accountSession, referer: null }
+        )
+      attempts.push(
+        { fetcher: uiSession, referer: 'https://www.douyin.com/' },
+        { fetcher: uiSession, referer: null }
+      )
+      let bytes: Buffer | null = null,
+        failure: unknown = null
+      for (const attempt of attempts) {
+        try {
+          bytes = await fetchCover(attempt.fetcher, remote, attempt.referer)
+          break
+        } catch (error) {
+          failure = error
+        }
+      }
+      if (!bytes) throw failure instanceof Error ? failure : new Error('image unavailable')
       try {
         const directory = await coverDirectory()
         await mkdir(directory, { recursive: true })
@@ -159,22 +237,32 @@ async function bootstrap(): Promise<void> {
       }
       return bytes
     })()
-    coverInflight.set(remote, task)
+    coverInflight.set(key, task)
     void task
       .catch(() => {})
       .finally(() => {
-        if (coverInflight.get(remote) === task) coverInflight.delete(remote)
+        if (coverInflight.get(key) === task) coverInflight.delete(key)
       })
     return task
   }
   const coverResponse = async (url: URL): Promise<Response> => {
     const remote = safeMediaUrl(url.searchParams.get('url'))
     if (!remote) return new Response('Forbidden', { status: 403 })
+    const directory = await coverDirectory()
+    const file = join(directory, coverCacheName(remote))
     let bytes: Buffer
     try {
-      bytes = await readFile(join(await coverDirectory(), coverCacheName(remote)))
+      bytes = await readFile(file)
     } catch {
-      bytes = await downloadCover(remote)
+      // Covers cached before signature-independent keys were introduced still
+      // live under the old name; read them once and upgrade the file name.
+      const legacy = join(directory, legacyCoverCacheName(remote))
+      try {
+        bytes = await readFile(legacy)
+        if (legacy !== file) void rename(legacy, file).catch(() => {})
+      } catch {
+        bytes = await downloadCover(remote, url.searchParams.get('account'))
+      }
     }
     const type = imageContentType(bytes)
     if (!type.startsWith('image/')) return new Response('Not an image', { status: 502 })
@@ -192,9 +280,17 @@ async function bootstrap(): Promise<void> {
         try {
           return await coverResponse(url)
         } catch (error) {
-          console.warn(
-            `[cover] ${url.searchParams.get('url') ?? ''}: ${error instanceof Error ? error.message : String(error)}`
-          )
+          const message = error instanceof Error ? error.message : String(error),
+            remote = url.searchParams.get('url') ?? '',
+            failure = `${message}|${remote}`
+          if (!reportedCoverFailures.has(failure)) {
+            if (reportedCoverFailures.size > 2_000) reportedCoverFailures.clear()
+            reportedCoverFailures.add(failure)
+            console.warn(`[cover] ${remote}: ${message}`)
+            void logCoverFailure(
+              `${url.searchParams.get('account') ?? '-'} ${message} ${remote.slice(0, 400)}`
+            )
+          }
           return new Response('Cover unavailable', { status: 502 })
         }
       }
@@ -273,7 +369,16 @@ async function bootstrap(): Promise<void> {
   win.on('closed', () => {
     mainWindow = null
   })
-  service = new Application(db, new DouyinEngine(changed, () => mainWindow), changed, () => mainWindow)
+  service = new Application(
+    db,
+    new DouyinEngine(changed, () => mainWindow),
+    changed,
+    () => mainWindow,
+    // Cover refresh keeps the downloaded image, not just the new address, and
+    // skips works whose cover is already on disk.
+    (remote, accountId) => downloadCover(remote, accountId),
+    (remote) => cachedCover(remote)
+  )
   ipcMain.handle(CHANNEL, async (event, command: unknown, input: unknown) => {
     try {
       const frameUrl = event.senderFrame?.url

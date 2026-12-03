@@ -5,8 +5,36 @@ import { isAbsolute, join, resolve } from 'node:path'
 
 export const COVER_CACHE_MAX_BYTES = 8_000_000
 
+/** Query parameters that describe the image rather than grant access to it. */
+const STABLE_COVER_PARAMS = ['sh', 'sc']
+
+/**
+ * Identity of a cover image: CDN host, object path and crop parameters.
+ * Signature parameters (x-expires/x-signature/l) are re-issued on every sync,
+ * so hashing them would turn each re-signed URL into a separate cache entry.
+ */
+export function coverCacheKey(url: string): string {
+  try {
+    const parsed = new URL(url)
+    const kept = STABLE_COVER_PARAMS.filter((name) => parsed.searchParams.has(name))
+      .map((name) => `${name}=${parsed.searchParams.get(name)}`)
+      .join('&')
+    return `${parsed.protocol}//${parsed.host}${parsed.pathname}${kept ? `?${kept}` : ''}`
+  } catch {
+    return url
+  }
+}
+
 /** Stable, filesystem-safe cache name for a remote cover URL. */
 export function coverCacheName(url: string): string {
+  return `${createHash('sha256').update(coverCacheKey(url)).digest('hex')}.img`
+}
+
+/**
+ * Name used before signature-independent keys existed. The protocol handler
+ * still reads it so covers cached by older builds stay usable.
+ */
+export function legacyCoverCacheName(url: string): string {
   return `${createHash('sha256').update(url).digest('hex')}.img`
 }
 

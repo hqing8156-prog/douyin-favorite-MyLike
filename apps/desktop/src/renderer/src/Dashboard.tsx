@@ -18,6 +18,7 @@ import type { Account, LibraryOverview, Snapshot, Work } from '../../shared/cont
 import './dashboard.css'
 import './dashboard-extra.css'
 import { formatBytes as size } from './format'
+import { cachedCoverUrl } from './CoverImage'
 import { BrandMark } from './BrandMark'
 
 type Props = {
@@ -182,7 +183,11 @@ export function Dashboard({
           {playback ? (
             <div className="dashboard-resume">
               <div className="resume-cover">
-                {playback.work.coverUrl ? <img src={playback.work.coverUrl} alt="" /> : <Play size={26} />}
+                {playback.work.coverUrl ? (
+                  <img src={cachedCoverUrl(playback.work.coverUrl)} alt="" />
+                ) : (
+                  <Play size={26} />
+                )}
               </div>
               <div>
                 <h3>{playback.work.title || '未命名作品'}</h3>
@@ -336,7 +341,7 @@ export function Dashboard({
               >
                 <span className="recent-cover">
                   {work.coverUrl ? (
-                    <img src={work.coverUrl} alt="" loading="lazy" />
+                    <img src={cachedCoverUrl(work.coverUrl)} alt="" loading="lazy" />
                   ) : work.mediaType === 'text' ? (
                     <FileText size={22} />
                   ) : work.mediaType === 'gallery' ? (

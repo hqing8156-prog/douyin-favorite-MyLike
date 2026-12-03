@@ -20,6 +20,7 @@ import type {
   Work
 } from '../shared/contracts'
 import type { AppPreferences } from '../shared/preferences'
+import { mediaUrlExpired } from '../shared/media-url'
 import { Database } from './storage/client'
 import { DouyinEngine } from './douyin/engine'
 import {
@@ -83,6 +84,7 @@ type CoverRefreshTask = {
   pauseReason: 'verification' | 'limited' | 'manual' | null
 }
 const COVER_REFRESH_REQUEST_INTERVAL_MS = 1_000
+const COVER_DOWNLOAD_INTERVAL_MS = 200
 
 function recordMaintenanceFailure(reasons: Map<string, number>, reason: string): void {
   reasons.set(reason, (reasons.get(reason) ?? 0) + 1)
@@ -160,7 +162,10 @@ export class Application {
     readonly database: Database,
     readonly engine: DouyinEngine,
     private readonly changed: () => void,
-    private readonly parent: () => BrowserWindow | null = () => null
+    private readonly parent: () => BrowserWindow | null = () => null,
+    private readonly cacheCover:
+      ((remote: string, accountId: string | null) => Promise<unknown>) | null = null,
+    private readonly cachedCover: ((remote: string) => Promise<boolean>) | null = null
   ) {
     // Touch the AI log at startup so the folder is never empty when users go
     // looking for a recovery file.
@@ -634,8 +639,6 @@ export class Application {
     this.coverRefreshStopRequested = false
     try {
       return await this.runBackground(accountId, async (check) => {
-        await Promise.all([this.favorites.pause(), this.collection.pause()])
-        await this.lane.run(true, () => this.identity(accountId, check))
         const previous =
           this.coverRefreshTask?.accountId === accountId
             ? this.coverRefreshTask
@@ -659,7 +662,11 @@ export class Application {
         for (let offset = 0; ; offset += 120) {
           check()
           const page = await this.database.call('missingCoverWorks', { accountId, offset, limit: 120 })
-          works.push(...page)
+          for (const work of page) {
+            // A cover already on disk needs no refresh, even near expiry.
+            if (work.coverUrl && (await this.cachedCover?.(work.coverUrl))) continue
+            works.push(work)
+          }
           if (page.length < 120) break
         }
         const task: CoverRefreshTask = {
@@ -693,11 +700,14 @@ export class Application {
         await this.saveCoverRefreshTask(task)
         this.changed()
 
-        let deferred = 0
-        let needsVerification = false
         const failureReasons = new Map<string, number>()
         const updatedBeforeRun = task.updated
         const failedBeforeRun = task.failed
+        let deferred = 0
+        let needsVerification = false
+        let fallbacks = 0
+        if (!this.cacheCover) throw new AppError('INVALID_STATE', '封面缓存未启用，无法下载封面。')
+        const cacheCover = this.cacheCover
         for (let index = task.nextIndex; index < task.works.length; index++) {
           const work = task.works[index]!
           if (this.coverRefreshStopRequested) {
@@ -705,7 +715,7 @@ export class Application {
             await this.saveCoverRefreshTask(task)
             break
           }
-          const remainingDelay = COVER_REFRESH_REQUEST_INTERVAL_MS - (Date.now() - task.lastRequestAt)
+          const remainingDelay = COVER_DOWNLOAD_INTERVAL_MS - (Date.now() - task.lastRequestAt)
           if (remainingDelay > 0) await new Promise<void>((resolve) => setTimeout(resolve, remainingDelay))
           if (this.coverRefreshStopRequested) {
             task.pauseReason = 'manual'
@@ -715,33 +725,43 @@ export class Application {
           check()
           let pauseAfterCurrent = false
           try {
-            const response = await this.lane.run(true, () =>
-              this.engine.request(accountId, 'detail', {
-                aweme_id: work.id,
-                publish_video_strategy_type: '2',
-                pc_client_type: '1'
-              })
-            )
-            task.lastRequestAt = Date.now()
-            check()
-            const media = parseMedia(response)
-            if (media.work.id !== work.id)
-              throw new AppError('INVALID_RESPONSE', '作品详情与请求目标不一致。')
-            if (!media.work.coverUrl) {
-              task.failed++
-              recordMaintenanceFailure(failureReasons, '详情未提供封面地址')
-              await this.logs.append(
-                'cover-refresh.log',
-                `${new Date().toISOString()} 作品失败 ${index + 1}/${task.works.length}，作品 ${work.id}，原因：详情未提供封面地址。\n`
-              )
+            const usable = !!work.coverUrl && !!work.coverUrl.trim() && !mediaUrlExpired(work.coverUrl)
+            if (usable) {
+              // Only the stored address is downloaded. Collection owns that
+              // address (portrait list cover), so the detail-page frame never
+              // replaces it and the cache key stays stable.
+              await cacheCover(work.coverUrl!, accountId)
             } else {
-              await this.database.call('coverRefreshSaveWork', { accountId, work: media.work })
-              task.updated++
+              // No usable address: the signed link expired or was never stored.
+              // Re-scanning does not always return these works again, so ask
+              // the detail endpoint for a fresh cover and keep that image.
+              const wait = COVER_REFRESH_REQUEST_INTERVAL_MS - (Date.now() - task.lastRequestAt)
+              if (wait > 0) await new Promise<void>((resolve) => setTimeout(resolve, wait))
+              check()
+              const response = await this.lane.run(true, () =>
+                this.engine.request(accountId, 'detail', {
+                  aweme_id: work.id,
+                  publish_video_strategy_type: '2',
+                  pc_client_type: '1'
+                })
+              )
+              task.lastRequestAt = Date.now()
+              check()
+              const media = parseMedia(response)
+              if (media.work.id !== work.id)
+                throw new AppError('INVALID_RESPONSE', '作品详情与请求目标不一致。')
+              if (!media.work.coverUrl) throw new AppError('INVALID_RESPONSE', '详情未提供封面地址')
+              // Store the image first: a saved address with no cached image
+              // would drop out of the list and never be downloaded.
+              await cacheCover(media.work.coverUrl, accountId)
+              await this.database.call('coverRefreshFallbackSave', {
+                accountId,
+                work: media.work
+              })
+              fallbacks++
             }
-            task.nextIndex = index + 1
-            this.changed()
+            task.updated++
           } catch (error) {
-            task.lastRequestAt = Date.now()
             if (error instanceof AppError && error.code === 'CANCELLED') throw error
             if (
               error instanceof AppError &&
@@ -760,6 +780,7 @@ export class Application {
               deferred = task.works.length - index
               needsVerification = ['AUTH_REQUIRED', 'VERIFICATION_REQUIRED'].includes(error.code)
               task.pauseReason = needsVerification ? 'verification' : 'limited'
+              pauseAfterCurrent = true
               await this.logs.append(
                 'cover-refresh.log',
                 `${new Date().toISOString()} 暂停于 ${index + 1}/${task.works.length}，作品 ${work.id}，错误 ${error.code}：${error.message}`
@@ -768,16 +789,13 @@ export class Application {
                 kind: 'task',
                 operation: 'coverRefresh',
                 message: needsVerification
-                  ? `需要在抖音窗口完成登录或验证；已获取 ${task.updated} 张缩略图，完成后可继续，当前作品会重试。`
-                  : `抖音暂时限制详情读取，已获取 ${task.updated} 张缩略图，剩余 ${deferred} 条待稍后继续。`,
+                  ? `需要在抖音窗口完成登录或验证；已获取 ${task.updated} 张封面，完成后可继续，当前作品会重试。`
+                  : `抖音暂时限制详情读取，已获取 ${task.updated} 张封面，剩余 ${deferred} 条待稍后继续。`,
                 code: error.code
               })
-              pauseAfterCurrent = true
             } else {
               task.failed++
               recordMaintenanceFailure(failureReasons, maintenanceFailureReason(error))
-              task.nextIndex = index + 1
-              this.changed()
               console.warn(`[cover] refresh failed for work ${work.id}`, error)
               await this.logs.append(
                 'cover-refresh.log',
@@ -785,13 +803,16 @@ export class Application {
               )
             }
           }
+          task.lastRequestAt = Date.now()
+          if (pauseAfterCurrent) break
+          task.nextIndex = index + 1
+          this.changed()
           await this.saveCoverRefreshTask(task)
           if (task.nextIndex > 0 && task.nextIndex % 50 === 0)
             await this.logs.append(
               'cover-refresh.log',
               `${new Date().toISOString()} 进度 ${task.nextIndex}/${task.works.length}，已获取 ${task.updated} 张，失败 ${task.failed} 条。`
             )
-          if (pauseAfterCurrent) break
           if (this.coverRefreshStopRequested) {
             task.pauseReason = 'manual'
             await this.saveCoverRefreshTask(task)
@@ -812,14 +833,15 @@ export class Application {
         if (task.updated) this.libraryRevision++
         if (completed) {
           const failureSummary = maintenanceFailureSummary(failureReasons)
+          const fallbackNote = fallbacks ? `，其中 ${fallbacks} 张用了详情接口的备用封面` : ''
           await this.logs.append(
             'cover-refresh.log',
-            `${new Date().toISOString()} 获取结束：本轮检查 ${task.works.length} 条，获取 ${task.updated - updatedBeforeRun} 张，失败 ${task.failed - failedBeforeRun} 条；失败原因：${failureSummary}。`
+            `${new Date().toISOString()} 获取结束：本轮检查 ${task.works.length} 条，获取 ${task.updated - updatedBeforeRun} 张${fallbackNote}，失败 ${task.failed - failedBeforeRun} 条；失败原因：${failureSummary}。`
           )
           this.record(accountId, {
             kind: 'task',
             operation: 'coverRefresh',
-            message: `封面补全结束：本轮检查 ${task.works.length} 条，获取 ${task.updated - updatedBeforeRun} 张，失败 ${task.failed - failedBeforeRun} 条；失败原因：${failureSummary}。`
+            message: `封面补全结束：本轮检查 ${task.works.length} 条，获取 ${task.updated - updatedBeforeRun} 张${fallbackNote}，失败 ${task.failed - failedBeforeRun} 条；失败原因：${failureSummary}。`
           })
           this.coverRefreshTask = null
           await this.database.call('deleteCoverRefreshCheckpoint', { accountId })

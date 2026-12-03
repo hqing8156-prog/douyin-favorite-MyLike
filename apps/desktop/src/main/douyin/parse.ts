@@ -11,6 +11,7 @@ import type {
   DanmakuPage
 } from '../../shared/contracts'
 import { AppError } from '../errors'
+import { safeMediaUrl } from '../../shared/media-url'
 import {
   assertBusinessResponse,
   assertDetailResponse,
@@ -22,31 +23,7 @@ import {
 const JSONbig = JSONbigFactory({ storeAsString: true, protoAction: 'error', constructorAction: 'error' })
 type Obj = Record<string, any>
 
-export function safeMediaUrl(value: unknown): string | null {
-  if (typeof value !== 'string' || value.length > 16_384) return null
-  try {
-    const url = new URL(value)
-    if (url.protocol !== 'https:' || url.username || url.password || url.port) return null
-    const hosts = [
-      'douyin.com',
-      'douyinpic.com',
-      'douyincdn.com',
-      'douyinstatic.com',
-      'douyinvod.com',
-      'byteimg.com',
-      'ibytedtos.com',
-      'bytecdn.cn',
-      'bytedance.com',
-      'bytedance.net',
-      'pstatp.com',
-      'snssdk.com',
-      'bytegoofy.com'
-    ]
-    return hosts.some((host) => url.hostname === host || url.hostname.endsWith('.' + host)) ? url.href : null
-  } catch {
-    return null
-  }
-}
+export { safeMediaUrl }
 function urls(value: unknown): string[] {
   if (!Array.isArray(value)) return []
   return [...new Set(value.map(safeMediaUrl).filter((u): u is string => !!u))]

@@ -291,7 +291,16 @@ export function Player({
     setPlaying(true)
     lastTick.current = performance.now()
     if (liveHold.current === null) void video.current?.play().catch(() => {})
-    if (!musicEnded.current) void music.current?.play().catch(() => {})
+    const audio = music.current
+    if (audio) {
+      // A gallery can outlast its soundtrack; resuming playback restarts the
+      // ended track instead of keeping the player silent.
+      if (musicEnded.current) {
+        musicEnded.current = false
+        audio.currentTime = 0
+      }
+      void audio.play().catch(() => {})
+    }
   }
   const changeSlide = (index: number, manual = false) => {
     if (manual) setSlidePinned(true)
@@ -369,6 +378,15 @@ export function Player({
   }, [source])
   useEffect(() => {
     const audio = music.current
+    // Development StrictMode replays this setup after its own cleanup released
+    // the source. React does not re-apply unchanged DOM props, so restore the
+    // address here and restart the track while playback is active — the same
+    // guard PreparedVideo keeps for the prepared <video>.
+    if (audio && media?.music && !audio.getAttribute('src')) {
+      audio.src = media.music
+      audio.load()
+      if (playingRef.current && !queue.completed) void audio.play().catch(() => {})
+    }
     return () => {
       if (audio) {
         disposed.current.add(audio)
@@ -797,6 +815,7 @@ export function Player({
               key={media.music}
               ref={music}
               src={media.music}
+              preload="auto"
               autoPlay={playing && !queue.completed}
               loop={!preferences.continuous}
               onLoadedMetadata={(event) => {
@@ -811,8 +830,22 @@ export function Player({
                 setMusicDuration(seconds(element.duration))
               }}
               onTimeUpdate={(event) => setMusicTime(seconds(event.currentTarget.currentTime))}
-              onEnded={() => {
+              onEnded={(event) => {
                 musicEnded.current = true
+                // Galleries often outlast their soundtrack. Keep the music
+                // running while more slides remain; the last slide keeps the
+                // ended state so continuous playback advances as before.
+                if (
+                  gallery &&
+                  media &&
+                  preferences.continuous &&
+                  playingRef.current &&
+                  image + 1 < media.images.length
+                ) {
+                  musicEnded.current = false
+                  event.currentTarget.currentTime = 0
+                  void event.currentTarget.play().catch(() => {})
+                }
               }}
               onSeeked={(event) => {
                 musicEnded.current =

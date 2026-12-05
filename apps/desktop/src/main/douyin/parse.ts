@@ -581,15 +581,20 @@ export function parseMedia(data: Obj): Media {
         first(image.urls?.[0]?.url_list)
     }
   })
+  // Image posts often have no playable address in the music block: Douyin
+  // stores their background music as the detail's "video" stream instead
+  // (an audio/mp4 asset). Fall back to it so plain galleries keep their sound.
+  const background =
+    first(music.play_url?.url_list) ??
+    first(music.url_list) ??
+    first(music.matched_pgc_sound?.play_url?.url_list) ??
+    (images.length ? (first(video.play_addr?.url_list) ?? videos[0] ?? null) : null)
   return {
     work: parseWork(value),
     ...(articleCaption(value) ? { caption: articleCaption(value) } : {}),
     videos,
     images,
-    music:
-      first(music.play_url?.url_list) ??
-      first(music.url_list) ??
-      first(music.matched_pgc_sound?.play_url?.url_list),
+    music: background,
     danmaku: danmakuInfo(value, video)
   }
 }

@@ -204,6 +204,7 @@ export interface Inputs {
   unlikeHistory: { accountId: string }
   unlikeItems: { accountId: string; taskId: string; offset: number; limit: number; issuesOnly?: boolean }
   unlikeSkip: { accountId: string; taskId: string; workId: string; reason: string }
+  unlikeDropUnsynced: { accountId: string; taskId: string; workId: string; reason: string }
   unlikeCreate: {
     accountId: string
     id: string
@@ -333,6 +334,7 @@ export interface Replies {
   unlikeNext: (UnlikeItem & { platformSeen: boolean }) | null
   unlikeReserve: null
   unlikeSkip: UnlikeTask
+  unlikeDropUnsynced: { removed: boolean }
   unlikeFinish: UnlikeTask
   unlikeResolve: UnlikeTask
   queueState: QueueState | null

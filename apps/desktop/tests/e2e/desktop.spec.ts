@@ -6930,6 +6930,24 @@ test('updates head favorites from the UI while preserving a paused folder cursor
 test('skips an explicitly unavailable favorite during bulk uncollect and exposes it directly in filtered task results', async ({}, info) => {
   test.setTimeout(testTimeout(90000))
   const { accountId, ids } = await prepareCollectedQueue(2)
+  // The saves above are local-only (writeback disabled). Mark this one as a
+  // confirmed cloud favorite so the task still has to skip an unreadable
+  // platform copy; an unsynced local add is dropped locally instead.
+  await app.evaluate(
+    ({ app }, { accountId, workId }) => {
+      const { DatabaseSync } = process.getBuiltinModule('node:sqlite') as typeof import('node:sqlite')
+      const { join } = process.getBuiltinModule('node:path') as typeof import('node:path')
+      const db = new DatabaseSync(join(app.getPath('userData'), 'mylike.sqlite'))
+      db.prepare(
+        'UPDATE favorite_default_overrides SET synced=1 WHERE accountId=$accountId AND workId=$workId'
+      ).run({ accountId, workId })
+      db.prepare(
+        'UPDATE favorite_member_overrides SET synced=1 WHERE accountId=$accountId AND workId=$workId'
+      ).run({ accountId, workId })
+      db.close()
+    },
+    { accountId, workId: ids[0]! }
+  )
   await app.evaluate((_electron, id) => {
     ;(globalThis as any).__favoriteUnavailableDetail = id
   }, ids[0])
@@ -6960,6 +6978,36 @@ test('skips an explicitly unavailable favorite during bulk uncollect and exposes
   ).toEqual([ids[0]])
   expect((await invoke('query', { accountId, source: 'likes' })).data.total).toBe(2)
   await screenshot(info.outputPath('uncollect-skipped.png'))
+})
+
+test('drops an unsynced local favorite when its detail is unavailable instead of stranding the entry', async () => {
+  test.setTimeout(testTimeout(90000))
+  const { accountId, ids } = await prepareQueue(1)
+  await page.getByRole('button', { name: '顺序播放', exact: true }).click()
+  await readyVideo()
+  const queue = (await invoke('snapshot')).data.playback as QueueState
+  const editor = await invoke('favoriteEditor', {
+    accountId,
+    queueId: queue.queueId,
+    revision: queue.revision,
+    workId: queue.work.id
+  })
+  expect(editor.ok).toBe(true)
+  // Cloud writeback is off: the favorite exists only in the local database.
+  expect((await invoke('favoriteSave', { accountId, token: editor.data.token, folderIds: [] })).ok).toBe(true)
+  await page.getByRole('button', { name: '返回内容库', exact: true }).click()
+  await app.evaluate((_electron, id) => {
+    ;(globalThis as any).__favoriteUnavailableDetail = id
+  }, ids[0])
+  expect(
+    (await invoke('unlikeStart', { accountId, workIds: [ids[0]], mode: 'single', source: 'favorites' })).ok
+  ).toBe(true)
+  await expect
+    .poll(async () => (await invoke('snapshot')).data.unlike, { timeout: 25000 })
+    .toMatchObject({ status: 'completed', success: 1, failed: 0, pending: 0, unknown: 0 })
+  expect((await invoke('query', { accountId, source: 'favorites' })).data.total).toBe(0)
+  const writes = await app.evaluate(() => (globalThis as any).__favoriteWrites ?? [])
+  expect(writes.filter((write: any) => write.operation === 'favoriteRemove')).toEqual([])
 })
 
 test('pauses uncollect for an unexplained empty favorite detail without skipping or sending any writes', async () => {

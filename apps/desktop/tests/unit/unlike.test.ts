@@ -406,6 +406,85 @@ it('skips an explicitly unavailable favorite immediately and continues without r
   ).toMatchObject({ total: 1, items: [{ workId: '1', errorCode: 'ITEM_SKIPPED', status: 'failed' }] })
   await expect(value.resume('a', task.id)).rejects.toThrow(/没有未发送/)
 })
+it('drops a local-only favorite without a platform write when detail is unreadable', async () => {
+  const { store } = setup()
+  // A local add whose writeback never completed: staged default intent, queued
+  // favorite-add and a folder-add that the platform never received.
+  store.call('favoriteConfirm', {
+    accountId: 'a',
+    remoteId: 'remote-a',
+    work: work('1'),
+    folder: { id: '10', title: '10', remoteCount: 2, localCount: 0 },
+    favoriteAddIntent: true,
+    queueWrite: true,
+    queueFavoriteAdd: true
+  })
+  expect(store.call('favoriteWritePending', { accountId: 'a' })).toBeGreaterThan(0)
+  const operations: string[] = []
+  const value = service(store, async (_account, operation, parameters) => {
+    operations.push(`${operation}:${parameters.aweme_id}`)
+    return {
+      status_code: 0,
+      aweme_detail: null,
+      filter_detail: { aweme_id: parameters.aweme_id, filter_reason: 'status_self_see' }
+    }
+  })
+  await value.start('a', ['1'], 'single', 'favorites')
+  await settled(value)
+  expect(operations).toEqual(['detail:1'])
+  expect(store.call('unlikeTask', { accountId: 'a' })).toMatchObject({
+    status: 'completed',
+    success: 1,
+    failed: 0,
+    pending: 0,
+    unknown: 0
+  })
+  expect(store.call('query', { ...query, source: 'favorites' }).total).toBe(0)
+  expect(store.call('query', query).total).toBe(2)
+  expect(store.call('favoriteWriteOps', { accountId: 'a' })).toHaveLength(0)
+  expect(store.call('favoriteWritePending', { accountId: 'a' })).toBe(0)
+  // The cloud never received the add, so its known counts must not be adjusted.
+  expect(store.call('favoriteFolders', { accountId: 'a' })).toMatchObject([
+    { id: '10', localCount: 0, remoteCount: 2 }
+  ])
+  const items = store.call('unlikeItems', {
+    accountId: 'a',
+    taskId: store.call('unlikeTask', { accountId: 'a' })!.id,
+    offset: 0,
+    limit: 50
+  })
+  expect(items.items).toMatchObject([
+    { workId: '1', status: 'success', reason: expect.stringContaining('从未同步到云端') }
+  ])
+})
+it('keeps a synced favorite and skips it when detail is unreadable', async () => {
+  const { store } = setup()
+  store.call('favoriteConfirm', {
+    accountId: 'a',
+    remoteId: 'remote-a',
+    work: work('1'),
+    favoriteAddIntent: true,
+    synced: true
+  })
+  const operations: string[] = []
+  const value = service(store, async (_account, operation, parameters) => {
+    operations.push(`${operation}:${parameters.aweme_id}`)
+    return {
+      status_code: 0,
+      aweme_detail: null,
+      filter_detail: { aweme_id: parameters.aweme_id, filter_reason: 'status_self_see' }
+    }
+  })
+  await value.start('a', ['1'], 'single', 'favorites')
+  await settled(value)
+  expect(operations).toEqual(['detail:1'])
+  expect(store.call('unlikeTask', { accountId: 'a' })).toMatchObject({
+    status: 'completed',
+    success: 0,
+    failed: 1
+  })
+  expect(store.call('query', { ...query, source: 'favorites' }).total).toBe(1)
+})
 it('does not misclassify account rejection as an unavailable favorite or skip the rest of a batch', async () => {
   const { store } = setup()
   collectFavorites(store)

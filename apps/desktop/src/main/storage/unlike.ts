@@ -14,6 +14,7 @@ type Method =
   | 'unlikeReserve'
   | 'unlikeFinish'
   | 'unlikeSkip'
+  | 'unlikeDropUnsynced'
   | 'unlikeResolve'
 export class UnlikeStore {
   constructor(
@@ -64,6 +65,27 @@ export class UnlikeStore {
     }
     const table = source === 'favorites' ? 'saved_items' : 'account_items'
     this.db.prepare(`DELETE FROM ${table} WHERE accountId=? AND workId=?`).run(accountId, workId)
+    this.db
+      .prepare(
+        'DELETE FROM works WHERE id=? AND NOT EXISTS(SELECT 1 FROM account_items WHERE workId=?) AND NOT EXISTS(SELECT 1 FROM playback_items WHERE workId=?) AND NOT EXISTS(SELECT 1 FROM saved_items WHERE workId=?)'
+      )
+      .run(workId, workId, workId, workId)
+  }
+  /**
+   * Drops a collection the app never confirmed in the cloud. Pending intents
+   * are discarded as well so a later writeback cannot recreate a favorite the
+   * user just removed. Unlike remove(), remoteCount stays untouched: the
+   * platform never received these membership changes.
+   */
+  private removeLocal(accountId: string, workId: string): void {
+    this.db
+      .prepare('DELETE FROM favorite_default_overrides WHERE accountId=? AND workId=?')
+      .run(accountId, workId)
+    this.db
+      .prepare('DELETE FROM favorite_member_overrides WHERE accountId=? AND workId=?')
+      .run(accountId, workId)
+    this.db.prepare('DELETE FROM favorite_write_ops WHERE accountId=? AND workId=?').run(accountId, workId)
+    this.db.prepare('DELETE FROM saved_items WHERE accountId=? AND workId=?').run(accountId, workId)
     this.db
       .prepare(
         'DELETE FROM works WHERE id=? AND NOT EXISTS(SELECT 1 FROM account_items WHERE workId=?) AND NOT EXISTS(SELECT 1 FROM playback_items WHERE workId=?) AND NOT EXISTS(SELECT 1 FROM saved_items WHERE workId=?)'
@@ -134,6 +156,42 @@ export class UnlikeStore {
             )
             .run(input.reason, Date.now(), task.id, input.workId)
           return this.task(input.accountId, task.id)
+        })
+      case 'unlikeDropUnsynced':
+        return this.transaction(() => {
+          const task = this.task(input.accountId, input.taskId)!,
+            item = this.item(input.accountId, input.taskId, input.workId)
+          if (task.source !== 'favorites' || task.status !== 'running' || item.status !== 'pending')
+            throw new AppError('TASK_CHANGED', '任务或目标状态已变化，未移除本地记录。')
+          // Only a collection that never reached the platform is safe to drop
+          // without a write. Any synced membership or cloud-scanned folder entry
+          // is evidence to the contrary and keeps the conservative skip.
+          const unsynced = this.db
+            .prepare(
+              `SELECT 1 FROM favorite_default_overrides WHERE accountId=? AND workId=? AND synced=0
+               UNION ALL
+               SELECT 1 FROM favorite_write_ops WHERE accountId=? AND workId=? AND kind='favorite-add'
+               LIMIT 1`
+            )
+            .get(input.accountId, input.workId, input.accountId, input.workId)
+          const confirmed = this.db
+            .prepare(
+              `SELECT 1 FROM favorite_default_overrides WHERE accountId=? AND workId=? AND synced=1
+               UNION ALL
+               SELECT 1 FROM favorite_member_overrides WHERE accountId=? AND workId=? AND synced=1
+               UNION ALL
+               SELECT 1 FROM saved_scan_members WHERE accountId=? AND workId=? AND scanId<>''
+               LIMIT 1`
+            )
+            .get(input.accountId, input.workId, input.accountId, input.workId, input.accountId, input.workId)
+          if (!unsynced || confirmed) return { removed: false }
+          this.db
+            .prepare(
+              "UPDATE unlike_items SET status='success',reason=?,errorCode=NULL,updatedAt=? WHERE taskId=? AND workId=?"
+            )
+            .run(input.reason, Date.now(), task.id, input.workId)
+          this.removeLocal(input.accountId, input.workId)
+          return { removed: true }
         })
       case 'unlikeCreate':
         return this.transaction(() => {

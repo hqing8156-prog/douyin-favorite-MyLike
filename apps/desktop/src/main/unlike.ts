@@ -169,6 +169,23 @@ export class UnlikeService {
           if (this.stopped && !reserved && !sent) break
           const code = error instanceof AppError ? error.code : 'STORAGE_ERROR'
           if (favorite && code === 'CONTENT_UNAVAILABLE') {
+            // The detail read is the only way to confirm the platform copy, so
+            // an unreadable work normally has to be skipped. A collection that
+            // never left this device is the exception: there is nothing to
+            // cancel remotely, so drop the local mirror instead of deadlocking.
+            if (!reserved && !sent) {
+              const localOnly = await this.db.call('unlikeDropUnsynced', {
+                ...scope,
+                workId: item.workId,
+                reason:
+                  '平台无法读取此作品详情；本机记录显示该收藏从未同步到云端，已直接移除本地记录，未发送取消请求。'
+              })
+              if (localOnly.removed) {
+                this.changed(true)
+                await this.waitNext()
+                continue
+              }
+            }
             const reason = `${error instanceof AppError ? error.message : '作品不可访问。'} 已跳过并保留本地记录，未自动重发。`
             if (reserved)
               await this.db.call('unlikeFinish', {

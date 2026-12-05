@@ -9,7 +9,8 @@ const mocks = vi.hoisted(() => ({
   },
   webContents: {
     setWindowOpenHandler: vi.fn(),
-    on: vi.fn()
+    on: vi.fn(),
+    removeListener: vi.fn()
   },
   createdOptions: [] as { webPreferences?: { session?: unknown } }[],
   loadURL: vi.fn(),
@@ -123,6 +124,38 @@ it('destroys a failed author window and reports a clear error', async () => {
   })
   expect(mocks.destroy).toHaveBeenCalledOnce()
   expect(mocks.show).not.toHaveBeenCalled()
+})
+
+it('accepts an aborted load when the profile document committed', async () => {
+  mocks.loadURL.mockImplementation(async () => {
+    const call = mocks.webContents.on.mock.calls.find(([name]) => name === 'did-navigate')
+    call?.[1]({}, 'https://www.douyin.com/user/author_123', 200)
+    throw Object.assign(new Error("(-3) loading 'https://www.douyin.com/user/author_123'"), {
+      code: '',
+      errno: -3
+    })
+  })
+  const engine = new DouyinEngine(
+    () => {},
+    () => null
+  )
+
+  await expect(engine.openAuthorProfile('account-a', 'author_123')).resolves.toBeUndefined()
+  expect(mocks.destroy).not.toHaveBeenCalled()
+  expect(mocks.show).toHaveBeenCalledOnce()
+})
+
+it('still reports an aborted load that never committed the profile', async () => {
+  mocks.loadURL.mockRejectedValue(Object.assign(new Error('aborted'), { code: 'ERR_ABORTED', errno: -3 }))
+  const engine = new DouyinEngine(
+    () => {},
+    () => null
+  )
+
+  await expect(engine.openAuthorProfile('account-a', 'author_123')).rejects.toMatchObject({
+    code: 'OPEN_BROWSER_FAILED'
+  })
+  expect(mocks.destroy).toHaveBeenCalledOnce()
 })
 
 it('rejects invalid author ids before creating a browser window', async () => {

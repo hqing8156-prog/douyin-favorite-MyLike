@@ -1318,6 +1318,7 @@ export class Store {
       case 'unlikeReserve':
       case 'unlikeFinish':
       case 'unlikeSkip':
+      case 'unlikeDropUnsynced':
       case 'unlikeResolve':
         return this.unlike.call(method, input)
     }

@@ -317,6 +317,32 @@ describe('platform responses', () => {
       'https://a.douyinpic.com/origin.jpg'
     ])
   })
+  it('falls back to the detail video stream as gallery music and keeps the music block first', () => {
+    const gallery = parseMedia({
+      aweme_detail: {
+        aweme_id: '123',
+        video: { play_addr: { url_list: ['https://sf26-sign.douyinstatic.com/bgm.m4a'] } },
+        images: [{ url_list: ['https://a.douyinpic.com/1'] }]
+      }
+    })
+    expect(gallery.music).toBe('https://sf26-sign.douyinstatic.com/bgm.m4a')
+    const withMusic = parseMedia({
+      aweme_detail: {
+        aweme_id: '124',
+        video: { play_addr: { url_list: ['https://a.douyinvod.com/stream'] } },
+        images: [{ url_list: ['https://a.douyinpic.com/1'] }],
+        music: { play_url: { url_list: ['https://a.douyinstatic.com/music.mp3'] } }
+      }
+    })
+    expect(withMusic.music).toBe('https://a.douyinstatic.com/music.mp3')
+    const videoWork = parseMedia({
+      aweme_detail: {
+        aweme_id: '125',
+        video: { play_addr: { url_list: ['https://a.douyinvod.com/video'] } }
+      }
+    })
+    expect(videoWork.music).toBeNull()
+  })
   it('reports danmaku availability and the per-work token from work details', () => {
     const detail = {
       aweme_detail: {

@@ -50,6 +50,20 @@ const authorProfilePage = (value: string): boolean => {
     return false
   }
 }
+const abortedLoad = (error: unknown): boolean => {
+  if (!error || typeof error !== 'object') return false
+  const { code, errno } = error as { code?: unknown; errno?: unknown }
+  return code === 'ERR_ABORTED' || errno === -3 || code === -3
+}
+const sameProfilePage = (first: string, second: string): boolean => {
+  try {
+    const a = new URL(first)
+    const b = new URL(second)
+    return a.hostname === b.hostname && a.pathname === b.pathname
+  } catch {
+    return false
+  }
+}
 const guardedSessions = new WeakSet<Electron.Session>()
 type PageReply = { id?: unknown; error?: unknown; body?: unknown; status?: unknown }
 
@@ -188,6 +202,25 @@ export class DouyinEngine {
     }
     return partition
   }
+  private async loadAuthorPage(win: BrowserWindow, target: string): Promise<void> {
+    // Douyin's user page navigates to the same address again while resources
+    // are still loading. Chromium aborts the original load and reports
+    // ERR_ABORTED (-3) even though the document committed; the collection
+    // window ignores the same code. Only accept it when this navigation did
+    // commit the requested profile page.
+    const state = { committed: false }
+    const onNavigate = (_event: Electron.Event, url: string, httpResponseCode: number) => {
+      if (httpResponseCode < 400 && allowedPage(url) && sameProfilePage(url, target)) state.committed = true
+    }
+    win.webContents.on('did-navigate', onNavigate)
+    try {
+      await win.loadURL(target)
+    } catch (error) {
+      if (!abortedLoad(error) || !state.committed) throw error
+    } finally {
+      win.webContents.removeListener('did-navigate', onNavigate)
+    }
+  }
   async openAuthorProfile(accountId: string, authorId?: string, authorUrl?: string): Promise<void> {
     const target = authorUrl?.trim()
       ? authorUrl.trim()
@@ -202,7 +235,7 @@ export class DouyinEngine {
       if (this.authorProfileId === target) return
       this.authorProfileId = target
       try {
-        await win.loadURL(target)
+        await this.loadAuthorPage(win, target)
         return
       } catch {
         if (this.authorWindow !== win || this.authorProfileId !== target) return
@@ -247,7 +280,7 @@ export class DouyinEngine {
       if (!allowedPage(url)) event.preventDefault()
     })
     try {
-      await win.loadURL(target)
+      await this.loadAuthorPage(win, target)
       if (this.authorWindow !== win || this.authorProfileId !== target) return
       win.show()
     } catch {

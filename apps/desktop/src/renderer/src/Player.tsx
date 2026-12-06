@@ -127,6 +127,7 @@ export function Player({
     [slidePinned, setSlidePinned] = useState(false),
     [liveStill, setLiveStill] = useState(false),
     [ready, setReady] = useState(false),
+    [seekPreview, setSeekPreview] = useState<number | null>(null),
     [musicTime, setMusicTime] = useState(0),
     [musicDuration, setMusicDuration] = useState(0),
     [galleryElapsed, setGalleryElapsed] = useState(queue.position.seconds),
@@ -226,6 +227,9 @@ export function Player({
     liveHold = useRef<number | null>(null),
     resumeVideo = useRef(queue.position.seconds)
   const disposed = useRef(new WeakSet<HTMLMediaElement>())
+  const seekPointer = useRef(false),
+    pendingSeek = useRef<number | null>(null),
+    seekInFlight = useRef(false)
   playingRef.current = playing
   imageRef.current = image
   const mediaType = media?.work.mediaType ?? work.mediaType,
@@ -303,6 +307,7 @@ export function Player({
     }
   }
   const changeSlide = (index: number, manual = false) => {
+    const changed = index !== imageRef.current
     if (manual) setSlidePinned(true)
     liveHold.current = null
     setLiveStill(!!media?.images[index]?.liveUrl)
@@ -311,7 +316,7 @@ export function Player({
     resumeVideo.current = 0
     setImage(index)
     imageRef.current = index
-    setReady(false)
+    if (changed) setReady(false)
     setMediaError('')
     lastTick.current = performance.now()
   }
@@ -365,6 +370,10 @@ export function Player({
     }
   }, [preferences.volume, preferences.speed, source, media])
   useEffect(() => {
+    seekPointer.current = false
+    pendingSeek.current = null
+    seekInFlight.current = false
+    setSeekPreview(null)
     const element = video.current
     if (element) disposed.current.delete(element)
     return () => {
@@ -459,6 +468,49 @@ export function Player({
     const element = gallery && music.current ? music.current : video.current
     if (element && Number.isFinite(element.duration))
       element.currentTime = Math.max(0, Math.min(element.duration, element.currentTime + amount))
+  }
+  const seekToPending = () => {
+    const element = video.current,
+      target = pendingSeek.current
+    if (!element || target === null) return
+    if (element.seeking) {
+      seekInFlight.current = true
+      return
+    }
+    if (Math.abs(element.currentTime - target) < 0.1) {
+      if (!seekPointer.current) {
+        pendingSeek.current = null
+        setSeekPreview(null)
+      }
+      return
+    }
+    seekInFlight.current = true
+    element.currentTime = target
+  }
+  const requestSeek = (value: number) => {
+    pendingSeek.current = value
+    setSeekPreview(value)
+    if (!seekInFlight.current) seekToPending()
+  }
+  const finishVideoSeek = () => {
+    seekPointer.current = false
+    if (!seekInFlight.current) seekToPending()
+    else if (pendingSeek.current === null) setSeekPreview(null)
+  }
+  const completeSeek = (element: HTMLVideoElement) => {
+    seekInFlight.current = false
+    const target = pendingSeek.current
+    if (target !== null && Math.abs(element.currentTime - target) >= 0.1) {
+      seekToPending()
+      return
+    }
+    resumeVideo.current = seconds(element.currentTime)
+    setVideoTime(resumeVideo.current)
+    playback.report(scope, positionRef.current())
+    if (!seekPointer.current) {
+      pendingSeek.current = null
+      setSeekPreview(null)
+    }
   }
   const fullscreen = () => {
     if (document.fullscreenElement) void document.exitFullscreen().catch(() => {})
@@ -757,6 +809,7 @@ export function Player({
                   playback.report(scope, positionRef.current())
                 }
               }}
+              onSeeked={(event) => completeSeek(event.currentTarget)}
               onEnded={(event) => {
                 if (!playback.isCurrent(scope) || disposed.current.has(event.currentTarget)) return
                 if (gallery && event.currentTarget === video.current) {
@@ -799,6 +852,7 @@ export function Player({
           )}
           {!article && !source && slide && (
             <img
+              key={image}
               className="gallery-image"
               src={slide.url}
               alt={`图集第 ${image + 1} 张`}
@@ -967,25 +1021,16 @@ export function Player({
           <SeekBar
             label="视频进度"
             duration={videoDuration}
-            value={Math.min(videoTime, videoDuration || 1)}
+            value={Math.min(seekPreview ?? videoTime, videoDuration || 1)}
             disabled={!ready || !videoDuration}
             step={preferences.seekStep}
-            change={(value) => {
-              if (video.current) {
-                video.current.currentTime = value
-                setVideoTime(value)
-              }
+            pointerDown={() => {
+              seekPointer.current = true
+              pendingSeek.current = null
             }}
-          />
-        )}
-        {gallery && media?.music && (
-          <SeekBar
-            label="音乐进度"
-            duration={musicDuration}
-            value={Math.min(musicTime, musicDuration || 1)}
-            step={preferences.seekStep}
+            pointerUp={finishVideoSeek}
             change={(value) => {
-              if (music.current) music.current.currentTime = value
+              requestSeek(value)
             }}
           />
         )}
@@ -1021,13 +1066,23 @@ export function Player({
                 {clock(gallery ? musicTime : videoTime)} / {clock(gallery ? musicDuration : videoDuration)}
               </span>
             )}
-            <span
-              className="player-queue-position"
-              title={queue.mode === 'shuffle' ? '洗牌播放' : '顺序播放'}
-            >
-              {queue.index + 1} / {queue.total}
-            </span>
+            {gallery && media?.music && (
+              <div className="gallery-music-seek">
+                <SeekBar
+                  label="音乐进度"
+                  duration={musicDuration}
+                  value={Math.min(musicTime, musicDuration || 1)}
+                  step={preferences.seekStep}
+                  change={(value) => {
+                    if (music.current) music.current.currentTime = value
+                  }}
+                />
+              </div>
+            )}
           </div>
+          <span className="player-queue-position" title={queue.mode === 'shuffle' ? '洗牌播放' : '顺序播放'}>
+            {queue.index + 1} / {queue.total}
+          </span>
           <div className="player-tools">
             {musicWarning && (
               <span className="music-warning" role="status">

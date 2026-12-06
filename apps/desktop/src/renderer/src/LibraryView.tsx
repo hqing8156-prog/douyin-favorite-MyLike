@@ -1,4 +1,5 @@
-import type { Dispatch, SetStateAction } from 'react'
+import { useEffect, type Dispatch, type SetStateAction } from 'react'
+import { useVirtualizer } from '@tanstack/react-virtual'
 import {
   ArrowRight,
   ArrowDownToLine,
@@ -92,11 +93,20 @@ export function LibraryView({
     page,
     querying,
     scroll,
-    virtual,
     columns,
+    rowHeight,
     selection,
     pendingChanges
   } = library
+  const virtual = useVirtualizer({
+    count: Math.ceil(page.items.length / columns),
+    getScrollElement: () => scroll.current,
+    estimateSize: () => rowHeight,
+    overscan: 2
+  })
+  useEffect(() => {
+    virtual.measure()
+  }, [rowHeight, columns, virtual])
   const filtered = !!(search || type !== 'all' || durationFilterEnabled || year || month)
   const connected = !!account?.lastVerifiedAt
   return (

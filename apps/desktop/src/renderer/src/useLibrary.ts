@@ -1,5 +1,4 @@
 import { useEffect, useRef, useState } from 'react'
-import { useVirtualizer } from '@tanstack/react-virtual'
 import type { Filter, LibraryPage } from '../../shared/contracts'
 import { call } from './api'
 
@@ -227,15 +226,6 @@ export function useLibrary(
     }
   }, [visible, page.items.length])
   const rowHeight = cardWidth * 1.25 + 82
-  const virtual = useVirtualizer({
-    count: Math.ceil(page.items.length / columns),
-    getScrollElement: () => scroll.current,
-    estimateSize: () => rowHeight,
-    overscan: 2
-  })
-  useEffect(() => {
-    virtual.measure()
-  }, [rowHeight, columns, virtual])
   const selectAll = async () => {
     if (!accountId) return
     const seq = ++selectionSequence.current,
@@ -282,8 +272,8 @@ export function useLibrary(
     },
     filter,
     scroll,
-    virtual,
     columns,
+    rowHeight,
     sentinel,
     hasMore,
     loadingMore,

@@ -116,13 +116,17 @@ export function SeekBar({
   duration,
   disabled,
   change,
-  step
+  step,
+  pointerDown,
+  pointerUp
 }: {
   label: string
   value: number
   duration: number
   disabled?: boolean
   change: (value: number) => void
+  pointerDown?: () => void
+  pointerUp?: () => void
   /** Seconds moved by the arrow keys while the slider has focus. */
   step?: number
 }) {
@@ -139,6 +143,9 @@ export function SeekBar({
         value={Math.min(value, duration || 1)}
         disabled={disabled || !duration}
         onChange={(event) => change(Number(event.target.value))}
+        onPointerDown={pointerDown}
+        onPointerUp={pointerUp}
+        onPointerCancel={pointerUp}
         onKeyDown={(event) => {
           // Clicking the track leaves focus here, where the browser would step by the
           // input's 0.1 s granularity instead of the configured seek step.
@@ -185,7 +192,7 @@ export function GalleryProgress({
         pointer.current = event.pointerId
         lastSelected.current = index
         event.currentTarget.setPointerCapture(event.pointerId)
-        if (index !== active) select(index)
+        select(index)
       }}
       onPointerMove={(event) => {
         if (pointer.current !== event.pointerId) return
@@ -211,7 +218,8 @@ export function GalleryProgress({
             aria-label={`第 ${index + 1} 张`}
             aria-selected={index === active}
             style={{ '--segment-progress': `${Math.max(0, Math.min(100, value))}%` } as CSSProperties}
-            onClick={() => {
+            onClick={(event) => {
+              if (event.detail !== 0) return
               lastSelected.current = index
               select(index)
             }}

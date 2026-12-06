@@ -5,6 +5,8 @@ import { call } from './api'
 import { cachedCoverUrl } from './CoverImage'
 import { Film, FileText, ImageIcon, ListVideo, Play, X } from 'lucide-react'
 
+const queueRowHeight = 72
+
 export function QueuePanel({
   queue,
   jump,
@@ -26,7 +28,7 @@ export function QueuePanel({
   const virtual = useVirtualizer({
     count: queue.total,
     getScrollElement: () => scroll.current,
-    estimateSize: () => 72,
+    estimateSize: () => queueRowHeight,
     overscan: 4
   })
   const rows = virtual.getVirtualItems(),
@@ -34,21 +36,16 @@ export function QueuePanel({
     last = rows.at(-1)?.index ?? queue.index
   const center = useRef(Math.floor(first / 50))
   center.current = Math.floor(first / 50)
-  const anchored = useRef<{ queueId: string; index: number } | null>(null)
   useEffect(() => {
     setCache(new Map())
     setError('')
   }, [queue.queueId])
   useEffect(() => {
-    const previous = anchored.current
-    anchored.current = { queueId: queue.queueId, index: queue.index }
-    // StrictMode re-runs effects with the same queue and row; keep the first
-    // alignment instead of re-anchoring the row to the bottom of the viewport.
-    if (previous?.queueId === queue.queueId && previous.index === queue.index) return
-    // Opening the panel puts the current row at the top; later track changes only
-    // nudge it back into view so the list keeps the user's scroll position.
-    const fresh = !previous || previous.queueId !== queue.queueId
-    virtual.scrollToIndex(queue.index, { align: fresh ? 'start' : 'auto' })
+    const frame = requestAnimationFrame(() => {
+      // Wait until the panel and virtual-list spacer have completed layout.
+      if (scroll.current) scroll.current.scrollTop = queue.index * queueRowHeight
+    })
+    return () => cancelAnimationFrame(frame)
   }, [queue.queueId, queue.index])
   useEffect(() => {
     const queueId = queue.queueId

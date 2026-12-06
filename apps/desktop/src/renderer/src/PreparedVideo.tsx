@@ -8,6 +8,7 @@ const events = {
   playing: 'onPlaying',
   pause: 'onPause',
   timeupdate: 'onTimeUpdate',
+  seeked: 'onSeeked',
   ended: 'onEnded',
   error: 'onError'
 } as const

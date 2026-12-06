@@ -26,7 +26,9 @@ export function usePlayerShortcuts(
         !!target &&
         (target.isContentEditable ||
           ['TEXTAREA', 'SELECT'].includes(target.tagName) ||
-          (target instanceof HTMLInputElement && !['checkbox', 'radio'].includes(target.type)))
+          (target instanceof HTMLInputElement &&
+            target.type !== 'range' &&
+            !['checkbox', 'radio'].includes(target.type)))
       // Space / Enter activate the focused button or toggle its checkbox, so those
       // must stay native instead of firing the shortcut mapped to the same key.
       const activating =

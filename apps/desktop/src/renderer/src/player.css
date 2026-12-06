@@ -397,12 +397,15 @@
 }
 .gallery-status {
   position: absolute;
+  top: 12px;
   right: 24px;
-  bottom: 20px;
-  z-index: 2;
+  z-index: 4;
   display: flex;
   align-items: center;
   gap: 12px;
+  padding: 4px 8px;
+  border-radius: 4px;
+  background: #11111380;
   font-size: 12px;
   text-shadow: 0 1px 6px #000;
 }
@@ -565,11 +568,10 @@
 }
 .playback-controls {
   position: relative;
-  display: flex;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr);
   align-items: center;
-  justify-content: space-between;
   gap: 6px;
-  flex-wrap: wrap;
 }
 .playback-controls > div {
   display: flex;
@@ -580,7 +582,7 @@
   gap: 6px;
 }
 .playback-controls .player-tools {
-  margin-left: auto;
+  grid-column: 3;
   justify-content: flex-end;
 }
 .playback-controls button {
@@ -603,11 +605,21 @@
   color: white;
   background: #ffffff18;
 }
-.player-main-controls {
-  padding-right: 12px;
+.playback-controls .player-main-controls {
+  grid-column: 1;
+  flex-wrap: nowrap;
 }
 .player-time {
   margin-left: 5px;
+}
+.gallery-music-seek {
+  flex: 0 1 100px;
+  min-width: 56px;
+}
+.gallery-music-seek .seek-bar {
+  position: relative;
+  inset: auto;
+  height: 20px;
 }
 .player-tools > label:last-of-type {
   margin-left: 5px;
@@ -770,6 +782,8 @@
   min-width: 85px;
 }
 .player-queue-position {
+  grid-column: 2;
+  justify-self: center;
   color: #8d8d98;
   font-size: 10px;
   font-variant-numeric: tabular-nums;

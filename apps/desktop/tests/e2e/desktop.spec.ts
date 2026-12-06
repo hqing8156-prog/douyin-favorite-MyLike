@@ -523,17 +523,22 @@ async function installPlatform(accountId: string, slow?: 'identity' | 'page') {
                 : {}),
               ...((globalThis as any).__mylikeGallery
                 ? {
-                    images: [
-                      {
-                        url_list: [
-                          (globalThis as any).__mylikeMissingPhoto
-                            ? 'https://fixture.douyinpic.com/missing.svg'
-                            : 'https://fixture.douyinpic.com/1.svg'
-                        ],
-                        video: { play_addr: { url_list: ['https://fixture.douyinvod.com/live.mp4'] } }
-                      },
-                      { url_list: ['https://fixture.douyinpic.com/2.svg'] }
-                    ],
+                    images: Array.from(
+                      { length: (globalThis as any).__mylikeGalleryImageCount ?? 2 },
+                      (_, index) =>
+                        index === 0
+                          ? {
+                              url_list: [
+                                (globalThis as any).__mylikeMissingPhoto
+                                  ? 'https://fixture.douyinpic.com/missing.svg'
+                                  : 'https://fixture.douyinpic.com/1.svg'
+                              ],
+                              video: {
+                                play_addr: { url_list: ['https://fixture.douyinvod.com/live.mp4'] }
+                              }
+                            }
+                          : { url_list: [`https://fixture.douyinpic.com/${(index % 2) + 1}.svg`] }
+                    ),
                     music: { play_url: { url_list: ['https://sf11-cdn-tos.douyinstatic.com/music.mp4'] } }
                   }
                 : {})
@@ -2299,7 +2304,24 @@ test('opens the playlist with the current row at the top', async () => {
   await page.getByRole('button', { name: '显示播放队列', exact: true }).click()
   const panel = page.getByRole('complementary', { name: '播放队列', exact: true })
   await changeVideo(() => panel.getByRole('button', { name: '播放队列第 6 条', exact: true }).click(), 5)
+  await expect
+    .poll(() =>
+      panel.evaluate((node) => {
+        const scroller = node.querySelector('.queue-scroll')!
+        const row = node.querySelector('.queue-row.current')!
+        return {
+          offset: Math.round(row.getBoundingClientRect().top - scroller.getBoundingClientRect().top),
+          scrollTop: Math.round(scroller.scrollTop)
+        }
+      })
+    )
+    .toEqual({ offset: 0, scrollTop: 5 * 72 })
   await page.getByRole('button', { name: '收起播放队列', exact: true }).click()
+  await page.getByRole('button', { name: '返回内容库', exact: true }).click()
+  await expect(page.getByRole('button', { name: '继续回看', exact: true })).toBeVisible()
+  await page.getByRole('button', { name: '继续回看', exact: true }).click()
+  await readyVideo(5)
+  await pauseAtStart()
   await page.getByRole('button', { name: '显示播放队列', exact: true }).click()
   await expect
     .poll(() =>
@@ -2702,6 +2724,11 @@ test('overlays expandable captions, selects speeds with a popup and highlights t
   await page.mouse.move(box.x + box.width * 0.25, box.y + box.height / 2)
   await page.mouse.down()
   await page.mouse.move(box.x + box.width * 0.7, box.y + box.height / 2, { steps: 5 })
+  expect(
+    await slider.evaluate(
+      (node) => Number((node as HTMLInputElement).value) / Number((node as HTMLInputElement).max)
+    )
+  ).toBeGreaterThan(0.65)
   await page.mouse.up()
   await expect
     .poll(() =>
@@ -2709,7 +2736,10 @@ test('overlays expandable captions, selects speeds with a popup and highlights t
         .locator('video')
         .evaluate((node) => (node as HTMLVideoElement).currentTime / (node as HTMLVideoElement).duration)
     )
-    .toBeGreaterThan(0.65)
+    .toBeCloseTo(0.7, 1)
+  await expect
+    .poll(() => page.locator('video').evaluate((node) => (node as HTMLVideoElement).seeking))
+    .toBe(false)
   await screenshot(info.outputPath('seek-hover.png'))
   await page.locator('.stage').hover({ position: { x: 100, y: 100 } })
   await expect
@@ -4138,6 +4168,19 @@ test('shows the stored author and caption when an unreadable work has no cover',
   await expect(caption).toContainText('队列作品 1')
 })
 
+test('switches to the next video with ArrowDown while the seek bar has focus', async () => {
+  await prepareQueue(2)
+  await page.getByRole('button', { name: '顺序播放', exact: true }).click()
+  await readyVideo(0)
+  await seekVideo({ fromEnd: 0.2 })
+  await page.getByRole('slider', { name: '视频进度', exact: true }).focus()
+
+  await page.keyboard.press('ArrowDown')
+
+  await expect.poll(async () => (await invoke('snapshot')).data.playback.index).toBe(1)
+  await readyVideo(1)
+})
+
 test('uses focused player shortcuts and keeps inputs and unlike confirmation protected', async ({}, info) => {
   test.setTimeout(testTimeout(90000))
   await prepareQueue(3)
@@ -4234,14 +4277,15 @@ test('uses gallery shortcuts to pin and resume slides while disabling wheel navi
     .poll(async () => page.evaluate(() => window.mylike.invoke('snapshot', {})))
     .toMatchObject({ ok: true, data: { playbackPreferences: { autoplay: false } } })
   await page.getByRole('button', { name: '顺序播放', exact: true }).click()
-  await expect(page.getByRole('button', { name: '开始播放', exact: true })).toBeVisible()
+  await expect(page.getByRole('button', { name: '继续播放媒体', exact: true })).toBeVisible()
   await expect(page.locator('.gallery-status')).toContainText('1 / 2')
   await page.keyboard.press('ArrowRight')
   await expect(page.locator('.gallery-status')).toContainText('2 / 2')
   await expect(page.getByRole('button', { name: '恢复轮播', exact: true })).toBeVisible()
   await page.getByRole('button', { name: '恢复轮播', exact: true }).click()
   await expect(page.getByRole('button', { name: '恢复轮播', exact: true })).toBeHidden()
-  await page.getByRole('button', { name: '暂停播放', exact: true }).click()
+  await page.locator('.stage img.gallery-image').click()
+  await expect(page.getByRole('button', { name: '继续播放媒体', exact: true })).toBeVisible()
   await page.keyboard.press('ArrowLeft')
   await expect(page.locator('.gallery-status')).toContainText('1 / 2')
   await page.locator('.stage').hover({ position: { x: 100, y: 100 } })
@@ -4256,7 +4300,7 @@ test('selects gallery slides by dragging across the progress bar', async () => {
     preferences: { ...preferences, autoplay: false }
   })
   await page.getByRole('button', { name: '顺序播放', exact: true }).click()
-  await expect(page.getByRole('button', { name: '开始播放', exact: true })).toBeVisible()
+  await expect(page.getByRole('button', { name: '继续播放媒体', exact: true })).toBeVisible()
 
   const bounds = await page.locator('.gallery-progress').boundingBox()
   expect(bounds).not.toBeNull()
@@ -4273,6 +4317,83 @@ test('selects gallery slides by dragging across the progress bar', async () => {
 
   await expect(page.locator('.gallery-status')).toContainText('2 / 2')
   await expect(page.getByRole('button', { name: '恢复轮播', exact: true })).toBeVisible()
+})
+
+test('shows gallery playback progress only on the active slide, including after replaying it', async () => {
+  await prepareQueue(2, true)
+  const preferences = (await invoke('snapshot')).data.playbackPreferences
+  await invoke('playbackPreferences', {
+    preferences: { ...preferences, autoplay: false }
+  })
+  await app.evaluate(() => {
+    ;(globalThis as any).__mylikeGalleryImageCount = 4
+  })
+  await page.getByRole('button', { name: '顺序播放', exact: true }).click()
+  await expect(page.locator('.gallery-status')).toContainText('1 / 4')
+
+  const segments = page.locator('.gallery-progress-segment')
+  const progressValues = () =>
+    segments.evaluateAll((nodes) =>
+      nodes.map((node) => (node as HTMLElement).style.getPropertyValue('--segment-progress'))
+    )
+  await expect(segments).toHaveCount(4)
+  await expect(page.locator('.gallery-music-seek .seek-bar')).toHaveCount(1)
+  await expect(page.locator('.player-shell.is-active .player-main-controls button')).toHaveCount(3)
+  const barWidths = await Promise.all([
+    page.locator('.gallery-progress').evaluate((node) => node.getBoundingClientRect().width),
+    page.locator('.gallery-music-seek .seek-bar').evaluate((node) => node.getBoundingClientRect().width)
+  ])
+  expect(barWidths[1]).toBeLessThan(barWidths[0])
+  const [timeBox, musicSeekBox, queuePositionBox, controlsBox, statusBox, stageBox] = await Promise.all([
+    page.locator('.player-time').boundingBox(),
+    page.locator('.gallery-music-seek').boundingBox(),
+    page.locator('.player-queue-position').boundingBox(),
+    page.locator('.playback-controls').boundingBox(),
+    page.locator('.gallery-status').boundingBox(),
+    page.locator('.stage').boundingBox()
+  ])
+  expect(timeBox).not.toBeNull()
+  expect(musicSeekBox).not.toBeNull()
+  expect(musicSeekBox!.width).toBeCloseTo(100, 0)
+  expect(queuePositionBox).not.toBeNull()
+  expect(controlsBox).not.toBeNull()
+  expect(statusBox).not.toBeNull()
+  expect(stageBox).not.toBeNull()
+  expect(
+    Math.abs(timeBox!.y + timeBox!.height / 2 - (musicSeekBox!.y + musicSeekBox!.height / 2))
+  ).toBeLessThan(2)
+  expect(
+    Math.abs(queuePositionBox!.x + queuePositionBox!.width / 2 - (controlsBox!.x + controlsBox!.width / 2))
+  ).toBeLessThan(2)
+  expect(statusBox!.y).toBeLessThan(stageBox!.y + 100)
+  expect(statusBox!.x).toBeGreaterThan(stageBox!.x + stageBox!.width / 2)
+  expect(
+    await page
+      .locator('.gallery-progress')
+      .evaluate((node) => node.parentElement?.classList.contains('player-footer'))
+  ).toBe(true)
+  await expect
+    .poll(() => page.locator('.gallery-progress').evaluate((node) => getComputedStyle(node).columnGap))
+    .toBe('3px')
+  await page.getByRole('tab', { name: '第 4 张', exact: true }).click()
+  await expect(page.locator('.gallery-status')).toContainText('4 / 4')
+  await expect.poll(progressValues).toEqual(['100%', '100%', '100%', '0%'])
+
+  await page.getByRole('button', { name: '继续播放媒体', exact: true }).click()
+  await page.getByRole('button', { name: '恢复轮播', exact: true }).click()
+  await expect.poll(async () => (await progressValues())[3]).not.toBe('0%')
+  expect(await progressValues()).toEqual(['100%', '100%', '100%', expect.any(String)])
+
+  await page.locator('.stage img.gallery-image').click()
+  await expect(page.getByRole('button', { name: '继续播放媒体', exact: true })).toBeVisible()
+  await page.getByRole('tab', { name: '第 4 张', exact: true }).click()
+  await expect(page.locator('.gallery-status')).toContainText('4 / 4')
+  await expect(page.getByRole('button', { name: '恢复轮播', exact: true })).toBeVisible()
+  await expect.poll(progressValues).toEqual(['100%', '100%', '100%', '0%'])
+  await page.getByRole('button', { name: '继续播放媒体', exact: true }).click()
+  await page.getByRole('button', { name: '恢复轮播', exact: true }).click()
+  await expect.poll(async () => (await progressValues())[3]).not.toBe('0%')
+  expect(await progressValues()).toEqual(['100%', '100%', '100%', expect.any(String)])
 })
 
 test('shows compact task cards with direct controls and clear errors at small sizes', async ({}, info) => {
@@ -4332,6 +4453,7 @@ test('shows a concise dashboard with publication years and recent works', async 
   await firstYear.click()
   await expect(page.getByRole('heading', { name: '喜欢的内容', exact: true })).toBeVisible()
   await expect(page.getByRole('combobox', { name: '年份筛选' })).toContainText(`${yearLabel} 年`)
+  await expect(page.locator('.work-card').first()).toBeVisible()
   await page.getByRole('button', { name: '仪表盘', exact: true }).click()
   await yearChart.locator('.chart-column').first().click({ button: 'right' })
   await expect(yearChart).toContainText('按发布月份')

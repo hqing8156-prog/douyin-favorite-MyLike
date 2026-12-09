@@ -9,7 +9,9 @@ import {
   Search,
   RotateCcw,
   Copy,
-  ExternalLink
+  ExternalLink,
+  PlugZap,
+  Loader2
 } from 'lucide-react'
 import {
   playbackPreferencesSchema,
@@ -58,13 +60,14 @@ const groups = [
     title: '通用',
     icon: Settings2,
     keywords:
-      '通用 外观 主题 白天 黑夜 启动 默认 页面 界面 缩放 字体 窗口 记忆 位置 尺寸 动画 AI DeepSeek SiliconFlow 收藏夹 分类 云端 写回 同步 批次 间隔 自动续批 画面 识别 关键帧 风控 视频'
+      '通用 外观 主题 白天 黑夜 启动 默认 页面 界面 缩放 字体 窗口 记忆 位置 尺寸 动画 AI DeepSeek SiliconFlow 测试 连通 收藏夹 分类 云端 写回 同步 批次 间隔 自动续批 画面 识别 关键帧 风控 视频 转写 语音 SenseVoice Whisper 本地模型 模型目录 路径 FFmpeg'
   },
   {
     id: 'playback',
     title: '播放',
     icon: Play,
-    keywords: '播放 自动 连播 音量 倍速 失焦 暂停 滚轮 快进 后退 图集 实况 评论 收藏夹 面板 保持 切换 作品'
+    keywords:
+      '播放 自动 连播 音量 倍速 失焦 暂停 滚轮 快进 后退 图集 实况 评论 收藏夹 面板 保持 切换 作品 文案 长文 展开 覆盖 侧栏'
   },
   {
     id: 'shortcuts',
@@ -81,7 +84,7 @@ const groups = [
     id: 'storage',
     title: '数据与存储',
     icon: Database,
-    keywords: '数据 存储 备份 元数据 目录 路径 占用 封面 缓存 图片 缓存目录'
+    keywords: '数据 存储 备份 元数据 目录 路径 占用 封面 缓存 图片 缓存目录 视频 下载 下载目录'
   },
   {
     id: 'about',
@@ -90,9 +93,21 @@ const groups = [
     keywords: '关于 版本 诊断 运行 环境 Electron Chromium Node SQLite 项目 GitHub 发布 更新'
   }
 ] as const
-function Row({ label, description, children }: { label: string; description?: string; children: ReactNode }) {
+function Row({
+  label,
+  description,
+  wide,
+  keyField,
+  children
+}: {
+  label: string
+  description?: string
+  wide?: boolean
+  keyField?: boolean
+  children: ReactNode
+}) {
   return (
-    <div className="setting-row">
+    <div className={`setting-row${wide ? ' setting-row-wide' : ''}${keyField ? ' setting-row-key' : ''}`}>
       <span>
         {label}
         {description && <small>{description}</small>}
@@ -139,6 +154,7 @@ export function SettingsPanel({
   const application = snapshot?.appPreferences ?? appPreferencesSchema.parse({})
   const [deepseekApiKey, setDeepseekApiKey] = useState('')
   const [siliconFlowApiKey, setSiliconFlowApiKey] = useState('')
+  const [testingConnection, setTestingConnection] = useState<'deepseek' | 'siliconflow' | null>(null)
   const [batchIntervalDraft, setBatchIntervalDraft] = useState(String(application.writebackBatchIntervalSec))
   useEffect(() => {
     setDeepseekApiKey(application.deepseekApiKey)
@@ -149,6 +165,40 @@ export function SettingsPanel({
   }, [application.writebackBatchIntervalSec])
   const updateApplication = (patch: Partial<AppPreferences>) =>
     void perform('保存通用设置', () => call(window.mylike.invoke('appPreferences', { preferences: patch })))
+  const chooseSenseVoiceModelDirectory = () =>
+    void perform('选择本地语音模型目录', async () => {
+      const path = await call(window.mylike.invoke('pickSenseVoiceModelDirectory', {}))
+      if (!path) return
+      await call(
+        window.mylike.invoke('appPreferences', {
+          preferences: { senseVoiceModelPath: path }
+        })
+      )
+      notice('本地语音模型目录已保存。')
+    })
+  const saveApiKeyOnBlur = (field: 'deepseekApiKey' | 'siliconFlowApiKey', value: string) => {
+    if (value === application[field]) return
+    updateApplication({ [field]: value })
+  }
+  const testConnection = (provider: 'deepseek' | 'siliconflow') =>
+    void perform(provider === 'deepseek' ? '测试 DeepSeek 连接' : '测试 SiliconFlow 连接', async () => {
+      setTestingConnection(provider)
+      try {
+        await call(
+          window.mylike.invoke('appPreferences', {
+            preferences: { deepseekApiKey, siliconFlowApiKey }
+          })
+        )
+        await call(window.mylike.invoke('aiTestConnection', { provider }))
+        notice(
+          provider === 'deepseek'
+            ? 'DeepSeek 连接测试成功。'
+            : 'SiliconFlow API Key 验证成功；模型权限以实际调用为准。'
+        )
+      } finally {
+        setTestingConnection(null)
+      }
+    })
   const saveBatchInterval = () => {
     const value = Math.round(Number(batchIntervalDraft))
     if (
@@ -308,18 +358,41 @@ export function SettingsPanel({
               />
               <span className="setting-unit">秒</span>
             </Row>
-            <Row label="DeepSeek API Key" description="用于自动分析和分类收藏内容，仅保存在本机">
+            <Row
+              label="DeepSeek API Key"
+              description="用于自动分析和分类收藏内容，仅保存在本机；离开输入框后自动保存"
+              keyField
+            >
               <input
                 type="password"
                 aria-label="DeepSeek API Key"
                 value={deepseekApiKey}
                 placeholder="sk-..."
                 onChange={(event) => setDeepseekApiKey(event.target.value)}
+                onBlur={() => saveApiKeyOnBlur('deepseekApiKey', deepseekApiKey)}
+                onKeyDown={(event) => {
+                  if (event.key === 'Enter') event.currentTarget.blur()
+                }}
               />
+              <button
+                type="button"
+                className="setting-icon-button"
+                aria-label="测试 DeepSeek 连通"
+                title="测试连通"
+                disabled={!deepseekApiKey.trim() || testingConnection !== null}
+                onClick={() => testConnection('deepseek')}
+              >
+                {testingConnection === 'deepseek' ? (
+                  <Loader2 size={15} className="spin" />
+                ) : (
+                  <PlugZap size={15} />
+                )}
+              </button>
             </Row>
             <Row
               label="SiliconFlow API Key"
               description="用于短标题视频的语音识别，以及开启下方“逐条识别视频画面”后的关键帧识别；画面描述和转写文本会发送给 SiliconFlow，本机需安装 FFmpeg，Key 仅保存在本机。连接测试验证 Key，模型权限以实际调用为准"
+              keyField
             >
               <input
                 type="password"
@@ -327,7 +400,25 @@ export function SettingsPanel({
                 value={siliconFlowApiKey}
                 placeholder="请输入 API Key"
                 onChange={(event) => setSiliconFlowApiKey(event.target.value)}
+                onBlur={() => saveApiKeyOnBlur('siliconFlowApiKey', siliconFlowApiKey)}
+                onKeyDown={(event) => {
+                  if (event.key === 'Enter') event.currentTarget.blur()
+                }}
               />
+              <button
+                type="button"
+                className="setting-icon-button"
+                aria-label="测试 SiliconFlow 连通"
+                title="测试连通"
+                disabled={!siliconFlowApiKey.trim() || testingConnection !== null}
+                onClick={() => testConnection('siliconflow')}
+              >
+                {testingConnection === 'siliconflow' ? (
+                  <Loader2 size={15} className="spin" />
+                ) : (
+                  <PlugZap size={15} />
+                )}
+              </button>
             </Row>
             <Row
               label="自动分类时逐条识别视频画面"
@@ -339,49 +430,26 @@ export function SettingsPanel({
                 change={(aiVideoInspection) => updateApplication({ aiVideoInspection })}
               />
             </Row>
-            <div className="panel-actions">
-              <button
-                onClick={() => {
-                  updateApplication({
-                    deepseekApiKey,
-                    siliconFlowApiKey
-                  })
-                  notice('API 设置已保存。')
-                }}
-              >
-                保存 API 设置
-              </button>
-              <button
-                onClick={() =>
-                  void perform('测试 DeepSeek 连接', async () => {
-                    await call(
-                      window.mylike.invoke('appPreferences', {
-                        preferences: { deepseekApiKey, siliconFlowApiKey }
-                      })
-                    )
-                    await call(window.mylike.invoke('aiTestConnection', { provider: 'deepseek' }))
-                    notice('DeepSeek 连接测试成功。')
-                  })
-                }
-              >
-                测试 DeepSeek
-              </button>
-              <button
-                onClick={() =>
-                  void perform('测试 SiliconFlow 连接', async () => {
-                    await call(
-                      window.mylike.invoke('appPreferences', {
-                        preferences: { deepseekApiKey, siliconFlowApiKey }
-                      })
-                    )
-                    await call(window.mylike.invoke('aiTestConnection', { provider: 'siliconflow' }))
-                    notice('SiliconFlow API Key 验证成功；模型权限以实际调用为准。')
-                  })
-                }
-              >
-                测试 SiliconFlow
-              </button>
-            </div>
+            <Row
+              label="本地视频语音转写模型"
+              description="视频转写只在本机运行，不上传视频或音频。未设置模型目录时无法转写；请选择包含 model.int8.onnx 与 tokens.txt 的 SenseVoice 模型目录，需安装 FFmpeg。"
+              wide
+            >
+              <span className="setting-path" title={application.senseVoiceModelPath || undefined}>
+                {application.senseVoiceModelPath || '未设置'}
+              </span>
+              <button onClick={chooseSenseVoiceModelDirectory}>选择目录</button>
+              {application.senseVoiceModelPath && (
+                <button
+                  onClick={() => {
+                    updateApplication({ senseVoiceModelPath: '' })
+                    notice('已清除模型目录，转写前需要重新选择。')
+                  }}
+                >
+                  清除
+                </button>
+              )}
+            </Row>
           </section>
           <section id="settings-playback" className="panel settings-section" hidden={!visible('playback')}>
             <div className="settings-section-heading">
@@ -438,6 +506,22 @@ export function SettingsPanel({
                 label="刷视频时保持收藏夹栏"
                 value={preferences.keepFavoritePanel}
                 change={(keepFavoritePanel) => updatePreferences({ keepFavoritePanel })}
+              />
+            </Row>
+            <Row
+              label="长文案展开方式"
+              description="选择点“展开”后的阅读布局；侧栏宽度随窗口适配，也可拖动分隔线调整"
+            >
+              <Select
+                label="长文案展开方式"
+                value={preferences.captionExpansionMode}
+                onChange={(value) =>
+                  updatePreferences({ captionExpansionMode: value === 'side' ? 'side' : 'overlay' })
+                }
+                options={[
+                  { value: 'overlay', label: '原位覆盖全屏' },
+                  { value: 'side', label: '侧栏阅读' }
+                ]}
               />
             </Row>
             <Row
@@ -627,6 +711,8 @@ export function SettingsPanel({
               }
               coverCachePath={application.coverCachePath}
               updateCoverCachePath={(coverCachePath) => updateApplication({ coverCachePath })}
+              downloadPath={application.downloadPath}
+              updateDownloadPath={(downloadPath) => updateApplication({ downloadPath })}
             />
           </div>
           <section id="settings-about" className="panel settings-section" hidden={!visible('about')}>

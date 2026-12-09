@@ -15,7 +15,9 @@ export function DataPanel({
   durationRefresh,
   authorIdRefresh,
   coverCachePath,
-  updateCoverCachePath
+  updateCoverCachePath,
+  downloadPath,
+  updateDownloadPath
 }: {
   accountId: string | null
   perform: Perform
@@ -24,6 +26,8 @@ export function DataPanel({
   authorIdRefresh: Snapshot['authorIdRefresh']
   coverCachePath: string
   updateCoverCachePath: (path: string) => void
+  downloadPath: string
+  updateDownloadPath: (path: string) => void
 }) {
   const [info, setInfo] = useState<DataInfo | null>(null),
     [error, setError] = useState(''),
@@ -122,6 +126,29 @@ export function DataPanel({
               选择缓存目录
             </button>
             {coverCachePath ? <button onClick={() => updateCoverCachePath('')}>恢复默认目录</button> : null}
+          </div>
+        </dd>
+      </dl>
+      <h2>视频下载</h2>
+      <p className="settings-description">
+        批量导出或在作品详情中点击下载：视频保存为 MP4，图集保存原图，文字作品导出为含图片的 PDF。
+      </p>
+      <dl className="diagnostics cover-cache-location">
+        <dt>下载目录</dt>
+        <dd className="data-path cover-cache-location-value">
+          <span>{downloadPath || '默认：下载\\MyLike'}</span>
+          <div className="cover-cache-actions">
+            <button
+              onClick={() =>
+                void perform('选择视频下载目录', async () => {
+                  const path = await call(window.mylike.invoke('pickDownloadDirectory', {}))
+                  if (path) updateDownloadPath(path)
+                })
+              }
+            >
+              选择下载目录
+            </button>
+            {downloadPath ? <button onClick={() => updateDownloadPath('')}>恢复默认目录</button> : null}
           </div>
         </dd>
       </dl>

@@ -3,6 +3,7 @@ import { useVirtualizer } from '@tanstack/react-virtual'
 import {
   ArrowRight,
   ArrowDownToLine,
+  Download,
   Heart,
   ImageIcon,
   LoaderCircle,
@@ -35,6 +36,7 @@ type Props = {
   login: () => void
   setAdding: Dispatch<SetStateAction<boolean>>
   selectAll: () => void
+  downloadSelected: () => void
   remove: () => void
   unlike: () => void
   folderId?: string | null
@@ -65,6 +67,7 @@ export function LibraryView({
   login,
   setAdding,
   selectAll,
+  downloadSelected,
   remove,
   unlike,
   folderId,
@@ -200,6 +203,14 @@ export function LibraryView({
       {selection.enabled && (
         <div className="batch-bar" aria-label="批量操作">
           <strong aria-live="polite">已选 {selection.ids.size} 条</strong>
+          <button
+            disabled={!selection.ids.size || selection.ids.size > MAX_BATCH_SIZE || busy || querying}
+            onClick={downloadSelected}
+            title="视频保存为 MP4，图集保存原图，文字作品导出为 PDF"
+          >
+            <Download size={14} />
+            导出所选内容
+          </button>
           <button disabled={busy || querying} onClick={selectAll}>
             {page.total > MAX_BATCH_SIZE ? `选择前 ${MAX_BATCH_SIZE} 条` : '选择全部筛选结果'}
           </button>

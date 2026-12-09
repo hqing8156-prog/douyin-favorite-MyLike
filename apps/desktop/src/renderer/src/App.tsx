@@ -1,8 +1,8 @@
 import { CollectionActions } from './CollectionActions'
 import { FavoritesPanel, useFavoriteFolders } from './FavoritesPanel'
 import { useCallback, useEffect, useRef, useState } from 'react'
-import { X } from 'lucide-react'
-import type { Diagnostics, Snapshot, Work } from '../../shared/contracts'
+import { Copy, Minus, PanelLeftOpen, Square, X } from 'lucide-react'
+import { MAX_BATCH_SIZE, type Diagnostics, type Snapshot, type Work } from '../../shared/contracts'
 import { Player } from './Player'
 
 import { call, type Tab } from './api'
@@ -26,6 +26,8 @@ import { QueuePanel } from './QueuePanel'
 
 export function App() {
   const [snapshot, setSnapshot] = useState<Snapshot | null>(null)
+  const [windowControlsAvailable, setWindowControlsAvailable] = useState(false)
+  const [windowMaximized, setWindowMaximized] = useState(false)
   const [tab, setTab] = useState<Tab>('library')
   const [folderId, setFolderId] = useState<string | null>(null)
   const [revision, setRevision] = useState(0)
@@ -35,6 +37,7 @@ export function App() {
   const [classificationSource, setClassificationSource] = useState<AiClassificationSource | null>(null)
   const [adding, setAdding] = useState(false)
   const [queueOpen, setQueueOpen] = useState(false)
+  const [sidebarCollapsed, setSidebarCollapsed] = useState(false)
   // The queue panel lives beside the keyed Player so its list never remounts on a work switch.
   const queueJump = useRef<(index: number) => void>(() => {})
   const [commentsOpen, setCommentsOpen] = useState(false)
@@ -84,6 +87,16 @@ export function App() {
     { source: 'favorites', folderId }
   )
   const favoriteFolders = useFavoriteFolders(accountId, revision, setError)
+  useEffect(
+    () =>
+      window.mylike.onTopControlsVisibility(({ player, window: visible, maximized }) => {
+        document.documentElement.dataset.playerControls = player ? 'visible' : 'hidden'
+        document.documentElement.dataset.windowControls = visible ? 'visible' : 'hidden'
+        setWindowControlsAvailable(true)
+        setWindowMaximized(maximized)
+      }),
+    []
+  )
   useEffect(() => {
     // Visiting the favorites page re-checks which linked folders still exist
     // in the cloud. The result only annotates the cached list; nothing is
@@ -167,6 +180,16 @@ export function App() {
       setTab(snapshot.appPreferences.startupPage)
     }
   }, [snapshot?.appPreferences])
+  // The toggle updates locally first and saves in the background, so only adopt the
+  // stored value when it actually changes — otherwise a routine snapshot refresh that
+  // races the save would snap the sidebar back open.
+  const savedSidebarCollapsed = useRef<boolean | undefined>(undefined)
+  useEffect(() => {
+    const stored = snapshot?.appPreferences.sidebarCollapsed
+    if (stored === undefined || stored === savedSidebarCollapsed.current) return
+    savedSidebarCollapsed.current = stored
+    setSidebarCollapsed(stored)
+  }, [snapshot?.appPreferences.sidebarCollapsed])
   useEffect(() => {
     void call(
       window.mylike.invoke('windowPresentation', {
@@ -292,6 +315,69 @@ export function App() {
       )
     )
   }
+  const exportWorkIds = async (ids: string[]) => {
+    const targetAccountId = accountId
+    if (!targetAccountId) throw new Error('请先选择账号。')
+    let downloaded = 0
+    let fileCount = 0
+    const failed: string[] = []
+    for (const [index, workId] of ids.entries()) {
+      setOperation(`导出所选作品（${index + 1}/${ids.length}）`)
+      setNotice(`正在导出所选作品（${index + 1}/${ids.length}）…`)
+      try {
+        const media = await call(window.mylike.invoke('media', { accountId: targetAccountId, workId }))
+        const result = await call(
+          window.mylike.invoke('downloadWork', {
+            accountId: targetAccountId,
+            workId,
+            mediaType: media.work.mediaType,
+            title: media.work.title,
+            author: media.work.author,
+            publishedAt: media.work.publishedAt,
+            caption: media.caption ?? '',
+            videos: media.videos,
+            images: media.images
+          })
+        )
+        downloaded++
+        fileCount += result.fileNames.length
+      } catch (error) {
+        failed.push(`${workId}：${error instanceof Error ? error.message : String(error)}`)
+      }
+    }
+    setNotice(`批量导出完成：成功 ${downloaded}/${ids.length} 条作品，共保存 ${fileCount} 个文件或文件夹。`)
+    if (failed.length)
+      setError(
+        `${failed.length} 条下载失败：${failed.slice(0, 3).join('；')}${failed.length > 3 ? '……' : ''}。`
+      )
+  }
+  const downloadSelectedWorks = () => {
+    if (!accountId || !library.selection.ids.size) return
+    const ids = [...library.selection.ids]
+    void perform('批量导出所选作品', () => exportWorkIds(ids))
+  }
+  const downloadFavoriteFolder = () => {
+    if (!accountId || !folderId) return
+    void perform('导出所选收藏夹', async () => {
+      const ids = await call(
+        window.mylike.invoke('matchingIds', {
+          ...favoritesLibrary.filter,
+          search: '',
+          mediaType: 'all',
+          durationGreaterThanMs: null,
+          year: null,
+          month: null
+        })
+      )
+      if (!ids.length) {
+        setNotice('该收藏夹中没有可导出的作品。')
+        return
+      }
+      if (ids.length > MAX_BATCH_SIZE)
+        throw new Error(`收藏夹有 ${ids.length} 条作品，单次最多导出 ${MAX_BATCH_SIZE} 条。`)
+      await exportWorkIds(ids)
+    })
+  }
   const startFromDashboard = (work?: Work) => {
     presentation.rememberFocus()
     void perform('准备播放队列', () =>
@@ -309,11 +395,62 @@ export function App() {
     presentation.rememberFocus()
     if (snapshot?.playback) void perform('恢复播放', () => playback.resume(snapshot.playback!))
   }
+  const playerMode = !!playback.view && !presentation.leaving
+  const sidebarHidden = playerMode || sidebarCollapsed
+  const toggleSidebar = () => {
+    const next = !sidebarCollapsed
+    setSidebarCollapsed(next)
+    void window.mylike
+      .invoke('appPreferences', { preferences: { sidebarCollapsed: next } })
+      .catch((error: unknown) => {
+        setSidebarCollapsed(!next)
+        setError(error instanceof Error ? error.message : '侧边栏设置未保存。')
+      })
+  }
   return (
     <div
-      className={`app-shell${playback.view && !presentation.leaving ? ' player-mode sidebar-collapsed' : ''}`}
+      className={`app-shell${playerMode ? ' player-mode' : ''}${sidebarHidden ? ' sidebar-collapsed' : ''}`}
     >
-      <div className="sidebar-region" inert={!!playback.view} aria-hidden={!!playback.view}>
+      {windowControlsAvailable && (
+        <div className="window-controls" aria-label="窗口控制">
+          <button
+            aria-label="最小化窗口"
+            title="最小化"
+            onClick={() =>
+              void window.mylike.controlWindow('minimize').catch((error: unknown) => setError(String(error)))
+            }
+          >
+            <span className="window-control-hitbox">
+              <Minus size={15} />
+            </span>
+          </button>
+          <button
+            aria-label={windowMaximized ? '还原窗口' : '最大化窗口'}
+            title={windowMaximized ? '还原' : '最大化'}
+            onClick={() =>
+              void window.mylike
+                .controlWindow('toggle-maximize')
+                .catch((error: unknown) => setError(String(error)))
+            }
+          >
+            <span className="window-control-hitbox">
+              {windowMaximized ? <Copy size={12} /> : <Square size={13} />}
+            </span>
+          </button>
+          <button
+            aria-label="关闭窗口"
+            title="关闭"
+            onClick={() =>
+              void window.mylike.controlWindow('close').catch((error: unknown) => setError(String(error)))
+            }
+          >
+            <span className="window-control-hitbox">
+              <X size={15} />
+            </span>
+          </button>
+        </div>
+      )}
+      <div className="sidebar-region" inert={sidebarHidden} aria-hidden={sidebarHidden}>
         <Sidebar
           snapshot={snapshot}
           tab={tab}
@@ -323,6 +460,7 @@ export function App() {
           account={account}
           setAdding={setAdding}
           perform={perform}
+          onCollapse={toggleSidebar}
         />
       </div>
       <main
@@ -331,6 +469,16 @@ export function App() {
         aria-hidden={!!playback.view}
       >
         <div className="window-bar">
+          {sidebarCollapsed && !playerMode && (
+            <button
+              className="sidebar-expand"
+              aria-label="展开侧边栏"
+              title="展开侧边栏"
+              onClick={toggleSidebar}
+            >
+              <PanelLeftOpen size={15} />
+            </button>
+          )}
           <span className="window-drag-space" />
         </div>
         <header className="page-header">
@@ -435,6 +583,7 @@ export function App() {
             openClassification={openClassification}
             folderId={folderId}
             setFolderId={setFolderId}
+            downloadFolder={downloadFavoriteFolder}
             error={error}
             notice={setNotice}
           />
@@ -474,6 +623,7 @@ export function App() {
             login={login}
             setAdding={setAdding}
             selectAll={() => void perform('选择筛选结果', library.selection.all)}
+            downloadSelected={downloadSelectedWorks}
             copyAuthor={copyAuthor}
             openAuthor={openAuthor}
             unlike={() => {
@@ -589,7 +739,6 @@ export function App() {
             unlikeTask={snapshot?.unlike ?? null}
             reportError={setError}
             libraryRevision={snapshot?.libraryRevision ?? 0}
-            cloudSyncEnabled={snapshot?.appPreferences.syncFavoritesToCloud ?? false}
             unlike={(source) => {
               setError('')
               if (playback.view)
@@ -676,7 +825,6 @@ export function App() {
           folders={favoriteFolders.folders}
           currentFolderId={moveTarget.fromFolderId}
           workCount={moveTarget.ids.length}
-          cloudSync={snapshot?.appPreferences.syncFavoritesToCloud ?? false}
           busy={!!operation}
           error={error}
           cancel={() => setMoveTarget(null)}
@@ -711,7 +859,6 @@ export function App() {
           currentFolderId=""
           addOnly
           workCount={addFavoriteTarget.ids.length}
-          cloudSync={snapshot?.appPreferences.syncFavoritesToCloud ?? false}
           busy={!!operation}
           error={error}
           cancel={() => setAddFavoriteTarget(null)}

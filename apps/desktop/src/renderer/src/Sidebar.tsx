@@ -11,6 +11,7 @@ import {
   Moon,
   CircleHelp,
   BookOpen,
+  PanelLeftClose,
   Pencil,
   Trash2
 } from 'lucide-react'
@@ -30,8 +31,19 @@ type Props = {
   account: Account | undefined
   setAdding: Dispatch<SetStateAction<boolean>>
   perform: Perform
+  onCollapse: () => void
 }
-export function Sidebar({ snapshot, tab, setTab, back, busy, account, setAdding, perform }: Props) {
+export function Sidebar({
+  snapshot,
+  tab,
+  setTab,
+  back,
+  busy,
+  account,
+  setAdding,
+  perform,
+  onCollapse
+}: Props) {
   const [manage, setManage] = useState<'rename' | 'remove' | null>(null)
   const taskRunning =
     snapshot?.collection?.status === 'running' ||
@@ -44,6 +56,9 @@ export function Sidebar({ snapshot, tab, setTab, back, busy, account, setAdding,
       <div className="brand">
         <BrandMark />
         <span>MyLike</span>
+        <button className="sidebar-toggle" aria-label="收起侧边栏" title="收起侧边栏" onClick={onCollapse}>
+          <PanelLeftClose size={16} />
+        </button>
       </div>
       <nav>
         {(

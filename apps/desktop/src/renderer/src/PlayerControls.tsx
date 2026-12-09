@@ -8,6 +8,7 @@ import {
   type ReactNode
 } from 'react'
 import { AuthorName } from './AuthorName'
+import type { MediaChapter } from '../../shared/contracts'
 
 const rates = [0.75, 1, 1.25, 1.5, 1.75, 2, 3]
 const rateLabel = (rate: number) => `${Number.isInteger(rate) ? rate.toFixed(1) : rate}x`
@@ -118,7 +119,9 @@ export function SeekBar({
   change,
   step,
   pointerDown,
-  pointerUp
+  pointerUp,
+  chapters,
+  chapterOverview
 }: {
   label: string
   value: number
@@ -129,11 +132,73 @@ export function SeekBar({
   pointerUp?: () => void
   /** Seconds moved by the arrow keys while the slider has focus. */
   step?: number
+  chapters?: MediaChapter[]
+  chapterOverview?: string
 }) {
+  const [hoveredChapter, setHoveredChapter] = useState<number | null>(null)
   const progress = duration ? Math.max(0, Math.min(100, (value / duration) * 100)) : 0
+  const visibleChapter = hoveredChapter
+  const chapter = visibleChapter === null ? null : chapters?.[visibleChapter]
+  const chapterEnd =
+    chapter && chapters ? (chapters[visibleChapter! + 1]?.timeMs ?? duration * 1000) / 1000 : 0
+  const chapterClock = (time: number) =>
+    `${Math.floor(time / 60)}:${String(Math.floor(time % 60)).padStart(2, '0')}`
   return (
-    <div className="seek-bar" style={{ '--progress': `${progress}%` } as CSSProperties}>
+    <div
+      className="seek-bar"
+      style={{ '--progress': `${progress}%` } as CSSProperties}
+      onPointerLeave={() => setHoveredChapter(null)}
+    >
       <div className="seek-track" />
+      {chapter && (
+        <div
+          className="seek-chapter-card"
+          style={{
+            left: `clamp(160px, ${(chapter.timeMs / 1000 / duration) * 100}%, calc(100% - 160px))`
+          }}
+          aria-live="off"
+        >
+          <div className="seek-chapter-heading">
+            <strong>{chapter.title}</strong>
+            <span>
+              {chapterClock(chapter.timeMs / 1000)}–{chapterClock(chapterEnd)}
+            </span>
+          </div>
+          {chapterOverview && (
+            <>
+              <span className="seek-chapter-section-label">章节要点</span>
+              <p className="seek-chapter-overview">{chapterOverview}</p>
+            </>
+          )}
+          {chapter.detail && (
+            <>
+              <span className="seek-chapter-section-label">本段内容</span>
+              <p className="seek-chapter-detail">{chapter.detail}</p>
+            </>
+          )}
+        </div>
+      )}
+      {duration > 0 &&
+        chapters
+          ?.filter((chapter) => chapter.timeMs >= 0 && chapter.timeMs < duration * 1000)
+          .map((chapter, index) => {
+            const time = chapter.timeMs / 1000
+            const stamp = `${Math.floor(time / 60)}:${String(Math.floor(time % 60)).padStart(2, '0')}`
+            return (
+              <button
+                key={`${chapter.timeMs}-${chapter.title}`}
+                type="button"
+                className="seek-chapter-marker"
+                style={{ left: `${(time / duration) * 100}%` }}
+                aria-label={`${chapter.title}，${stamp}${chapter.detail ? `，${chapter.detail}` : ''}`}
+                onPointerEnter={() => setHoveredChapter(index)}
+                onFocus={() => setHoveredChapter(index)}
+                onBlur={() => setHoveredChapter(null)}
+                disabled={disabled}
+                onClick={() => change(time)}
+              />
+            )
+          })}
       <input
         aria-label={label}
         type="range"
@@ -241,6 +306,11 @@ export function MediaCaption({
   gallery,
   expanded,
   toggle,
+  overlayExpanded = false,
+  overlayWidth = 900,
+  resizeOverlayWidth,
+  readerMode = false,
+  closeReader,
   hint,
   openAuthor,
   copyAuthor,
@@ -256,6 +326,11 @@ export function MediaCaption({
   gallery: boolean
   expanded: boolean
   toggle: () => void
+  overlayExpanded?: boolean
+  overlayWidth?: number
+  resizeOverlayWidth?: (width: number) => void
+  readerMode?: boolean
+  closeReader?: () => void
   hint: string
   openAuthor: (
     authorId: string | null,
@@ -268,7 +343,9 @@ export function MediaCaption({
   notice?: ReactNode
 }) {
   const [overflow, setOverflow] = useState(false)
+  const [resizingWidth, setResizingWidth] = useState(false)
   const text = useRef<HTMLParagraphElement>(null)
+  const widthDrag = useRef<{ pointerId: number; startX: number; startWidth: number } | null>(null)
   const id = useId()
   useLayoutEffect(() => {
     const node = text.current
@@ -281,8 +358,21 @@ export function MediaCaption({
     return () => observer.disconnect()
   }, [title, expanded])
   const date = publishedAt > 0 ? new Date(publishedAt * 1000) : null
+  const captionTextClassName = [
+    'caption-text',
+    expanded && 'expanded',
+    readerMode && 'reader-content',
+    resizingWidth && 'resizing-width'
+  ]
+    .filter(Boolean)
+    .join(' ')
   return (
-    <div className={`media-caption${notice ? ' has-notice' : ''}`}>
+    <div
+      className={`media-caption${notice ? ' has-notice' : ''}${readerMode ? ' reader-mode' : ''}${overlayExpanded ? ' expanded-overlay' : ''}`}
+      style={
+        overlayExpanded ? ({ '--caption-overlay-width': `${overlayWidth}px` } as CSSProperties) : undefined
+      }
+    >
       {notice && (
         <div className="caption-notice" role="alert">
           {notice}
@@ -305,12 +395,67 @@ export function MediaCaption({
           </time>
         )}
         {gallery && <span className="gallery-badge">图文</span>}
+        {readerMode && closeReader && (
+          <span
+            className="caption-reader-close"
+            role="button"
+            tabIndex={0}
+            aria-label="收起文案"
+            title="收起文案 (Esc)"
+            onClick={closeReader}
+            onKeyDown={(event) => {
+              if (event.key === 'Enter' || event.key === ' ') {
+                event.preventDefault()
+                closeReader()
+              }
+            }}
+          >
+            收起
+          </span>
+        )}
       </div>
-      <div className={`caption-text${expanded ? ' expanded' : ''}`}>
+      <div
+        className={captionTextClassName}
+        title={overlayExpanded ? '按住鼠标右键拖动调整文案宽度' : undefined}
+        onPointerDown={(event) => {
+          if (!overlayExpanded || !resizeOverlayWidth || event.button !== 2) return
+          event.preventDefault()
+          event.stopPropagation()
+          widthDrag.current = {
+            pointerId: event.pointerId,
+            startX: event.clientX,
+            startWidth: overlayWidth
+          }
+          setResizingWidth(true)
+          event.currentTarget.setPointerCapture(event.pointerId)
+        }}
+        onPointerMove={(event) => {
+          const drag = widthDrag.current
+          if (!drag || drag.pointerId !== event.pointerId) return
+          resizeOverlayWidth?.(
+            Math.max(500, Math.min(1400, Math.round(drag.startWidth + event.clientX - drag.startX)))
+          )
+        }}
+        onPointerUp={(event) => {
+          if (widthDrag.current?.pointerId !== event.pointerId) return
+          widthDrag.current = null
+          setResizingWidth(false)
+        }}
+        onPointerCancel={(event) => {
+          if (widthDrag.current?.pointerId !== event.pointerId) return
+          widthDrag.current = null
+          setResizingWidth(false)
+        }}
+        onContextMenu={(event) => {
+          if (!overlayExpanded) return
+          event.preventDefault()
+          event.stopPropagation()
+        }}
+      >
         <p ref={text} id={id}>
           {title || '未命名作品'}
         </p>
-        {(overflow || expanded) && (
+        {!readerMode && (overflow || expanded) && (
           <button title={hint} aria-expanded={expanded} aria-controls={id} onClick={toggle}>
             {expanded ? '收起' : '展开'}
           </button>

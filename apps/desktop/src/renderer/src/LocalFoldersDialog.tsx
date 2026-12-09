@@ -117,9 +117,6 @@ export function LocalFoldersDialog({
             <X size={18} />
           </button>
         </header>
-        <p className="local-folders-note">
-          仅显示本地创建的收藏夹。新建可在开启写回后手动同步；已写回云端的收藏夹改名会同步到云端，删除只在本机隐藏，云端内容不变。
-        </p>
         <form className="favorite-create-form" onSubmit={(event) => void save(event)}>
           <label htmlFor="local-folder-name">{editingId ? '修改名称' : '新收藏夹名称'}</label>
           <input

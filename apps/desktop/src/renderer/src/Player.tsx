@@ -1,4 +1,4 @@
-import { useEffect, useLayoutEffect, useRef, useState, type RefObject } from 'react'
+import { useEffect, useLayoutEffect, useRef, useState, type CSSProperties, type RefObject } from 'react'
 import {
   ArrowLeft,
   ChevronLeft,
@@ -16,12 +16,15 @@ import {
   Minimize,
   RotateCw,
   RotateCcw,
+  Download,
   HeartOff,
   Star,
+  FileText,
   MessageCircle,
   X
 } from 'lucide-react'
 import type { PlaybackPosition, PlaybackPreferences, UnlikeTask } from '../../shared/contracts'
+import type { TranscriptionProgress } from '../../shared/transcription'
 import type { Playback } from './usePlayback'
 import { CommentsPanel } from './CommentsPanel'
 import { DanmakuLayer } from './DanmakuLayer'
@@ -35,6 +38,7 @@ import { FavoriteDialog } from './FavoriteDialog'
 import { ArticleView } from './ArticleView'
 import { cachedCoverUrl } from './CoverImage'
 import { call } from './api'
+import { splitTranscriptSentences } from '../../shared/transcription'
 
 type Props = {
   playback: Playback
@@ -56,7 +60,6 @@ type Props = {
   unlikeTask: UnlikeTask | null
   reportError: (message: string) => void
   libraryRevision: number
-  cloudSyncEnabled: boolean
   queueOpen: boolean
   setQueueOpen: (open: boolean) => void
   queueJump: { current: (index: number) => void }
@@ -97,7 +100,6 @@ export function Player({
   unlikeTask,
   reportError,
   libraryRevision,
-  cloudSyncEnabled,
   queueOpen,
   setQueueOpen,
   queueJump,
@@ -116,10 +118,15 @@ export function Player({
     scope = playback.key
   const stage = useRef<HTMLElement>(null),
     video = useRef<HTMLVideoElement>(null),
+    videoBackdrop = useRef<HTMLVideoElement>(null),
     poster = useRef<HTMLImageElement>(null),
     preloadedImage = useRef<HTMLImageElement | null>(null),
     music = useRef<HTMLAudioElement>(null),
-    footer = useRef<HTMLElement>(null)
+    footer = useRef<HTMLElement>(null),
+    playerBody = useRef<HTMLDivElement>(null),
+    captionReaderDrag = useRef<number | null>(null),
+    musicVolumeControl = useRef<HTMLDivElement>(null),
+    musicVolumeButton = useRef<HTMLButtonElement>(null)
   const [image, setImage] = useState(queue.position.slide),
     [candidate, setCandidate] = useState(0),
     [mediaError, setMediaError] = useState('')
@@ -136,14 +143,78 @@ export function Player({
     [musicWarning, setMusicWarning] = useState('')
   const [coverFailed, setCoverFailed] = useState(false)
   const [captionExpanded, setCaptionExpanded] = useState(false)
+  const [captionOverlayWidth, setCaptionOverlayWidth] = useState(900)
+  const [captionReaderOpen, setCaptionReaderOpen] = useState(false)
+  const [captionReaderWidth, setCaptionReaderWidth] = useState(29)
+  const [transcriptOpen, setTranscriptOpen] = useState(false)
+  const [transcriptStatus, setTranscriptStatus] = useState<'idle' | 'loading' | 'done' | 'error'>('idle')
+  const [transcriptProgress, setTranscriptProgress] = useState<TranscriptionProgress | null>(null)
+  const [transcriptSegments, setTranscriptSegments] = useState<string[]>([])
+  const [transcriptError, setTranscriptError] = useState('')
   const [rotation, setRotation] = useState(0)
+  const [downloadBusy, setDownloadBusy] = useState(false)
+  const [downloadStatus, setDownloadStatus] = useState('')
+  const currentWorkId = useRef(work.id)
   const [danmakuMenu, setDanmakuMenu] = useState(false)
+  const [musicVolumeOpen, setMusicVolumeOpen] = useState(false)
   const commentsButton = useRef<HTMLButtonElement>(null)
+  const transcriptRequest = useRef(0)
   const danmakuControl = useRef<HTMLDivElement>(null)
   const [collected, setCollected] = useState(false),
     [liked, setLiked] = useState(true)
-  useEffect(() => setRotation(0), [work.id])
+  const captionReaderSize = () => {
+    const width = playerBody.current?.clientWidth ?? 0
+    const max = width ? Math.min(520, Math.max(320, width - 320)) : 520
+    return {
+      width,
+      min: 320,
+      max,
+      current: width ? Math.max(320, Math.min(max, (width * captionReaderWidth) / 100)) : 0
+    }
+  }
+  const setCaptionReaderWidthFromClientX = (clientX: number) => {
+    const { width, min, max } = captionReaderSize()
+    const right = playerBody.current?.getBoundingClientRect().right
+    if (!width || right === undefined) return
+    setCaptionReaderWidth((Math.max(min, Math.min(max, right - clientX)) / width) * 100)
+  }
+  useEffect(() => {
+    currentWorkId.current = work.id
+    setRotation(0)
+    setDownloadStatus('')
+  }, [work.id])
   useEffect(() => setDanmakuMenu(false), [work.id])
+  useEffect(() => setMusicVolumeOpen(false), [work.id, media?.music])
+  useEffect(() => {
+    if (!captionReaderOpen) return
+    const escape = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') {
+        event.preventDefault()
+        setCaptionReaderOpen(false)
+      }
+    }
+    document.addEventListener('keydown', escape)
+    return () => document.removeEventListener('keydown', escape)
+  }, [captionReaderOpen])
+  useEffect(() => {
+    if (!musicVolumeOpen) return
+    const outside = (event: PointerEvent) => {
+      if (event.target instanceof Node && !musicVolumeControl.current?.contains(event.target))
+        setMusicVolumeOpen(false)
+    }
+    const escape = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') {
+        setMusicVolumeOpen(false)
+        musicVolumeButton.current?.focus()
+      }
+    }
+    document.addEventListener('pointerdown', outside)
+    document.addEventListener('keydown', escape)
+    return () => {
+      document.removeEventListener('pointerdown', outside)
+      document.removeEventListener('keydown', escape)
+    }
+  }, [musicVolumeOpen])
   useEffect(() => {
     if (!danmakuMenu) return
     const outside = (event: PointerEvent) => {
@@ -244,6 +315,68 @@ export function Player({
     captionAuthorUrl = media?.work.authorUrl ?? work.authorUrl ?? null,
     captionTitle = media?.caption || media?.work.title || work.title,
     captionPublishedAt = media?.work.publishedAt || work.publishedAt
+  useEffect(() => {
+    const backdrop = videoBackdrop.current,
+      foreground = video.current
+    if (!backdrop || !foreground || mediaType !== 'video') return
+    if (backdrop.readyState >= 1 && foreground.readyState >= 1) backdrop.currentTime = foreground.currentTime
+    backdrop.playbackRate = preferences.speed
+    if (playing && !queue.completed) void backdrop.play().catch(() => {})
+    else backdrop.pause()
+  }, [source, mediaType, playing, queue.completed, preferences.speed])
+  const chapterPosition = seekPreview ?? videoTime
+  const currentChapterIndex =
+    media?.chapters?.reduce(
+      (active, chapter, index) => (chapter.timeMs / 1000 <= chapterPosition ? index : active),
+      -1
+    ) ?? -1
+  const currentChapter = currentChapterIndex >= 0 ? media?.chapters?.[currentChapterIndex] : undefined
+  const requestTranscription = async () => {
+    if (!source || mediaType !== 'video') return
+    const request = ++transcriptRequest.current
+    setTranscriptStatus('loading')
+    setTranscriptProgress({
+      accountId: queue.accountId,
+      workId: work.id,
+      phase: 'queued',
+      currentChunk: 0,
+      totalChunks: 0,
+      text: ''
+    })
+    setTranscriptSegments([])
+    setTranscriptError('')
+    try {
+      const result = await call(
+        window.mylike.invoke('transcribeVideo', {
+          accountId: queue.accountId,
+          workId: work.id,
+          url: source
+        })
+      )
+      if (request !== transcriptRequest.current || !playback.isCurrent(scope)) return
+      setTranscriptSegments(splitTranscriptSentences(result.text))
+      setTranscriptStatus('done')
+    } catch (error) {
+      if (request !== transcriptRequest.current || !playback.isCurrent(scope)) return
+      setTranscriptError(error instanceof Error ? error.message : String(error))
+      setTranscriptStatus('error')
+    }
+  }
+  useEffect(
+    () =>
+      window.mylike.onTranscriptionProgress((progress) => {
+        if (
+          progress.accountId !== queue.accountId ||
+          progress.workId !== work.id ||
+          !playback.isCurrent(scope)
+        )
+          return
+        setTranscriptProgress(progress)
+        setTranscriptSegments(splitTranscriptSentences(progress.text))
+        setTranscriptStatus(progress.phase === 'complete' ? 'done' : 'loading')
+      }),
+    [queue.accountId, work.id, playback, scope]
+  )
   const danmakuInfo = !gallery && media?.work.mediaType === 'video' ? (media.danmaku ?? null) : null,
     danmakuAvailable = !!danmakuInfo && danmakuInfo.enabled && danmakuInfo.count > 0,
     danmakuEnabled = preferences.danmaku && danmakuAvailable && !gallery,
@@ -259,9 +392,11 @@ export function Player({
     return {
       seconds: gallery
         ? seconds(elapsed.current)
-        : video.current && video.current.readyState >= 1
-          ? seconds(video.current.currentTime)
-          : seconds(resumeVideo.current),
+        : article && music.current
+          ? seconds(music.current.currentTime)
+          : video.current && video.current.readyState >= 1
+            ? seconds(video.current.currentTime)
+            : seconds(resumeVideo.current),
       slide: gallery ? imageRef.current : 0,
       musicSeconds:
         music.current && music.current.readyState >= 1
@@ -365,15 +500,16 @@ export function Player({
       video.current.playbackRate = preferences.speed
     }
     if (music.current) {
-      music.current.volume = preferences.volume
+      music.current.volume = preferences.musicVolume
       music.current.playbackRate = preferences.speed
     }
-  }, [preferences.volume, preferences.speed, source, media])
+  }, [preferences.volume, preferences.musicVolume, preferences.speed, source, media])
   useEffect(() => {
     seekPointer.current = false
     pendingSeek.current = null
     seekInFlight.current = false
     setSeekPreview(null)
+    setVideoDuration(0)
     const element = video.current
     if (element) disposed.current.delete(element)
     return () => {
@@ -420,13 +556,17 @@ export function Player({
       if (!playingRef.current || !playback.isCurrent(scope)) return
       const now = performance.now()
       const delta = (now - lastTick.current) / 1000
-      if (!slidePinned) elapsed.current += delta
-      setGalleryElapsed(seconds(elapsed.current))
+      if (source && video.current && Number.isFinite(video.current.currentTime)) {
+        setGalleryElapsed(seconds(video.current.currentTime))
+      } else if (slidePinned) {
+        setGalleryElapsed((current) => seconds(Math.min(3, current + delta)))
+      } else {
+        elapsed.current += delta
+        setGalleryElapsed(seconds(elapsed.current))
+      }
       lastTick.current = now
       playback.report(scope, positionRef.current())
       if (source) {
-        // Return to the matching still photo for two wall-clock seconds between
-        // live clips, keeping music and the logical play state active.
         if (liveHold.current === null) return
         liveHold.current = Math.max(0, liveHold.current - delta)
         if (liveHold.current > 0) return
@@ -465,7 +605,7 @@ export function Player({
     preferences.continuous
   ])
   const seek = (amount: number) => {
-    const element = gallery && music.current ? music.current : video.current
+    const element = (gallery || article) && music.current ? music.current : video.current
     if (element && Number.isFinite(element.duration))
       element.currentTime = Math.max(0, Math.min(element.duration, element.currentTime + amount))
   }
@@ -535,11 +675,26 @@ export function Player({
       closeComments()
       return
     }
+    setTranscriptOpen(false)
     setCommentsOpen(true)
+  }
+  const toggleTranscript = () => {
+    if (clean || !playback.isCurrent(scope)) return
+    if (transcriptOpen) {
+      setTranscriptOpen(false)
+      return
+    }
+    setTranscriptOpen(true)
+    setCaptionReaderOpen(false)
+    setCommentsOpen(false)
+    if (transcriptStatus === 'idle' || transcriptStatus === 'error') void requestTranscription()
   }
   const toggleQueue = () => setQueueOpen(!queueOpen)
   const changeClean = (value: boolean) => {
-    if (value) setCommentsOpen(false)
+    if (value) {
+      setCommentsOpen(false)
+      setTranscriptOpen(false)
+    }
     setClean(value)
   }
   const openFavorite = () => {
@@ -554,6 +709,42 @@ export function Player({
   const openFavoriteFolders = () => {
     if (unlikeBusy || favoriteOpen) return
     setFavoriteOpen(true)
+  }
+  const downloadCurrentWork = async () => {
+    if (!media || (mediaType === 'video' && !source) || downloadBusy) return
+    const requestedWorkId = work.id
+    setDownloadBusy(true)
+    setDownloadStatus('')
+    try {
+      const result = await call(
+        window.mylike.invoke('downloadWork', {
+          accountId: queue.accountId,
+          workId: requestedWorkId,
+          mediaType,
+          title: media?.work.title || work.title,
+          author: captionAuthor,
+          publishedAt: captionPublishedAt,
+          caption: media?.caption ?? '',
+          videos:
+            mediaType === 'video'
+              ? [source, ...(media?.videos ?? []).filter((url) => url !== source)].filter(
+                  (url): url is string => typeof url === 'string'
+                )
+              : [],
+          images: media?.images ?? []
+        })
+      )
+      if (currentWorkId.current === requestedWorkId)
+        setDownloadStatus(
+          result.fileNames.length === 1
+            ? result.fileNames[0]!
+            : `${result.fileNames[0]}（${result.fileNames.length} 个文件）`
+        )
+    } catch (error) {
+      reportError(`下载视频失败：${error instanceof Error ? error.message : String(error)}`)
+    } finally {
+      setDownloadBusy(false)
+    }
   }
   const retryMedia = () => {
     pause()
@@ -712,7 +903,7 @@ export function Player({
           </button>
         </div>
       )}
-      <div className="player-body">
+      <div className="player-body" ref={playerBody}>
         <div className="stage" data-rotation={rotation}>
           {unavailableCover && (
             <>
@@ -759,6 +950,23 @@ export function Player({
               <p>可以刷新地址重试，或稍后重新打开作品。</p>
             </div>
           )}
+          {source && mediaType === 'video' && !mediaError && (
+            <div className="video-backdrop" aria-hidden>
+              <video
+                ref={videoBackdrop}
+                src={source}
+                muted
+                loop
+                playsInline
+                preload="metadata"
+                onLoadedMetadata={(event) => {
+                  const foreground = video.current
+                  if (foreground && foreground.readyState >= 1)
+                    event.currentTarget.currentTime = foreground.currentTime
+                }}
+              />
+            </div>
+          )}
           {source && !mediaError && (
             <PreparedVideo
               key={source}
@@ -786,6 +994,7 @@ export function Player({
                     seekTo,
                     Number.isFinite(element.duration) ? Math.max(0, element.duration - 0.05) : seekTo
                   )
+                if (gallery) setGalleryElapsed(seconds(element.currentTime))
                 setVideoTime(seconds(element.currentTime))
                 setReady(true)
               }}
@@ -802,18 +1011,37 @@ export function Player({
                 if (!disposed.current.has(event.currentTarget) && playingRef.current) pause()
               }}
               onTimeUpdate={() => {
-                if (!gallery) {
-                  if (video.current && video.current.readyState >= 1)
-                    resumeVideo.current = seconds(video.current.currentTime)
-                  setVideoTime(resumeVideo.current)
-                  playback.report(scope, positionRef.current())
+                if (gallery) {
+                  if (video.current) {
+                    setGalleryElapsed(seconds(video.current.currentTime))
+                    setVideoTime(seconds(video.current.currentTime))
+                  }
+                  return
                 }
+                if (video.current && video.current.readyState >= 1)
+                  resumeVideo.current = seconds(video.current.currentTime)
+                setVideoTime(resumeVideo.current)
+                playback.report(scope, positionRef.current())
               }}
-              onSeeked={(event) => completeSeek(event.currentTarget)}
+              onSeeked={(event) => {
+                const backdrop = videoBackdrop.current
+                if (backdrop && backdrop.readyState >= 1)
+                  backdrop.currentTime = event.currentTarget.currentTime
+                completeSeek(event.currentTarget)
+              }}
               onEnded={(event) => {
                 if (!playback.isCurrent(scope) || disposed.current.has(event.currentTarget)) return
                 if (gallery && event.currentTarget === video.current) {
-                  liveHold.current = 2
+                  const lastImage = (media?.images.length ?? 0) - 1
+                  if (
+                    !slidePinned &&
+                    lastImage > 0 &&
+                    (imageRef.current < lastImage || !preferences.continuous)
+                  ) {
+                    changeSlide(imageRef.current < lastImage ? imageRef.current + 1 : 0)
+                    return
+                  }
+                  liveHold.current = 0
                   lastTick.current = performance.now()
                   if (poster.current?.complete && poster.current.naturalWidth > 0) setLiveStill(true)
                   else event.currentTarget.currentTime = 0
@@ -850,6 +1078,13 @@ export function Player({
               }}
             />
           )}
+          {gallery && slide && (
+            <div
+              className="gallery-backdrop"
+              style={{ backgroundImage: `url("${slide.url}")` }}
+              aria-hidden
+            />
+          )}
           {!article && !source && slide && (
             <img
               key={image}
@@ -864,7 +1099,7 @@ export function Player({
               }}
             />
           )}
-          {media?.music && gallery && (
+          {media?.music && (gallery || article) && (
             <audio
               key={media.music}
               ref={music}
@@ -909,7 +1144,7 @@ export function Player({
               }}
               onError={() => {
                 musicEnded.current = true
-                setMusicWarning('图集音乐暂时不可用，仍可查看图片。')
+                setMusicWarning(gallery ? '图集音乐暂时不可用，仍可查看图片。' : '文字作品音乐暂时不可用。')
               }}
             />
           )}
@@ -963,7 +1198,7 @@ export function Player({
           {/* Author and caption stay readable even when the work itself can no
               longer be played; they come from the stored work when the detail
               request failed. */}
-          {captionVisible && (
+          {captionVisible && !captionReaderOpen && (
             <MediaCaption
               author={captionAuthor}
               authorId={captionAuthorId}
@@ -974,7 +1209,16 @@ export function Player({
               publishedAt={captionPublishedAt}
               gallery={gallery}
               expanded={captionExpanded}
-              toggle={() => setCaptionExpanded(!captionExpanded)}
+              overlayExpanded={captionExpanded && preferences.captionExpansionMode === 'overlay'}
+              overlayWidth={captionOverlayWidth}
+              resizeOverlayWidth={setCaptionOverlayWidth}
+              toggle={() => {
+                if (captionExpanded) setCaptionExpanded(false)
+                else if (preferences.captionExpansionMode === 'side') {
+                  setTranscriptOpen(false)
+                  setCaptionReaderOpen(true)
+                } else setCaptionExpanded(true)
+              }}
               hint="展开 / 收起文案"
               openAuthor={openAuthor}
               copyAuthor={copyAuthor}
@@ -994,6 +1238,155 @@ export function Player({
             </div>
           )}
         </div>
+        {captionVisible && captionReaderOpen && (
+          <aside
+            className="caption-reader-panel"
+            style={{ '--caption-reader-width': `${captionReaderWidth}%` } as CSSProperties}
+          >
+            <div
+              className="caption-reader-resizer"
+              role="separator"
+              aria-label="调整文案栏宽度"
+              aria-orientation="vertical"
+              aria-valuemin={captionReaderSize().min}
+              aria-valuemax={captionReaderSize().max}
+              aria-valuenow={Math.round(captionReaderSize().current)}
+              aria-valuetext={`${Math.round(captionReaderSize().current)} 像素`}
+              tabIndex={0}
+              title={`拖动调整宽度 · ${Math.round(captionReaderSize().current)}px`}
+              onPointerDown={(event) => {
+                if (event.button !== 0) return
+                event.preventDefault()
+                captionReaderDrag.current = event.pointerId
+                event.currentTarget.setPointerCapture(event.pointerId)
+                setCaptionReaderWidthFromClientX(event.clientX)
+              }}
+              onPointerMove={(event) => {
+                if (captionReaderDrag.current === event.pointerId)
+                  setCaptionReaderWidthFromClientX(event.clientX)
+              }}
+              onPointerUp={(event) => {
+                if (captionReaderDrag.current === event.pointerId) captionReaderDrag.current = null
+              }}
+              onPointerCancel={(event) => {
+                if (captionReaderDrag.current === event.pointerId) captionReaderDrag.current = null
+              }}
+              onKeyDown={(event) => {
+                if (!['ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(event.key)) return
+                event.preventDefault()
+                event.stopPropagation()
+                const size = captionReaderSize()
+                if (!size.width) return
+                const next =
+                  event.key === 'Home'
+                    ? size.min
+                    : event.key === 'End'
+                      ? size.max
+                      : size.current + (event.key === 'ArrowLeft' ? 16 : -16)
+                setCaptionReaderWidth((Math.max(size.min, Math.min(size.max, next)) / size.width) * 100)
+              }}
+            />
+            <MediaCaption
+              author={captionAuthor}
+              authorId={captionAuthorId}
+              authorUrl={captionAuthorUrl}
+              workId={work.id}
+              accountId={queue.accountId}
+              title={captionTitle}
+              publishedAt={captionPublishedAt}
+              gallery={gallery}
+              expanded
+              readerMode
+              closeReader={() => setCaptionReaderOpen(false)}
+              toggle={() => setCaptionExpanded(false)}
+              hint="收起文案"
+              openAuthor={openAuthor}
+              copyAuthor={copyAuthor}
+              notice={noticeInCaption ? playbackNotice : undefined}
+            />
+          </aside>
+        )}
+        {transcriptOpen && !clean && (
+          <aside className="transcript-panel" aria-label="视频转写">
+            <header className="transcript-toolbar">
+              <span>
+                视频文字 <small>字幕与语音本机交叉校验</small>
+              </span>
+              <button aria-label="关闭视频转写" title="关闭视频转写" onClick={() => setTranscriptOpen(false)}>
+                <X size={15} />
+              </button>
+            </header>
+            <div className="transcript-content" aria-live="polite" aria-busy={transcriptStatus === 'loading'}>
+              {transcriptStatus === 'loading' && (
+                <>
+                  <p className="transcript-status">
+                    <LoaderCircle className="spin" size={16} />
+                    {transcriptProgress?.phase === 'queued' && '转写任务排队中……'}
+                    {transcriptProgress?.phase === 'checking-subtitles' && '正在检查视频字幕……'}
+                    {transcriptProgress?.phase === 'extracting-subtitles' && '发现字幕，正在提取……'}
+                    {transcriptProgress?.phase === 'loading-subtitle-model' && '正在准备本机字幕与语音识别……'}
+                    {transcriptProgress?.phase === 'recognizing-subtitles' &&
+                      `正在识别画面下方字幕（已检查 ${transcriptProgress.currentChunk} 帧）……`}
+                    {transcriptProgress?.phase === 'extracting' && '正在读取视频并提取音频……'}
+                    {transcriptProgress?.phase === 'loading-model' && '正在加载本地模型……'}
+                    {transcriptProgress?.phase === 'recognizing' &&
+                      (transcriptProgress.totalChunks
+                        ? `正在识别音频（第 ${transcriptProgress.currentChunk} / ${transcriptProgress.totalChunks} 段）……`
+                        : `已处理 ${transcriptProgress.currentChunk} 个音频窗口，文字持续更新中……`)}
+                    {!transcriptProgress && '正在准备本机转写……'}
+                  </p>
+                  {transcriptProgress?.phase === 'recognizing' && (
+                    <div
+                      className="transcript-progress"
+                      role="progressbar"
+                      aria-label="语音识别进度"
+                      aria-valuemin={0}
+                      aria-valuemax={transcriptProgress.totalChunks || undefined}
+                      aria-valuenow={
+                        transcriptProgress.totalChunks ? transcriptProgress.currentChunk : undefined
+                      }
+                    >
+                      <span
+                        className={transcriptProgress.totalChunks ? undefined : 'is-indeterminate'}
+                        style={
+                          transcriptProgress.totalChunks
+                            ? {
+                                width: `${(transcriptProgress.currentChunk / transcriptProgress.totalChunks) * 100}%`
+                              }
+                            : undefined
+                        }
+                      />
+                    </div>
+                  )}
+                </>
+              )}
+              {(transcriptStatus === 'loading' || transcriptStatus === 'error') &&
+                !!transcriptSegments.length && (
+                  <ol className="transcript-segments">
+                    {transcriptSegments.map((sentence, index) => (
+                      <li key={`${index}:${sentence}`}>{sentence}</li>
+                    ))}
+                  </ol>
+                )}
+              {transcriptStatus === 'error' && (
+                <div className="transcript-error" role="alert">
+                  <p>{transcriptError}</p>
+                  <button onClick={() => void requestTranscription()}>重试</button>
+                </div>
+              )}
+              {transcriptStatus === 'done' &&
+                (transcriptSegments.length ? (
+                  <ol className="transcript-segments">
+                    {transcriptSegments.map((sentence, index) => (
+                      <li key={`${index}:${sentence}`}>{sentence}</li>
+                    ))}
+                  </ol>
+                ) : (
+                  <p className="transcript-status">没有识别到语音内容。</p>
+                ))}
+            </div>
+          </aside>
+        )}
         {commentsOpen && !clean && (
           <CommentsPanel
             scope={{
@@ -1013,7 +1406,7 @@ export function Player({
           <GalleryProgress
             count={media.images.length}
             active={image}
-            progress={galleryElapsed / 3}
+            progress={source ? (videoDuration > 0 ? galleryElapsed / videoDuration : 0) : galleryElapsed / 3}
             select={(index) => changeSlide(index, true)}
           />
         )}
@@ -1023,6 +1416,8 @@ export function Player({
             duration={videoDuration}
             value={Math.min(seekPreview ?? videoTime, videoDuration || 1)}
             disabled={!ready || !videoDuration}
+            chapters={media?.chapters}
+            chapterOverview={media?.chapterOverview}
             step={preferences.seekStep}
             pointerDown={() => {
               seekPointer.current = true
@@ -1044,15 +1439,13 @@ export function Player({
             >
               <SkipBack size={19} />
             </button>
-            {!article && (
-              <button
-                aria-label={playing ? '暂停播放' : '开始播放'}
-                title={hint('playPause', playing ? '暂停播放' : '开始播放')}
-                onClick={() => (playingRef.current ? pause() : play())}
-              >
-                {playing ? <Pause size={20} /> : <Play size={20} />}
-              </button>
-            )}
+            <button
+              aria-label={playing ? '暂停播放' : '开始播放'}
+              title={hint('playPause', playing ? '暂停播放' : '开始播放')}
+              onClick={() => (playingRef.current ? pause() : play())}
+            >
+              {playing ? <Pause size={20} /> : <Play size={20} />}
+            </button>
             <button
               aria-label="下一条"
               title={hint('next', '下一条')}
@@ -1061,23 +1454,63 @@ export function Player({
             >
               <SkipForward size={19} />
             </button>
-            {!article && (
+            {!article && (!gallery || source) && (
               <span className="player-time">
-                {clock(gallery ? musicTime : videoTime)} / {clock(gallery ? musicDuration : videoDuration)}
+                {clock(videoTime)} / {clock(videoDuration)}
               </span>
             )}
-            {gallery && media?.music && (
-              <div className="gallery-music-seek">
-                <SeekBar
-                  label="音乐进度"
-                  duration={musicDuration}
-                  value={Math.min(musicTime, musicDuration || 1)}
-                  step={preferences.seekStep}
-                  change={(value) => {
-                    if (music.current) music.current.currentTime = value
-                  }}
-                />
-              </div>
+            {currentChapter && !article && (!gallery || source) && (
+              <span
+                className="player-current-chapter"
+                title={`${currentChapter.title} · ${currentChapter.detail}`}
+              >
+                第{currentChapterIndex + 1}章：{currentChapter.title}
+              </span>
+            )}
+            {(gallery || article) && media?.music && (
+              <>
+                <div className="gallery-music-volume" ref={musicVolumeControl}>
+                  <button
+                    ref={musicVolumeButton}
+                    aria-label="背景音乐音量"
+                    aria-expanded={musicVolumeOpen}
+                    title="背景音乐音量"
+                    onClick={() => setMusicVolumeOpen((open) => !open)}
+                    onDoubleClick={() => updatePreferences({ musicVolume: 0 })}
+                  >
+                    {preferences.musicVolume === 0 ? <VolumeX size={17} /> : <Volume2 size={17} />}
+                  </button>
+                  {musicVolumeOpen && (
+                    <div className="gallery-music-volume-popover" role="group" aria-label="背景音乐音量">
+                      <input
+                        aria-label="背景音乐音量"
+                        aria-orientation="vertical"
+                        type="range"
+                        min="0"
+                        max="1"
+                        step=".05"
+                        value={preferences.musicVolume}
+                        style={{ '--volume-progress': `${preferences.musicVolume * 100}%` } as CSSProperties}
+                        onChange={(event) => updatePreferences({ musicVolume: Number(event.target.value) })}
+                      />
+                    </div>
+                  )}
+                </div>
+                <div className="gallery-music-seek">
+                  <SeekBar
+                    label="音乐进度"
+                    duration={musicDuration}
+                    value={Math.min(musicTime, musicDuration || 1)}
+                    step={preferences.seekStep}
+                    change={(value) => {
+                      if (music.current) music.current.currentTime = value
+                    }}
+                  />
+                  <span className="gallery-music-time">
+                    {clock(musicTime)} / {clock(musicDuration)}
+                  </span>
+                </div>
+              </>
             )}
           </div>
           <span className="player-queue-position" title={queue.mode === 'shuffle' ? '洗牌播放' : '顺序播放'}>
@@ -1119,6 +1552,21 @@ export function Player({
                 onClick={() => setRotation((angle) => (angle + 90) % 360)}
               >
                 <RotateCw size={19} />
+              </button>
+            )}
+            {(queue.source === 'likes' || queue.source === 'favorites') && media && (
+              <button
+                className={`download-control${downloadStatus ? ' is-downloaded' : ''}`}
+                aria-label={downloadStatus ? `已导出：${downloadStatus}` : '导出当前作品'}
+                title={
+                  downloadStatus
+                    ? `已导出：${downloadStatus}`
+                    : '视频保存为 MP4；图集保存图片；下载目录可在设置中更改'
+                }
+                disabled={downloadBusy}
+                onClick={() => void downloadCurrentWork()}
+              >
+                {downloadBusy ? <LoaderCircle size={19} /> : <Download size={19} />}
               </button>
             )}
             {(!queue.source || queue.source === 'likes') && (
@@ -1231,6 +1679,17 @@ export function Player({
                 )}
               </div>
             )}
+            {!article && !gallery && source && (
+              <button
+                className="transcript-control"
+                aria-label={transcriptOpen ? '关闭视频转写' : '转写视频'}
+                aria-pressed={transcriptOpen}
+                title="转写视频（本机 SenseVoice）"
+                onClick={toggleTranscript}
+              >
+                <FileText size={19} />
+              </button>
+            )}
             <button
               ref={commentsButton}
               aria-label="查看评论"
@@ -1261,6 +1720,7 @@ export function Player({
                   aria-label={preferences.volume === 0 ? '恢复音量' : '静音'}
                   title={hint('mute', '静音 / 恢复音量')}
                   onClick={toggleMute}
+                  onDoubleClick={() => updatePreferences({ volume: 0 })}
                 >
                   {preferences.volume === 0 ? <VolumeX size={17} /> : <Volume2 size={17} />}
                 </button>
@@ -1295,7 +1755,6 @@ export function Player({
           }}
           close={() => setFavoriteOpen(false)}
           login={login}
-          cloudSync={cloudSyncEnabled}
           saved={() => setCollected(true)}
           keepOpen={preferences.keepFavoritePanel}
           uncollect={() => unlike('favorites')}

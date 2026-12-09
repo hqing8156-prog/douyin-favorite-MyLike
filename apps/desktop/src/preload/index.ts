@@ -1,19 +1,48 @@
 import { contextBridge, ipcRenderer } from 'electron'
-import { CHANNEL, CHANGED, BEFORE_QUIT, QUIT_READY } from '../shared/channels'
-import type { DesktopAPI } from '../shared/contracts'
+import {
+  CHANNEL,
+  CHANGED,
+  BEFORE_QUIT,
+  QUIT_READY,
+  TOP_CONTROLS_VISIBILITY,
+  TRANSCRIPTION_PROGRESS,
+  WINDOW_CONTROL
+} from '../shared/channels'
+import type { DesktopAPI, TopControlsVisibility } from '../shared/contracts'
+import type { TranscriptionProgress } from '../shared/transcription'
 
 const closingCallbacks = new Set<() => Promise<void>>()
+const topControlsCallbacks = new Set<(visibility: TopControlsVisibility) => void>()
+let topControlsVisibility: TopControlsVisibility | null = null
 ipcRenderer.on(BEFORE_QUIT, async (_event, nonce: string) => {
   await Promise.allSettled([...closingCallbacks].map((callback) => Promise.resolve().then(callback)))
   ipcRenderer.send(QUIT_READY, nonce)
 })
+ipcRenderer.on(TOP_CONTROLS_VISIBILITY, (_event, visibility: TopControlsVisibility) => {
+  topControlsVisibility = visibility
+  for (const callback of topControlsCallbacks) callback(visibility)
+})
 
 const api: DesktopAPI = {
   invoke: (command, input) => ipcRenderer.invoke(CHANNEL, command, input),
+  controlWindow: (action) => ipcRenderer.invoke(WINDOW_CONTROL, action),
   onChanged(callback) {
     const listener = () => callback()
     ipcRenderer.on(CHANGED, listener)
     return () => ipcRenderer.removeListener(CHANGED, listener)
+  },
+  onTopControlsVisibility(callback) {
+    topControlsCallbacks.add(callback)
+    if (topControlsVisibility !== null) callback(topControlsVisibility)
+    return () => {
+      topControlsCallbacks.delete(callback)
+    }
+  },
+  onTranscriptionProgress(callback) {
+    const listener = (_event: Electron.IpcRendererEvent, progress: TranscriptionProgress) =>
+      callback(progress)
+    ipcRenderer.on(TRANSCRIPTION_PROGRESS, listener)
+    return () => ipcRenderer.removeListener(TRANSCRIPTION_PROGRESS, listener)
   },
   onBeforeQuit(callback) {
     closingCallbacks.add(callback)

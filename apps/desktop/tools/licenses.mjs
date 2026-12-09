@@ -29,8 +29,19 @@ function visit(name, parent) {
   if (packages.has(folder)) return
   const pkg = JSON.parse(readFileSync(join(folder, 'package.json'), 'utf8'))
   const files = readdirSync(folder).filter((file) => /^(licen[cs]e|copying|notice)([.-]|$)/i.test(file))
-  if (!files.length) throw new Error(`Missing license notice: ${pkg.name}@${pkg.version}`)
-  packages.set(folder, { pkg, texts: files.map((file) => readFileSync(join(folder, file), 'utf8')) })
+  const texts = files.map((file) => readFileSync(join(folder, file), 'utf8'))
+  if (!texts.length && pkg.license === 'Apache-2.0') {
+    texts.push(`Package author: ${pkg.author ?? 'Not specified'}\n\n`)
+    texts.push(readFileSync(join(root, 'licenses', 'Apache-2.0.txt'), 'utf8'))
+  }
+  if (!texts.length && pkg.license === 'MIT') {
+    texts.push(
+      `Package author: ${pkg.author ?? 'Not specified'}\n` +
+        'The published package metadata declares the MIT license but includes no standalone license file.\n'
+    )
+  }
+  if (!texts.length) throw new Error(`Missing license notice: ${pkg.name}@${pkg.version}`)
+  packages.set(folder, { pkg, texts })
   for (const dependency of Object.keys(pkg.dependencies ?? {})) visit(dependency, folder)
   for (const dependency of new Set([
     ...Object.keys(pkg.optionalDependencies ?? {}),

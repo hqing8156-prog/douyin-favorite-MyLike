@@ -22,7 +22,6 @@ export function MoveToFolderDialog({
   currentFolderId,
   addOnly = false,
   workCount,
-  cloudSync,
   busy,
   error,
   cancel,
@@ -34,7 +33,6 @@ export function MoveToFolderDialog({
   currentFolderId: string
   addOnly?: boolean
   workCount: number
-  cloudSync: boolean
   busy: boolean
   error: string
   cancel: () => void
@@ -243,16 +241,6 @@ export function MoveToFolderDialog({
           <X size={18} />
         </button>
       </header>
-      <p className="favorite-writeback-note">
-        {addOnly
-          ? '勾选要加入的收藏夹；已存在的作品会保留，不会重复添加。'
-          : '勾选要保留或加入的其他收藏夹；取消已勾选项会将作品从该收藏夹移除。提交后作品会从当前收藏夹移出，但仍保留在默认收藏中，也不会取消抖音收藏。'}
-        {cloudSync
-          ? addOnly
-            ? '云端写回已开启：会直接加入云端收藏夹。'
-            : '云端写回已开启：会先加入所选收藏夹，再移除取消勾选的收藏夹。'
-          : '云端写回已关闭，本次调整只记录在本机，抖音云端收藏夹不变。'}
-      </p>
       {searchOpen && (
         <FavoriteFolderSearchField
           value={folderSearch}

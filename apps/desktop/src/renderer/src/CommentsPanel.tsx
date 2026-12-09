@@ -266,7 +266,7 @@ export function CommentsPanel({
   return (
     <>
       <aside className="comments-panel" aria-label="作品评论">
-        <header className="comments-heading">
+        <header className="transcript-toolbar comments-heading">
           <MessageCircle size={16} aria-hidden="true" />
           <h2>评论</h2>
           <button ref={closeButton} onClick={close} aria-label="关闭评论">

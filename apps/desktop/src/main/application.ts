@@ -20,7 +20,7 @@ import type {
   Work
 } from '../shared/contracts'
 import type { AppPreferences } from '../shared/preferences'
-import { mediaUrlExpired } from '../shared/media-url'
+import { mediaUrlExpired, safeMediaUrl } from '../shared/media-url'
 import { Database } from './storage/client'
 import { DouyinEngine } from './douyin/engine'
 import {
@@ -47,6 +47,8 @@ import { runtimeEventCategory, type RuntimeEventInput } from '../shared/runtime-
 import { AiClassifier } from './ai-classifier'
 import { LogFile } from './log-file'
 import { migrateCoverCache, resolveCoverCacheDir } from './cover-cache'
+import { VideoTranscriber } from './video-transcription'
+import type { TranscriptionProgress } from '../shared/transcription'
 
 type WritebackProgress = {
   phase: 'checking' | 'writing' | 'waiting'
@@ -107,6 +109,8 @@ function maintenanceFailureSummary(reasons: Map<string, number>): string {
 export class Application {
   private readonly health = new HealthMonitor()
   private readonly logs = new LogFile(join(app.getPath('userData'), 'logs'))
+  private readonly videoTranscriber: VideoTranscriber
+  private titleBarColor = '#101014'
   private readonly healthRuns = new Map<string, Promise<HealthSnapshot>>()
   private readonly healthAfterAuth = new Set<string>()
   private readonly accessChecks = new Map<string, { accountId: string; operation: string; at: number }>()
@@ -165,11 +169,23 @@ export class Application {
     private readonly parent: () => BrowserWindow | null = () => null,
     private readonly cacheCover:
       ((remote: string, accountId: string | null) => Promise<unknown>) | null = null,
-    private readonly cachedCover: ((remote: string) => Promise<boolean>) | null = null
+    private readonly cachedCover: ((remote: string) => Promise<boolean>) | null = null,
+    private readonly onTranscriptionProgress: (progress: TranscriptionProgress) => void = () => {}
   ) {
     // Touch the AI log at startup so the folder is never empty when users go
     // looking for a recovery file.
     void this.logs.append('ai-classification.log', `===== ${new Date().toISOString()} 应用启动 =====`)
+    this.videoTranscriber = new VideoTranscriber((progress) => {
+      const detail =
+        progress.phase === 'recognizing'
+          ? ` ${progress.currentChunk}/${progress.totalChunks} 段，${progress.text.length} 字`
+          : ''
+      void this.logs.append(
+        'video-transcription.log',
+        `${new Date().toISOString()} account=${progress.accountId} work=${progress.workId} phase=${progress.phase}${detail}`
+      )
+      this.onTranscriptionProgress(progress)
+    })
     engine.setObserver((accountId, event) => this.record(accountId, event))
     this.authentication = new Authentication(
       engine,
@@ -518,13 +534,12 @@ export class Application {
   }
   async applyAppearance(theme?: 'dark' | 'light'): Promise<void> {
     const value = theme ?? (await this.database.call('setting', { key: 'theme' }))
-    const light = value === 'light' && !this.playerVisible
-    const color = this.playerVisible ? '#111113' : light ? '#f7f8fb' : '#101014'
+    const light = value === 'light'
+    this.titleBarColor = this.playerVisible ? (light ? '#d1d4db' : '#1d1d23') : light ? '#eef0f4' : '#101014'
     const win = this.parent()
     if (!win || win.isDestroyed()) return
-    win.setBackgroundColor(color)
-    if (process.platform === 'win32')
-      win.setTitleBarOverlay({ color, symbolColor: light ? '#202436' : '#ececf2', height: 30 })
+    win.setBackgroundColor(this.titleBarColor)
+    if (process.platform === 'win32') win.setAccentColor(this.titleBarColor)
   }
   private async exclusive<T>(action: () => Promise<T>): Promise<T> {
     const previous = this.admission
@@ -2585,6 +2600,26 @@ export class Application {
         const result = win ? await dialog.showOpenDialog(win, options) : await dialog.showOpenDialog(options)
         return result.canceled ? null : (result.filePaths[0] ?? null)
       }
+      case 'pickDownloadDirectory': {
+        const options = {
+          title: '选择视频下载目录',
+          buttonLabel: '使用此目录',
+          properties: ['openDirectory' as const, 'createDirectory' as const]
+        }
+        const win = this.parent()
+        const result = win ? await dialog.showOpenDialog(win, options) : await dialog.showOpenDialog(options)
+        return result.canceled ? null : (result.filePaths[0] ?? null)
+      }
+      case 'pickSenseVoiceModelDirectory': {
+        const options = {
+          title: '选择 SenseVoice 模型目录',
+          buttonLabel: '使用此目录',
+          properties: ['openDirectory' as const]
+        }
+        const win = this.parent()
+        const result = win ? await dialog.showOpenDialog(win, options) : await dialog.showOpenDialog(options)
+        return result.canceled ? null : (result.filePaths[0] ?? null)
+      }
       case 'clearCache':
         await this.active(input.accountId)
         await this.quiesce()
@@ -2651,6 +2686,33 @@ export class Application {
             this.activeMedia = null
           }
         })
+      }
+      case 'transcribeVideo': {
+        const url = safeMediaUrl(input.url)
+        if (!url) throw new AppError('TRANSCRIPTION_URL_INVALID', '视频地址无效，请刷新播放地址后重试。')
+        if (mediaUrlExpired(url))
+          throw new AppError('TRANSCRIPTION_URL_EXPIRED', '视频地址已过期，请刷新播放地址后重试。')
+        const preferences = await this.database.call('appPreferences', {})
+        try {
+          const result = await this.videoTranscriber.transcribe(
+            input.accountId,
+            input.workId,
+            url,
+            preferences.senseVoiceModelPath
+          )
+          void this.logs.append(
+            'video-transcription.log',
+            `${new Date().toISOString()} account=${input.accountId} work=${input.workId} result=success chars=${result.text.length}`
+          )
+          return result
+        } catch (error) {
+          const detail = error instanceof Error ? error.message : String(error)
+          void this.logs.append(
+            'video-transcription.log',
+            `${new Date().toISOString()} account=${input.accountId} work=${input.workId} result=failed error=${detail}`
+          )
+          throw error
+        }
       }
       case 'danmaku': {
         const { accountId, workId, token, durationMs, start, end } = input

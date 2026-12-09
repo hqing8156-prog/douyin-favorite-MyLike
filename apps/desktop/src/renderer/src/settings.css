@@ -125,6 +125,37 @@
   width: var(--setting-control-width);
   min-width: 0;
 }
+.settings-content .setting-row.setting-row-wide {
+  grid-template-columns: minmax(0, 1fr) 340px;
+}
+.settings-content .setting-row-key .setting-value {
+  gap: 8px;
+}
+.settings-content .setting-row-key .setting-value > input[type='password'] {
+  flex: 0 0 var(--setting-control-width);
+  width: var(--setting-control-width);
+  padding: 7px 10px;
+}
+.setting-path {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  text-align: right;
+  color: var(--muted);
+  font-size: 11px;
+}
+.setting-icon-button {
+  width: 32px;
+  height: 32px;
+  padding: 0;
+  flex-shrink: 0;
+  color: var(--muted);
+}
+.setting-icon-button:hover:not(:disabled) {
+  color: var(--text);
+}
 .settings-content [hidden] {
   display: none;
 }
@@ -332,6 +363,9 @@
   .settings-content .setting-row {
     grid-template-columns: minmax(0, 1fr);
     gap: 12px;
+  }
+  .settings-content .setting-row.setting-row-wide {
+    grid-template-columns: minmax(0, 1fr);
   }
   .setting-value {
     margin-left: auto;

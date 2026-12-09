@@ -1,7 +1,7 @@
 :root {
   font-family: Inter, 'Segoe UI', 'Microsoft YaHei UI', sans-serif;
-  color: #ececf2;
-  background: #0d1018;
+  color: var(--text);
+  background: var(--bg);
   font-synthesis: none;
   text-rendering: optimizeLegibility;
   --bg: #101014;
@@ -15,20 +15,52 @@
   --accent: #ff6488;
   --soft: #ff648812;
   --shadow: 0 20px 70px #0005;
+  --player-bg: #1d1d23;
+  --player-stage: radial-gradient(ellipse at center, #35353b 0%, #29292f 55%, #202026 100%);
+  --player-surface: #29292f;
+  --player-surface2: #33333b;
+  --player-line: #ffffff20;
+  --player-text: #f0f0f5;
+  --player-muted: #b6b6c2;
+  --player-subtle: #888894;
+  --player-hover: #ffffff0d;
+  --player-control-text: #e6e6ed;
+  --player-control-hover: #ffffff12;
+  --player-track: #ffffff90;
+  --player-track-muted: #ffffff35;
+  --player-thumb: #fff;
+  --player-footer-line: #ffffff08;
+  --player-shadow: 0 18px 80px #0006;
   color-scheme: dark;
 }
 :root[data-theme='light'] {
-  --bg: #f7f8fb;
-  --sidebar: #fff;
-  --surface: #fff;
-  --surface2: #f0f2f7;
-  --line: #e5e8ef;
+  --bg: #eef0f4;
+  --sidebar: #e5e7ec;
+  --surface: #f7f8fa;
+  --surface2: #e9ebf0;
+  --line: #d5d9e1;
   --text: #202436;
-  --muted: #798196;
-  --subtle: #9a9fb0;
+  --muted: #626c7d;
+  --subtle: #7f8898;
   --accent: #e94b72;
   --soft: #e94b7210;
   --shadow: 0 20px 70px #26344f15;
+  --player-bg: #d0d1d3;
+  --player-stage: radial-gradient(ellipse at center, #dadde2 0%, #cbd0d8 58%, #b9bec7 100%);
+  --player-surface: #e3e5ea;
+  --player-surface2: #d5d8df;
+  --player-line: #bec3cd;
+  --player-text: #242a36;
+  --player-muted: #4f5868;
+  --player-subtle: #606a7b;
+  --player-hover: #0000000d;
+  --player-control-text: #454d5b;
+  --player-control-hover: #0000000d;
+  --player-track: #515b6a;
+  --player-track-muted: #a0a6b0;
+  --player-thumb: #454d5b;
+  --player-footer-line: #c6c8cc;
+  --player-shadow: 0 18px 60px #26344f24;
   color-scheme: light;
 }
 * {
@@ -255,6 +287,55 @@ button svg {
 .app-shell.sidebar-collapsed {
   grid-template-columns: 0 minmax(0, 1fr);
 }
+.window-controls {
+  position: absolute;
+  z-index: 20;
+  top: 0;
+  right: 0;
+  display: flex;
+  width: 138px;
+  height: 30px;
+  align-items: center;
+  background: var(--window-control-surface, var(--bg));
+  opacity: 0;
+  pointer-events: none;
+  -webkit-app-region: no-drag;
+}
+html[data-window-controls='visible'] .window-controls {
+  opacity: 1;
+  pointer-events: auto;
+}
+.window-controls button {
+  width: 46px;
+  height: 30px;
+  padding: 0;
+  border: 0;
+  border-radius: 0;
+  color: var(--window-control-foreground, var(--text));
+  background: transparent;
+  pointer-events: none;
+  -webkit-app-region: no-drag;
+}
+.window-control-hitbox {
+  display: grid;
+  width: 20px;
+  height: 20px;
+  place-items: center;
+  cursor: pointer;
+  pointer-events: auto;
+}
+.window-controls button:hover:not(:disabled) {
+  color: var(--window-control-foreground, var(--text));
+  background: transparent;
+}
+.window-controls button:focus-visible {
+  outline: 1px solid var(--text);
+  outline-offset: -3px;
+}
+.player-mode .window-controls {
+  --window-control-surface: var(--player-bg);
+  --window-control-foreground: var(--player-text);
+}
 .player-mode .window-bar {
   display: none;
 }
@@ -280,6 +361,9 @@ button svg {
   margin: 12px 9px 28px;
   -webkit-app-region: drag;
   user-select: none;
+  position: relative;
+  /* Sit above the sidebar's top drag strip so the toggle stays clickable. */
+  z-index: 1;
 }
 .brand-mark {
   width: 39px;
@@ -296,6 +380,35 @@ button svg {
   font-size: 22px;
   letter-spacing: -0.7px;
   font-weight: 700;
+}
+.sidebar-toggle {
+  margin-left: auto;
+  width: 26px;
+  height: 26px;
+  padding: 0;
+  border: 0;
+  border-radius: 7px;
+  background: transparent;
+  color: var(--subtle);
+  -webkit-app-region: no-drag;
+}
+.sidebar-toggle:hover:not(:disabled) {
+  background: var(--soft);
+  color: var(--text);
+}
+.sidebar-expand {
+  width: 26px;
+  height: 22px;
+  padding: 0;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--subtle);
+  -webkit-app-region: no-drag;
+}
+.sidebar-expand:hover:not(:disabled) {
+  background: var(--soft);
+  color: var(--text);
 }
 .section-label {
   font-size: 11px;
@@ -440,11 +553,13 @@ nav {
   color: var(--subtle);
   font-size: 10px;
   user-select: none;
-  -webkit-app-region: drag;
+  -webkit-app-region: no-drag;
 }
 .window-drag-space {
   margin-left: auto;
   width: 130px;
+  margin-right: 138px;
+  -webkit-app-region: drag;
 }
 .page-header {
   display: flex;

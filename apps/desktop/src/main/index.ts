@@ -1,11 +1,35 @@
 import { app, BrowserWindow, dialog, ipcMain, net, protocol, session, screen } from 'electron'
-import { mkdirSync, existsSync } from 'node:fs'
-import { mkdir, access, readFile, rename, writeFile, appendFile } from 'node:fs/promises'
+import { createWriteStream, mkdirSync, existsSync } from 'node:fs'
+import {
+  mkdir,
+  mkdtemp,
+  access,
+  open,
+  readFile,
+  rename,
+  writeFile,
+  appendFile,
+  stat,
+  unlink,
+  rm
+} from 'node:fs/promises'
+import { Readable } from 'node:stream'
+import { pipeline } from 'node:stream/promises'
 import { randomUUID } from 'node:crypto'
 import { resolve, join, sep, isAbsolute } from 'node:path'
+import { tmpdir } from 'node:os'
 import { pathToFileURL } from 'node:url'
-import { commands, type Command } from '../shared/contracts'
-import { CHANNEL, CHANGED, BEFORE_QUIT, QUIT_READY } from '../shared/channels'
+import { commands, type Command, type TopControlsVisibility } from '../shared/contracts'
+import {
+  CHANNEL,
+  CHANGED,
+  BEFORE_QUIT,
+  QUIT_READY,
+  TOP_CONTROLS_VISIBILITY,
+  TRANSCRIPTION_PROGRESS,
+  WINDOW_CONTROL
+} from '../shared/channels'
+import type { TranscriptionProgress } from '../shared/transcription'
 import { Database } from './storage/client'
 import { DouyinEngine } from './douyin/engine'
 import { safeMediaUrl } from './douyin/parse'
@@ -245,6 +269,349 @@ async function bootstrap(): Promise<void> {
       })
     return task
   }
+  const downloadVideo = async (input: {
+    accountId: string
+    workId: string
+    title: string
+    url: string
+  }): Promise<{ fileName: string }> => {
+    const remote = safeMediaUrl(input.url)
+    if (!remote) throw new AppError('INVALID_MEDIA_URL', '视频地址无效。')
+    if (mediaUrlExpired(remote))
+      throw new AppError('MEDIA_URL_EXPIRED', '视频地址已过期，请重新打开作品后再试。')
+    const preferences = await db.call('appPreferences', {})
+    const directory = resolve(preferences.downloadPath || join(app.getPath('downloads'), 'MyLike'))
+    await mkdir(directory, { recursive: true })
+    const accountSession = coverSession(input.accountId)
+    const fetchers = accountSession ? [accountSession, uiSession] : [uiSession]
+    let response: Response | null = null
+    let failure = '无法从抖音 CDN 获取视频。'
+    for (const fetcher of fetchers) {
+      for (const referer of ['https://www.douyin.com/', '']) {
+        try {
+          const current = await fetcher.fetch(remote, {
+            headers: referer ? { Referer: referer } : {}
+          })
+          if (!current.ok) {
+            failure = `视频下载失败：HTTP ${current.status}。`
+            await current.body?.cancel()
+            continue
+          }
+          const contentType = current.headers.get('content-type')?.toLowerCase() ?? ''
+          if (
+            contentType &&
+            !contentType.startsWith('video/') &&
+            !contentType.startsWith('application/octet-stream')
+          ) {
+            failure = '抖音返回的内容不是视频文件，请刷新作品后重试。'
+            await current.body?.cancel()
+            continue
+          }
+          response = current
+          break
+        } catch (error) {
+          failure = `视频下载失败：${error instanceof Error ? error.message : String(error)}`
+        }
+      }
+      if (response) break
+    }
+    if (!response?.body) throw new AppError('MEDIA_DOWNLOAD_FAILED', failure)
+    let title = input.title
+      .normalize('NFKC')
+      .replace(/[<>:"/\\|?*\u0000-\u001f]/g, '_')
+      .replace(/[. ]+$/g, '')
+      .slice(0, 100)
+      .replace(/[. ]+$/g, '')
+    if (!title || /^(CON|PRN|AUX|NUL|COM[1-9]|LPT[1-9])$/i.test(title)) title = `Douyin-${input.workId}`
+    const stem = `${title}-${input.workId}`
+    for (let suffix = 0; suffix < 10_000; suffix++) {
+      const fileName = `${stem}${suffix ? ` (${suffix})` : ''}.mp4`
+      const file = join(directory, fileName)
+      let handle
+      try {
+        handle = await open(file, 'wx')
+      } catch (error) {
+        if (error && typeof error === 'object' && 'code' in error && error.code === 'EEXIST') continue
+        throw error
+      }
+      try {
+        await handle.close()
+        await pipeline(
+          Readable.from(response.body as AsyncIterable<Uint8Array>),
+          createWriteStream(file, { flags: 'w' })
+        )
+        if ((await stat(file)).size === 0) throw new Error('下载到的视频文件为空。')
+        return { fileName }
+      } catch (error) {
+        await unlink(file).catch(() => {})
+        throw new AppError(
+          'MEDIA_DOWNLOAD_FAILED',
+          `视频保存失败：${error instanceof Error ? error.message : String(error)}`
+        )
+      }
+    }
+    throw new AppError('MEDIA_DOWNLOAD_FAILED', '同名下载文件过多，请整理下载目录后重试。')
+  }
+  const downloadWork = async (input: {
+    accountId: string
+    workId: string
+    mediaType: 'video' | 'gallery' | 'text'
+    title: string
+    author: string
+    publishedAt: number
+    caption: string
+    videos: string[]
+    images: { url: string; liveUrl: string | null }[]
+  }): Promise<{ fileNames: string[] }> => {
+    const title = input.title
+      .normalize('NFKC')
+      .replace(/[<>:"/\\|?*\u0000-\u001f]/g, '_')
+      .replace(/[. ]+$/g, '')
+      .slice(0, 100)
+      .replace(/[. ]+$/g, '')
+    const stem =
+      !title || /^(CON|PRN|AUX|NUL|COM[1-9]|LPT[1-9])$/i.test(title)
+        ? `Douyin-${input.workId}`
+        : `${title}-${input.workId}`
+    if (input.mediaType === 'video') {
+      const url = input.videos[0]
+      if (!url) throw new AppError('MEDIA_DOWNLOAD_FAILED', '作品没有可下载的视频地址。')
+      const result = await downloadVideo({
+        accountId: input.accountId,
+        workId: input.workId,
+        title: input.title,
+        url
+      })
+      return { fileNames: [result.fileName] }
+    }
+
+    const preferences = await db.call('appPreferences', {})
+    const directory = resolve(preferences.downloadPath || join(app.getPath('downloads'), 'MyLike'))
+    await mkdir(directory, { recursive: true })
+    const accountSession = coverSession(input.accountId)
+    const fetchers = accountSession ? [accountSession, uiSession] : [uiSession]
+    const getImage = async (remoteValue: string): Promise<{ bytes: Buffer; type: string }> => {
+      const remote = safeMediaUrl(remoteValue)
+      if (!remote) throw new AppError('INVALID_MEDIA_URL', '图片地址无效。')
+      if (mediaUrlExpired(remote))
+        throw new AppError('MEDIA_URL_EXPIRED', '图片地址已过期，请重新打开作品后再试。')
+      let failure = '无法从抖音 CDN 获取图片。'
+      for (const fetcher of fetchers) {
+        for (const referer of ['https://www.douyin.com/', '']) {
+          let response: Response | undefined
+          try {
+            response = await fetcher.fetch(remote, {
+              headers: referer ? { Referer: referer } : {}
+            })
+            if (!response.ok) {
+              failure = `图片下载失败：HTTP ${response.status}。`
+              await response.body?.cancel()
+              continue
+            }
+            const contentType = response.headers.get('content-type')?.toLowerCase() ?? ''
+            if (contentType && !contentType.startsWith('image/')) {
+              failure = '抖音返回的内容不是图片。'
+              await response.body?.cancel()
+              continue
+            }
+            const reader = response.body?.getReader()
+            if (!reader) {
+              failure = '抖音返回了空图片。'
+              continue
+            }
+            const chunks: Uint8Array[] = []
+            let size = 0
+            while (true) {
+              const { done, value } = await reader.read()
+              if (done) break
+              size += value.byteLength
+              if (size > 8_000_000) {
+                await reader.cancel()
+                throw new AppError('MEDIA_DOWNLOAD_FAILED', '单张图片超过 8 MB，无法导出。')
+              }
+              chunks.push(value)
+            }
+            const bytes = Buffer.concat(chunks)
+            const type = imageContentType(bytes)
+            if (!type.startsWith('image/')) {
+              failure = '下载内容无法识别为图片。'
+              continue
+            }
+            return { bytes, type }
+          } catch (error) {
+            if (error instanceof AppError) throw error
+            failure = `图片下载失败：${error instanceof Error ? error.message : String(error)}`
+            await response?.body?.cancel().catch(() => {})
+          }
+        }
+      }
+      throw new AppError('MEDIA_DOWNLOAD_FAILED', failure)
+    }
+    const extension = (type: string) =>
+      ({
+        'image/jpeg': 'jpg',
+        'image/png': 'png',
+        'image/webp': 'webp',
+        'image/gif': 'gif',
+        'image/avif': 'avif',
+        'image/svg+xml': 'svg'
+      })[type] ?? 'img'
+    const createUniqueDirectory = async (base: string) => {
+      for (let suffix = 0; suffix < 10_000; suffix++) {
+        const name = `${base}${suffix ? ` (${suffix})` : ''}`
+        try {
+          await mkdir(join(directory, name))
+          return name
+        } catch (error) {
+          if (error && typeof error === 'object' && 'code' in error && error.code === 'EEXIST') continue
+          throw error
+        }
+      }
+      throw new AppError('MEDIA_DOWNLOAD_FAILED', '同名下载目录过多，请整理下载目录后重试。')
+    }
+
+    if (input.mediaType === 'gallery') {
+      if (!input.images.length) throw new AppError('MEDIA_DOWNLOAD_FAILED', '图集中没有可下载的图片。')
+      const folderName = await createUniqueDirectory(stem)
+      const created: string[] = []
+      try {
+        for (const [index, image] of input.images.entries()) {
+          const { bytes, type } = await getImage(image.url)
+          const fileName = `${String(index + 1).padStart(2, '0')}.${extension(type)}`
+          const file = join(directory, folderName, fileName)
+          await writeFile(file, bytes, { flag: 'wx' })
+          created.push(file)
+        }
+        return { fileNames: [folderName] }
+      } catch (error) {
+        await Promise.all(created.map((file) => unlink(file).catch(() => {})))
+        await rm(join(directory, folderName), { recursive: true, force: true })
+        throw error
+      }
+    }
+
+    if (!input.caption.trim() && !input.images.length)
+      throw new AppError('MEDIA_DOWNLOAD_FAILED', '文字作品没有可导出的正文或图片。')
+    const markdownImages = [...input.caption.matchAll(/!\[[^\]]*\]\(([^)\s]+)(?:\s+"[^"]*")?\)/g)]
+      .map((match) => match[1]!)
+      .filter((url) => safeMediaUrl(url) !== null)
+    if (markdownImages.length > 100)
+      throw new AppError('MEDIA_DOWNLOAD_FAILED', '正文图片超过 100 张，无法生成 PDF。')
+    const imageUrls = [...new Set([...input.images.map((image) => image.url), ...markdownImages])]
+    const embeddedImages = new Map<string, { bytes: Buffer; type: string }>()
+    let totalImageBytes = 0
+    for (const url of imageUrls) {
+      const image = await getImage(url)
+      totalImageBytes += image.bytes.length
+      if (totalImageBytes > 40_000_000)
+        throw new AppError('MEDIA_DOWNLOAD_FAILED', '正文图片总量超过 40 MB，无法生成 PDF。')
+      embeddedImages.set(url, image)
+    }
+    const escapeHtml = (value: string) =>
+      value.replace(
+        /[&<>"']/g,
+        (character) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[character]!
+      )
+    let renderedImageBytes = 0
+    const renderLine = (line: string) => {
+      const pattern = /!\[([^\]]*)\]\(([^)\s]+)(?:\s+"[^"]*")?\)/g
+      let result = '',
+        offset = 0
+      for (const match of line.matchAll(pattern)) {
+        const index = match.index!
+        result += escapeHtml(line.slice(offset, index))
+        const url = match[2]!,
+          image = embeddedImages.get(url)
+        if (image && renderedImageBytes + image.bytes.length <= 40_000_000) {
+          renderedImageBytes += image.bytes.length
+          result += `<img alt="${escapeHtml(match[1] ?? '')}" src="data:${image.type};base64,${image.bytes.toString('base64')}">`
+        } else result += escapeHtml(match[1] ?? '')
+        offset = index + match[0].length
+      }
+      return result + escapeHtml(line.slice(offset))
+    }
+    const body = input.caption
+      .split('\n')
+      .map((line) => {
+        if (!line.trim()) return ''
+        const heading = /^(#{1,6})\s+(.+)$/.exec(line)
+        if (heading) return `<h${heading[1]!.length}>${renderLine(heading[2]!)}</h${heading[1]!.length}>`
+        return `<p>${renderLine(line)}</p>`
+      })
+      .join('\n')
+    const linkedImages = new Set(markdownImages)
+    const extraImages = input.images
+      .filter((image) => !linkedImages.has(image.url))
+      .map((image) => {
+        const embedded = embeddedImages.get(image.url)!
+        if (renderedImageBytes + embedded.bytes.length > 40_000_000) return ''
+        renderedImageBytes += embedded.bytes.length
+        return `<figure><img alt="正文图片" src="data:${embedded.type};base64,${embedded.bytes.toString('base64')}"></figure>`
+      })
+      .join('\n')
+    const date = input.publishedAt > 0 ? new Date(input.publishedAt * 1000).toLocaleDateString('zh-CN') : ''
+    const html = `<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><style>
+      @page { size: A4; margin: 18mm 16mm; }
+      body { color: #202124; font-family: "Microsoft YaHei", "Noto Sans CJK SC", sans-serif; font-size: 11pt; line-height: 1.8; }
+      h1 { font-size: 22pt; line-height: 1.35; margin: 0 0 8mm; }
+      h2, h3, h4, h5, h6 { line-height: 1.4; margin: 7mm 0 3mm; }
+      .meta { color: #666; font-size: 9pt; margin-bottom: 10mm; }
+      p { margin: 0 0 4mm; white-space: pre-wrap; overflow-wrap: anywhere; }
+      img { display: block; max-width: 100%; max-height: 230mm; object-fit: contain; margin: 5mm auto; break-inside: avoid; }
+      figure { margin: 0 0 6mm; break-inside: avoid; }
+    </style></head><body><h1>${escapeHtml(input.title || '未命名作品')}</h1>
+      <div class="meta">${escapeHtml(input.author)}${input.author && date ? ' · ' : ''}${escapeHtml(date)}</div>
+      ${body}${extraImages}</body></html>`
+    const temporaryDirectory = await mkdtemp(join(tmpdir(), 'mylike-article-pdf-'))
+    const htmlFile = join(temporaryDirectory, 'article.html')
+    let pdfWindow: BrowserWindow | null = null
+    let pdf: Buffer
+    try {
+      pdfWindow = new BrowserWindow({
+        show: false,
+        width: 900,
+        height: 1200,
+        webPreferences: { sandbox: true, contextIsolation: true, nodeIntegration: false }
+      })
+      await writeFile(htmlFile, html)
+      await pdfWindow.loadURL(pathToFileURL(htmlFile).toString())
+      await pdfWindow.webContents.executeJavaScript(
+        'Promise.all([document.fonts.ready, ...Array.from(document.images, image => image.decode().catch(() => undefined))])'
+      )
+      pdf = await pdfWindow.webContents.printToPDF({
+        pageSize: 'A4',
+        printBackground: true,
+        margins: { top: 0.7, bottom: 0.7, left: 0.63, right: 0.63 }
+      })
+    } finally {
+      if (pdfWindow && !pdfWindow.isDestroyed()) pdfWindow.close()
+      await rm(temporaryDirectory, { recursive: true, force: true })
+    }
+    for (let suffix = 0; suffix < 10_000; suffix++) {
+      const fileName = `${stem}${suffix ? ` (${suffix})` : ''}.pdf`
+      const file = join(directory, fileName)
+      let handle
+      try {
+        handle = await open(file, 'wx')
+      } catch (error) {
+        if (error && typeof error === 'object' && 'code' in error && error.code === 'EEXIST') continue
+        throw error
+      }
+      try {
+        await handle.writeFile(pdf)
+        await handle.close()
+        return { fileNames: [fileName] }
+      } catch (error) {
+        await handle.close().catch(() => {})
+        await unlink(file).catch(() => {})
+        throw new AppError(
+          'MEDIA_DOWNLOAD_FAILED',
+          `PDF 保存失败：${error instanceof Error ? error.message : String(error)}`
+        )
+      }
+    }
+    throw new AppError('MEDIA_DOWNLOAD_FAILED', '同名 PDF 过多，请整理下载目录后重试。')
+  }
   const coverResponse = async (url: URL): Promise<Response> => {
     const remote = safeMediaUrl(url.searchParams.get('url'))
     if (!remote) return new Response('Forbidden', { status: 403 })
@@ -337,11 +704,10 @@ async function bootstrap(): Promise<void> {
     show: false,
     title: 'MyLike',
     icon: join(app.getAppPath(), 'assets/icon.png'),
-    backgroundColor: '#0d1018',
+    backgroundColor: '#101014',
     ...(process.platform === 'win32'
       ? {
-          titleBarStyle: 'hidden' as const,
-          titleBarOverlay: { color: '#0d1018', symbolColor: '#c7cad3', height: 30 }
+          titleBarStyle: 'hidden' as const
         }
       : {}),
     webPreferences: {
@@ -353,6 +719,8 @@ async function bootstrap(): Promise<void> {
     }
   })
   const win = mainWindow
+  let titleBarTimer: ReturnType<typeof setInterval> | null = null
+  let topControlsVisibility: TopControlsVisibility | null = null
   win.webContents.setZoomFactor(preferences.zoom)
   if (remembered?.maximized) win.maximize()
   win.on('close', (event) => {
@@ -367,6 +735,7 @@ async function bootstrap(): Promise<void> {
   win.webContents.setWindowOpenHandler(() => ({ action: 'deny' }))
   win.webContents.on('will-navigate', (event) => event.preventDefault())
   win.on('closed', () => {
+    if (titleBarTimer) clearInterval(titleBarTimer)
     mainWindow = null
   })
   service = new Application(
@@ -377,7 +746,10 @@ async function bootstrap(): Promise<void> {
     // Cover refresh keeps the downloaded image, not just the new address, and
     // skips works whose cover is already on disk.
     (remote, accountId) => downloadCover(remote, accountId),
-    (remote) => cachedCover(remote)
+    (remote) => cachedCover(remote),
+    (progress: TranscriptionProgress) => {
+      if (!quitting && !win.isDestroyed()) win.webContents.send(TRANSCRIPTION_PROGRESS, progress)
+    }
   )
   ipcMain.handle(CHANNEL, async (event, command: unknown, input: unknown) => {
     try {
@@ -389,6 +761,10 @@ async function bootstrap(): Promise<void> {
         throw new AppError('INVALID_COMMAND', '不支持的操作。')
       const parsed = commands[command as Command].safeParse(input)
       if (!parsed.success) throw new AppError('INVALID_INPUT', '操作参数无效。')
+      if (command === 'downloadVideo')
+        return { ok: true, data: await downloadVideo(commands.downloadVideo.parse(parsed.data)) }
+      if (command === 'downloadWork')
+        return { ok: true, data: await downloadWork(commands.downloadWork.parse(parsed.data)) }
       return { ok: true, data: await service!.execute(command as Command, parsed.data) }
     } catch (error) {
       return { ok: false, error: publicError(error) }
@@ -399,7 +775,53 @@ async function bootstrap(): Promise<void> {
   if (!app.isPackaged && process.env.ELECTRON_RENDERER_URL)
     await win.loadURL(process.env.ELECTRON_RENDERER_URL)
   else await win.loadURL('mylike://ui/index.html')
+  if (process.platform === 'win32' && process.env.MYLIKE_HEADLESS === '1')
+    win.webContents.send(TOP_CONTROLS_VISIBILITY, {
+      player: true,
+      window: false,
+      maximized: win.isMaximized()
+    } satisfies TopControlsVisibility)
   if (process.env.MYLIKE_HEADLESS !== '1') win.show()
+  if (process.platform === 'win32' && process.env.MYLIKE_HEADLESS !== '1') {
+    const updateTopControls = () => {
+      if (win.isDestroyed()) return
+      const bounds = win.getBounds()
+      const cursor = screen.getCursorScreenPoint()
+      const zoom = win.webContents.getZoomFactor()
+      const inTopBand = win.isVisible() && cursor.y >= bounds.y && cursor.y < bounds.y + 30 * zoom
+      const visibility = {
+        player: inTopBand && cursor.x >= bounds.x && cursor.x < bounds.x + 96 * zoom,
+        window:
+          inTopBand && cursor.x >= bounds.x + bounds.width - 138 * zoom && cursor.x < bounds.x + bounds.width,
+        maximized: win.isMaximized()
+      }
+      if (
+        visibility.player === topControlsVisibility?.player &&
+        visibility.window === topControlsVisibility?.window &&
+        visibility.maximized === topControlsVisibility?.maximized
+      )
+        return
+      topControlsVisibility = visibility
+      win.webContents.send(TOP_CONTROLS_VISIBILITY, visibility)
+    }
+    updateTopControls()
+    titleBarTimer = setInterval(updateTopControls, 100)
+  }
+  ipcMain.handle(WINDOW_CONTROL, (event, action: unknown) => {
+    const frameUrl = event.senderFrame?.url
+    if (
+      event.sender !== win.webContents ||
+      event.senderFrame !== win.webContents.mainFrame ||
+      !isUiUrl(frameUrl ?? '')
+    )
+      throw new AppError('FORBIDDEN', '此页面无权控制应用窗口。')
+    if (action === 'minimize') win.minimize()
+    else if (action === 'toggle-maximize') {
+      if (win.isMaximized()) win.unmaximize()
+      else win.maximize()
+    } else if (action === 'close') win.close()
+    else throw new AppError('INVALID_INPUT', '窗口操作无效。')
+  })
 }
 
 if (!app.requestSingleInstanceLock()) app.quit()

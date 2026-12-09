@@ -6,12 +6,12 @@ import {
   type Locator,
   type Page
 } from '@playwright/test'
-import { mkdtempSync, writeFileSync, rmSync, readdirSync, existsSync } from 'node:fs'
+import { mkdtempSync, writeFileSync, rmSync, readdirSync, existsSync, readFileSync } from 'node:fs'
 import { basename, dirname, join, resolve } from 'node:path'
 import { tmpdir } from 'node:os'
 import type { Command, QueueState } from '../../src/shared/contracts'
 import { version } from '../../package.json'
-import { CHANNEL, CHANGED } from '../../src/shared/channels'
+import { CHANNEL, CHANGED, TOP_CONTROLS_VISIBILITY } from '../../src/shared/channels'
 import { terminateApp } from '../helpers/terminate-app'
 import { testTimeout } from '../helpers/test-timeout'
 
@@ -696,6 +696,80 @@ async function prepareQueue(count = 3, gallery = false, portrait = false, captio
   await expect(page.locator('.list-caption')).toContainText(`${count} 条内容`)
   return { accountId, ids }
 }
+test('downloads selected liked videos to the configured directory', async () => {
+  test.setTimeout(testTimeout(90_000))
+  const { ids } = await prepareQueue(3)
+  const directory = join(profile, 'downloads')
+  expect((await invoke('appPreferences', { preferences: { downloadPath: directory } })).ok).toBe(true)
+  await page.getByRole('button', { name: '批量选择', exact: true }).click()
+  const selectedTitles = await Promise.all(
+    [0, 1].map((index) => page.locator('.work-card').nth(index).getAttribute('title'))
+  )
+  await page.locator('.work-select').nth(0).check()
+  await page.locator('.work-select').nth(1).check()
+  await page.getByRole('button', { name: '导出所选内容', exact: true }).click()
+  await expect(page.locator('.notice[role="status"]')).toContainText('批量导出完成：成功 2/2 条作品')
+  const expectedFiles = selectedTitles.map((title) => {
+    const index = Number(title?.match(/\d+$/)?.[0])
+    return `${title}-${ids[index - 1]}.mp4`
+  })
+  expect(readdirSync(directory).sort()).toEqual(expectedFiles.sort())
+})
+test('exports selected gallery works as original images', async () => {
+  const { ids } = await prepareQueue(1, true)
+  const directory = join(profile, 'gallery-downloads')
+  expect((await invoke('appPreferences', { preferences: { downloadPath: directory } })).ok).toBe(true)
+  await page.getByRole('button', { name: '批量选择', exact: true }).click()
+  await page.locator('.work-select').nth(0).check()
+  await page.getByRole('button', { name: '导出所选内容', exact: true }).click()
+  await expect(page.locator('.notice[role="status"]')).toContainText('批量导出完成：成功 1/1 条作品')
+  const folders = readdirSync(directory)
+  expect(folders).toEqual([`队列作品 1-${ids[0]}`])
+  const images = readdirSync(join(directory, folders[0]!)).sort()
+  expect(images).toEqual(['01.svg', '02.svg'])
+})
+test('exports selected text works as a PDF with embedded article images', async () => {
+  const { ids } = await prepareQueue(1)
+  await app.evaluate(() => {
+    ;(globalThis as any).__mylikeArticle = true
+  })
+  const directory = join(profile, 'article-downloads')
+  expect((await invoke('appPreferences', { preferences: { downloadPath: directory } })).ok).toBe(true)
+  await page.getByRole('button', { name: '批量选择', exact: true }).click()
+  await page.locator('.work-select').nth(0).check()
+  await page.getByRole('button', { name: '导出所选内容', exact: true }).click()
+  await expect(page.locator('.notice[role="status"]')).toContainText('批量导出完成：成功 1/1 条作品')
+  const [fileName] = readdirSync(directory)
+  expect(fileName).toBe(`队列作品 1-${ids[0]}.pdf`)
+  expect(readFileSync(join(directory, fileName!)).subarray(0, 4).toString()).toBe('%PDF')
+  expect(await app.evaluate(() => (globalThis as any).__mediaRequests as string[])).toContain(
+    'https://fixture.douyinpic.com/1.svg'
+  )
+})
+test('exports every work in the selected favorite folder without selecting individual cards', async () => {
+  const { accountId, ids } = await prepareQueue(3)
+  const folder = (
+    await invoke('favoriteFolderCreateLocal', {
+      accountId,
+      title: '待下载',
+      private: false
+    })
+  ).data
+  await invoke('favoriteFolderAddWorks', { accountId, addFolderIds: [folder.id], workIds: ids })
+  const items = (await invoke('query', { accountId, source: 'favorites', folderId: folder.id })).data.items
+  const directory = join(profile, 'selected-favorite-downloads')
+  expect((await invoke('appPreferences', { preferences: { downloadPath: directory } })).ok).toBe(true)
+  await page.getByRole('button', { name: '收藏的内容', exact: true }).click()
+  await expect(page.locator('.list-caption')).toContainText('3 条内容')
+  await chooseOption('收藏夹筛选', '待下载 · 3')
+  await expect(page.getByRole('button', { name: '下载此收藏夹', exact: true })).toBeEnabled()
+  await expect(page.locator('.work-select')).toHaveCount(0)
+  await page.getByRole('button', { name: '下载此收藏夹', exact: true }).click()
+  await expect(page.locator('.notice[role="status"]')).toContainText('批量导出完成：成功 3/3 条作品')
+  expect(readdirSync(directory).sort()).toEqual(
+    items.map((item: any) => `${item.title}-${item.id}.mp4`).sort()
+  )
+})
 test('adds selected liked works to a local favorite folder', async () => {
   const { accountId, ids } = await prepareQueue(3)
   const folder = (
@@ -1008,6 +1082,25 @@ test('creates an isolated SQLite profile, persists accounts and theme, and loads
   expect((await invoke('snapshot')).data.activeAccountId).toBe(accountId)
   await expect(page.getByRole('combobox', { name: '当前账号', exact: true })).toContainText('我的测试账号')
   await expect(page.locator('html')).toHaveAttribute('data-theme', 'light')
+})
+
+test('collapses the sidebar for more room and keeps it collapsed after restart', async () => {
+  const width = () => page.locator('.sidebar-region').evaluate((node) => node.getBoundingClientRect().width)
+  await expect.poll(width).toBeGreaterThan(200)
+  await page.getByRole('button', { name: '收起侧边栏' }).click()
+  await expect.poll(width).toBeLessThan(1)
+  await expect(page.locator('.sidebar-region')).toHaveAttribute('inert', '')
+  await expect(page.getByRole('button', { name: '展开侧边栏' })).toBeVisible()
+  await expect.poll(async () => (await invoke('snapshot')).data.appPreferences.sidebarCollapsed).toBe(true)
+  await page.getByRole('button', { name: '展开侧边栏' }).click()
+  await expect.poll(width).toBeGreaterThan(200)
+  await page.getByRole('button', { name: '收起侧边栏' }).click()
+  await expect.poll(width).toBeLessThan(1)
+  await app.close()
+  await launch()
+  await expect.poll(width).toBeLessThan(1)
+  await page.getByRole('button', { name: '展开侧边栏' }).click()
+  await expect.poll(width).toBeGreaterThan(200)
 })
 
 test('executes main-world requests in a hidden account session, saves pages and continues with the exact cursor', async ({}, info) => {
@@ -1929,6 +2022,45 @@ test('mixes live original audio with gallery music and controls both through pau
   await expect.poll(async () => (await sound()).map((v) => v.paused)).toEqual([false, false])
 })
 
+test('keeps the gallery volume popup aligned with its button as side panels open', async () => {
+  await prepareQueue(2, true)
+  const preferences = (await invoke('snapshot')).data.playbackPreferences
+  await invoke('playbackPreferences', {
+    preferences: { ...preferences, queuePanelSide: 'left' }
+  })
+  await page.getByRole('button', { name: '顺序播放', exact: true }).click()
+  await readyVideo(0)
+
+  const volumeButton = page.getByRole('button', { name: '背景音乐音量', exact: true })
+  const slider = page.getByRole('slider', { name: '背景音乐音量', exact: true })
+  const expectPopupAligned = async () => {
+    await volumeButton.click()
+    await expect(slider).toBeVisible()
+    const [buttonBox, sliderBox] = await Promise.all([volumeButton.boundingBox(), slider.boundingBox()])
+    expect(buttonBox).toBeTruthy()
+    expect(sliderBox).toBeTruthy()
+    expect(
+      Math.abs(buttonBox!.x + buttonBox!.width / 2 - (sliderBox!.x + sliderBox!.width / 2))
+    ).toBeLessThan(1)
+  }
+
+  await expectPopupAligned()
+  const comments = page.getByRole('complementary', { name: '作品评论', exact: true })
+  await page.getByRole('button', { name: '查看评论', exact: true }).click()
+  await expect(comments).toBeVisible()
+  await expectPopupAligned()
+
+  const queue = page.getByRole('complementary', { name: '播放队列', exact: true })
+  await page.getByRole('button', { name: '显示播放队列', exact: true }).click()
+  await expect(queue).toBeVisible()
+  await expect(page.locator('.queue-panel')).toHaveAttribute('data-side', 'left')
+  await expectPopupAligned()
+
+  await page.getByRole('button', { name: '查看评论', exact: true }).click()
+  await expect(comments).toBeHidden()
+  await expectPopupAligned()
+})
+
 test('keeps the latest track during rapid moves and shows comments without interrupting playback', async ({}, info) => {
   test.setTimeout(testTimeout(60000))
   const { accountId, ids } = await prepareQueue(5)
@@ -2672,6 +2804,33 @@ test('overlays expandable captions, selects speeds with a popup and highlights t
   await expect(page.locator('.caption-author')).toContainText('@测试作者')
   await expect(page.locator('.caption-author time')).toHaveAttribute('datetime', /2023-/)
   await page.getByRole('button', { name: '展开', exact: true }).click()
+  await expect(page.locator('.media-caption')).toHaveClass(/expanded-overlay/)
+  await expect(page.locator('.media-caption')).toHaveCSS('--caption-overlay-width', '900px')
+  const overlayAlignment = await page.evaluate(() => {
+    const author = document.querySelector('.media-caption .caption-author')!.getBoundingClientRect(),
+      text = document.querySelector('.media-caption .caption-text')!.getBoundingClientRect(),
+      stage = document.querySelector('.stage')!.getBoundingClientRect()
+    return {
+      authorLeft: author.left,
+      textLeft: text.left,
+      stageLeft: stage.left,
+      background: getComputedStyle(document.querySelector('.media-caption')!).backgroundImage
+    }
+  })
+  expect(Math.abs(overlayAlignment.authorLeft - overlayAlignment.textLeft)).toBeLessThan(1)
+  expect(overlayAlignment.authorLeft - overlayAlignment.stageLeft).toBeCloseTo(24, 0)
+  expect(overlayAlignment.background).toContain('linear-gradient')
+  const captionText = page.locator('.caption-text'),
+    initialCaptionWidth = await captionText.evaluate((node) => node.getBoundingClientRect().width),
+    captionBox = (await captionText.boundingBox())!
+  await page.mouse.move(captionBox.x + 80, captionBox.y + 40)
+  await page.mouse.down({ button: 'right' })
+  await page.mouse.move(captionBox.x + 180, captionBox.y + 40, { steps: 5 })
+  await page.mouse.up({ button: 'right' })
+  await expect
+    .poll(() => captionText.evaluate((node) => node.getBoundingClientRect().width))
+    .toBeGreaterThan(initialCaptionWidth + 80)
+  await expect(page.locator('.media-caption')).toHaveCSS('--caption-overlay-width', /10\d\dpx/)
   await expect(page.locator('.caption-text')).toHaveClass(/expanded/)
   await page.locator('.caption-text p').hover()
   await page.mouse.wheel(0, 240)
@@ -2768,6 +2927,53 @@ test('overlays expandable captions, selects speeds with a popup and highlights t
   await page.keyboard.press('Home')
   await page.keyboard.press('Enter')
   await expect(speed).toHaveText('0.75x')
+})
+
+test('opens long captions in a resizable side reader when selected', async () => {
+  await page.getByRole('button', { name: '设置', exact: true }).click()
+  await chooseOption('长文案展开方式', '侧栏阅读')
+  await expect
+    .poll(async () => (await invoke('snapshot')).data.playbackPreferences.captionExpansionMode)
+    .toBe('side')
+  await page.getByRole('button', { name: '喜欢的内容', exact: true }).click()
+  await prepareQueue(1, false, false, '侧栏宽度应该可以拖动调整。'.repeat(100))
+  await page.getByRole('button', { name: '顺序播放', exact: true }).click()
+  await readyVideo()
+  await page.getByRole('button', { name: '暂停播放', exact: true }).click()
+  await page.getByRole('button', { name: '展开', exact: true }).click()
+
+  const reader = page.locator('.caption-reader-panel'),
+    resizer = page.getByRole('separator', { name: '调整文案栏宽度' })
+  await expect(reader).toBeVisible()
+  await expect
+    .poll(() =>
+      reader.evaluate(async (node) => {
+        const width = node.getBoundingClientRect().width
+        await new Promise((resolve) => requestAnimationFrame(resolve))
+        return Math.abs(node.getBoundingClientRect().width - width)
+      })
+    )
+    .toBeLessThan(1)
+  const initialWidth = await reader.evaluate((node) => node.getBoundingClientRect().width)
+  const handle = (await resizer.boundingBox())!
+  await page.mouse.move(handle.x + handle.width / 2, handle.y + handle.height / 2)
+  await page.mouse.down()
+  await page.mouse.move(handle.x + handle.width / 2 - 60, handle.y + handle.height / 2, { steps: 5 })
+  await page.mouse.up()
+  await expect
+    .poll(() => reader.evaluate((node) => node.getBoundingClientRect().width))
+    .toBeGreaterThan(initialWidth + 30)
+  await expect(reader.locator('.caption-text')).toContainText('侧栏宽度应该可以拖动调整。')
+  const closeReader = page.getByRole('button', { name: '收起文案', exact: true })
+  const closeReaderBox = (await closeReader.boundingBox())!
+  expect(Math.round(closeReaderBox.width)).toBeGreaterThanOrEqual(56)
+  expect(Math.round(closeReaderBox.height)).toBeGreaterThanOrEqual(40)
+  await closeReader.click({ position: { x: 4, y: 4 } })
+  await expect(reader).toHaveCount(0)
+  await page.getByRole('button', { name: '展开', exact: true }).click()
+  await expect(reader).toBeVisible()
+  await page.keyboard.press('Escape')
+  await expect(reader).toHaveCount(0)
 })
 
 test('opens text works as a scrollable reading view without playback chrome', async ({}, info) => {
@@ -3146,26 +3352,68 @@ test('shows a concise dashboard onboarding entry without starting a browser or t
   await expect(page.getByRole('dialog')).toBeVisible()
 })
 
-test('matches native caption colors to light mode and playback, scopes collection to the library and shows real metadata usage', async ({}, info) => {
+test('matches custom window controls to light mode and playback, scopes collection to the library and shows real metadata usage', async ({}, info) => {
   test.setTimeout(testTimeout(60000))
   const { accountId } = await prepareQueue(3)
-  await app.evaluate(({ BrowserWindow }) => {
-    const win = BrowserWindow.getAllWindows().find((win) =>
-      win.webContents.getURL().startsWith('mylike://ui/')
-    )!
-    const original = win.setTitleBarOverlay.bind(win)
-    ;(globalThis as any).__captionStyles = []
-    win.setTitleBarOverlay = (options) => {
-      ;(globalThis as any).__captionStyles.push(options)
-      original(options)
-    }
-  })
-  const caption = () => app.evaluate(() => (globalThis as any).__captionStyles.at(-1))
+  const controls = page.locator('.window-controls')
+  const controlSurface = () => controls.evaluate((node) => getComputedStyle(node).backgroundColor)
+  const windowBackground = () =>
+    app.evaluate(({ BrowserWindow }) =>
+      BrowserWindow.getAllWindows()
+        .find((win) => win.webContents.getURL().startsWith('mylike://ui/'))!
+        .getBackgroundColor()
+        .toLowerCase()
+    )
+  if (process.platform === 'win32') {
+    await expect(controls).toHaveCount(1)
+    const publishWindowState = (window: boolean, maximized: boolean) =>
+      app.evaluate(
+        ({ BrowserWindow }, { channel, window, maximized }) =>
+          BrowserWindow.getAllWindows()
+            .find((win) => win.webContents.getURL().startsWith('mylike://ui/'))!
+            .webContents.send(channel, { player: true, window, maximized }),
+        { channel: TOP_CONTROLS_VISIBILITY, window, maximized }
+      )
+    await publishWindowState(true, false)
+    await expect(controls).toHaveCSS('opacity', '1')
+    await expect(page.locator('.window-bar')).toHaveCSS('-webkit-app-region', 'no-drag')
+    await expect(page.locator('.window-drag-space')).toHaveCSS('-webkit-app-region', 'drag')
+    await controls.getByRole('button', { name: '最大化窗口' }).hover()
+    await expect(controls.getByRole('button', { name: '最大化窗口' })).toHaveCSS(
+      'background-color',
+      'rgba(0, 0, 0, 0)'
+    )
+    await controls.getByRole('button', { name: '最大化窗口' }).click()
+    await expect
+      .poll(() =>
+        app.evaluate(({ BrowserWindow }) =>
+          BrowserWindow.getAllWindows()
+            .find((win) => win.webContents.getURL().startsWith('mylike://ui/'))!
+            .isMaximized()
+        )
+      )
+      .toBe(true)
+    await publishWindowState(true, true)
+    await controls.getByRole('button', { name: '还原窗口' }).click()
+    await expect
+      .poll(() =>
+        app.evaluate(({ BrowserWindow }) =>
+          BrowserWindow.getAllWindows()
+            .find((win) => win.webContents.getURL().startsWith('mylike://ui/'))!
+            .isMaximized()
+        )
+      )
+      .toBe(false)
+    await publishWindowState(false, false)
+  }
   const theme = page.getByRole('button', { name: '切换主题', exact: true })
   expect(await theme.evaluate((node) => !!node.closest('.sidebar-account-area'))).toBe(true)
   await theme.click()
   await expect(page.locator('html')).toHaveAttribute('data-theme', 'light')
-  await expect.poll(caption).toMatchObject({ color: '#f7f8fb', symbolColor: '#202436' })
+  if (process.platform === 'win32') {
+    await expect.poll(controlSurface).toBe('rgb(238, 240, 244)')
+    await expect.poll(windowBackground).toBe('#eef0f4')
+  }
   expect(
     await theme.evaluate(
       (node) =>
@@ -3188,8 +3436,21 @@ test('matches native caption colors to light mode and playback, scopes collectio
   await expect(page.locator('.page-header .collection-controls')).toBeVisible()
   await screenshot(info.outputPath('library-light.png'))
   await page.getByRole('button', { name: '顺序播放', exact: true }).click()
-  await readyVideo()
-  await expect.poll(caption).toMatchObject({ color: '#111113', symbolColor: '#ececf2' })
+  await expect.poll(async () => (await invoke('snapshot')).data.playback).not.toBeNull()
+  await expect(page.locator('.player-shell.is-active')).toBeVisible()
+  await page.getByLabel('当前视频').evaluate((node) => {
+    if (!(node instanceof HTMLVideoElement)) throw new Error('Current video element is missing.')
+    node.pause()
+  })
+  if (process.platform === 'win32') {
+    await expect.poll(controlSurface).toBe('rgb(209, 212, 219)')
+    await expect.poll(windowBackground).toBe('#d1d4db')
+    await expect(controls.locator('button').first()).toHaveCSS('color', 'rgb(36, 42, 54)')
+  }
+  await expect(page.getByRole('button', { name: '返回内容库', exact: true })).toHaveCSS(
+    'color',
+    'rgb(36, 42, 54)'
+  )
   await page.mouse.move(400, 150)
   expect(
     await page
@@ -3198,7 +3459,10 @@ test('matches native caption colors to light mode and playback, scopes collectio
   ).toBe('rgba(0, 0, 0, 0)')
   await screenshot(info.outputPath('player-plain-controls.png'))
   await page.getByRole('button', { name: '返回内容库', exact: true }).click()
-  await expect.poll(caption).toMatchObject({ color: '#f7f8fb', symbolColor: '#202436' })
+  if (process.platform === 'win32') {
+    await expect.poll(controlSurface).toBe('rgb(238, 240, 244)')
+    await expect.poll(windowBackground).toBe('#eef0f4')
+  }
   await app.close()
   await launch()
   await expect(page.locator('html')).toHaveAttribute('data-theme', 'light')
@@ -3209,7 +3473,7 @@ test('matches native caption colors to light mode and playback, scopes collectio
         .getBackgroundColor()
         .toLowerCase()
     )
-  ).toBe('#f7f8fb')
+  ).toBe('#eef0f4')
 })
 
 test('uses themed dropdowns with keyboard selection, disabled options and bounded popovers at small sizes', async ({}, info) => {
@@ -4338,15 +4602,26 @@ test('shows gallery playback progress only on the active slide, including after 
     )
   await expect(segments).toHaveCount(4)
   await expect(page.locator('.gallery-music-seek .seek-bar')).toHaveCount(1)
-  await expect(page.locator('.player-shell.is-active .player-main-controls button')).toHaveCount(3)
+  await expect(page.locator('.player-shell.is-active .player-main-controls button')).toHaveCount(4)
   const barWidths = await Promise.all([
     page.locator('.gallery-progress').evaluate((node) => node.getBoundingClientRect().width),
     page.locator('.gallery-music-seek .seek-bar').evaluate((node) => node.getBoundingClientRect().width)
   ])
   expect(barWidths[1]).toBeLessThan(barWidths[0])
-  const [timeBox, musicSeekBox, queuePositionBox, controlsBox, statusBox, stageBox] = await Promise.all([
+  const [
+    timeBox,
+    musicSeekBox,
+    musicBarBox,
+    musicTimeBox,
+    queuePositionBox,
+    controlsBox,
+    statusBox,
+    stageBox
+  ] = await Promise.all([
     page.locator('.player-time').boundingBox(),
     page.locator('.gallery-music-seek').boundingBox(),
+    page.locator('.gallery-music-seek .seek-bar').boundingBox(),
+    page.locator('.gallery-music-time').boundingBox(),
     page.locator('.player-queue-position').boundingBox(),
     page.locator('.playback-controls').boundingBox(),
     page.locator('.gallery-status').boundingBox(),
@@ -4354,14 +4629,17 @@ test('shows gallery playback progress only on the active slide, including after 
   ])
   expect(timeBox).not.toBeNull()
   expect(musicSeekBox).not.toBeNull()
-  expect(musicSeekBox!.width).toBeCloseTo(100, 0)
+  expect(musicTimeBox).not.toBeNull()
+  expect(musicSeekBox!.width).toBeGreaterThan(musicTimeBox!.width)
   expect(queuePositionBox).not.toBeNull()
   expect(controlsBox).not.toBeNull()
   expect(statusBox).not.toBeNull()
   expect(stageBox).not.toBeNull()
-  expect(
-    Math.abs(timeBox!.y + timeBox!.height / 2 - (musicSeekBox!.y + musicSeekBox!.height / 2))
-  ).toBeLessThan(2)
+  expect(musicTimeBox!.x).toBeGreaterThanOrEqual(musicBarBox!.x + musicBarBox!.width)
+  expect(musicTimeBox!.y + musicTimeBox!.height / 2).toBeCloseTo(
+    musicSeekBox!.y + musicSeekBox!.height / 2,
+    0
+  )
   expect(
     Math.abs(queuePositionBox!.x + queuePositionBox!.width / 2 - (controlsBox!.x + controlsBox!.width / 2))
   ).toBeLessThan(2)
@@ -4375,11 +4653,40 @@ test('shows gallery playback progress only on the active slide, including after 
   await expect
     .poll(() => page.locator('.gallery-progress').evaluate((node) => getComputedStyle(node).columnGap))
     .toBe('3px')
+  await page.getByRole('button', { name: '继续播放媒体', exact: true }).click()
+  await expect
+    .poll(() => page.locator('.stage video').evaluate((node) => (node as HTMLVideoElement).currentTime))
+    .toBeGreaterThan(0.5)
+  await expect
+    .poll(() =>
+      page.locator('.player-time').evaluate((node) => {
+        const video = document.querySelector('video')!
+        const clock = (value: number) =>
+          `${Math.floor(value / 60)}:${String(Math.floor(value % 60)).padStart(2, '0')}`
+        return node.textContent === `${clock(video.currentTime)} / ${clock(video.duration)}`
+      })
+    )
+    .toBe(true)
+  await expect
+    .poll(() =>
+      page.locator('.stage').evaluate((stage) => {
+        const video = stage.querySelector('video')
+        const segment = document.querySelector<HTMLElement>('.gallery-progress-segment[aria-selected="true"]')
+        if (!video || !segment || !video.duration) return 1
+        const progress = Number.parseFloat(segment.style.getPropertyValue('--segment-progress')) / 100
+        return Math.abs(progress - video.currentTime / video.duration)
+      })
+    )
+    .toBeLessThan(0.1)
+  await page.locator('.stage video').evaluate((node) => node.dispatchEvent(new Event('ended')))
+  await expect(page.locator('.gallery-status')).toContainText('2 / 4', { timeout: 1500 })
+  await page.getByRole('button', { name: '暂停播放', exact: true }).click()
   await page.getByRole('tab', { name: '第 4 张', exact: true }).click()
   await expect(page.locator('.gallery-status')).toContainText('4 / 4')
   await expect.poll(progressValues).toEqual(['100%', '100%', '100%', '0%'])
 
   await page.getByRole('button', { name: '继续播放媒体', exact: true }).click()
+  await expect.poll(async () => (await progressValues())[3]).not.toBe('0%')
   await page.getByRole('button', { name: '恢复轮播', exact: true }).click()
   await expect.poll(async () => (await progressValues())[3]).not.toBe('0%')
   expect(await progressValues()).toEqual(['100%', '100%', '100%', expect.any(String)])

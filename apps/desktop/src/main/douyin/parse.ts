@@ -8,7 +8,8 @@ import type {
   CommentMediaSource,
   DanmakuInfo,
   DanmakuItem,
-  DanmakuPage
+  DanmakuPage,
+  MediaChapter
 } from '../../shared/contracts'
 import { AppError } from '../errors'
 import { safeMediaUrl } from '../../shared/media-url'
@@ -554,6 +555,34 @@ export function parseDanmaku(data: Obj, workId: string, start: number, end: numb
     total: nonNegativeCount(data.total)
   }
 }
+function parseChapters(value: unknown, durationMs: number): MediaChapter[] {
+  if (!Array.isArray(value)) return []
+  const chapters = new Map<number, MediaChapter>()
+  for (const candidate of value) {
+    const row = object(candidate)
+    const rawTime = row.timestamp
+    const timeMs =
+      typeof rawTime === 'number'
+        ? rawTime
+        : typeof rawTime === 'string' && /^\d+$/.test(rawTime)
+          ? Number(rawTime)
+          : -1
+    const title = text(row.desc ?? row.title ?? row.name)
+      .trim()
+      .slice(0, 200)
+    const detail = text(row.detail).trim().slice(0, 2000)
+    if (
+      !Number.isSafeInteger(timeMs) ||
+      timeMs < 0 ||
+      (durationMs > 0 && timeMs >= durationMs) ||
+      !title ||
+      chapters.has(timeMs)
+    )
+      continue
+    chapters.set(timeMs, { timeMs, title, detail })
+  }
+  return [...chapters.values()].sort((a, b) => a.timeMs - b.timeMs)
+}
 export function parseMedia(data: Obj): Media {
   if (!data.aweme_detail)
     throw new AppError('WORK_UNAVAILABLE', '暂时无法取得作品详情，可能需要验证或作品已不可访问。')
@@ -589,12 +618,17 @@ export function parseMedia(data: Obj): Media {
     first(music.url_list) ??
     first(music.matched_pgc_sound?.play_url?.url_list) ??
     (images.length ? (first(video.play_addr?.url_list) ?? videos[0] ?? null) : null)
+  const work = parseWork(value)
+  const chapters = parseChapters(value.chapter_list, work.durationMs ?? 0)
+  const chapterOverview = text(value.chapter_abstract).trim().slice(0, 2000)
   return {
-    work: parseWork(value),
+    work,
     ...(articleCaption(value) ? { caption: articleCaption(value) } : {}),
     videos,
     images,
     music: background,
+    ...(chapters.length ? { chapters } : {}),
+    ...(chapterOverview ? { chapterOverview } : {}),
     danmaku: danmakuInfo(value, video)
   }
 }

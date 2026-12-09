@@ -49,3 +49,56 @@ it('validates custom video duration thresholds in milliseconds', () => {
   expect(() => filterSchema.parse({ accountId, durationGreaterThanMs: -1 })).toThrow()
   expect(() => filterSchema.parse({ accountId, durationGreaterThanMs: 86_400_001 })).toThrow()
 })
+
+it('validates the account, work, title, and URL fields passed to a video download', () => {
+  expect(
+    commands.downloadVideo.parse({
+      accountId,
+      workId: '123456789',
+      title: '示例视频',
+      url: 'https://v.douyinvod.com/example.mp4'
+    })
+  ).toMatchObject({ accountId, workId: '123456789' })
+  expect(() =>
+    commands.downloadVideo.parse({
+      accountId: 'not-an-account',
+      workId: '../video',
+      title: 'x'.repeat(1001),
+      url: 'https://v.douyinvod.com/example.mp4'
+    })
+  ).toThrow()
+  expect(() =>
+    commands.downloadVideo.parse({
+      accountId,
+      workId: '123456789',
+      title: '示例视频',
+      url: 'https://example.com/video.mp4'
+    })
+  ).toThrow()
+})
+
+it('validates media metadata and CDN URLs for work exports', () => {
+  expect(
+    commands.downloadWork.parse({
+      accountId,
+      workId: '123456789',
+      mediaType: 'text',
+      title: '文章',
+      author: '作者',
+      publishedAt: 0,
+      caption: '正文',
+      images: [{ url: 'https://fixture.douyinpic.com/image.svg', liveUrl: null }]
+    })
+  ).toMatchObject({ mediaType: 'text', caption: '正文', videos: [] })
+  expect(() =>
+    commands.downloadWork.parse({
+      accountId,
+      workId: '123456789',
+      mediaType: 'gallery',
+      title: '图集',
+      author: '作者',
+      publishedAt: 0,
+      images: [{ url: 'https://example.com/image.jpg', liveUrl: null }]
+    })
+  ).toThrow()
+})

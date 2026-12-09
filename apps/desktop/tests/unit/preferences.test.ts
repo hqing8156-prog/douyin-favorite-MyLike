@@ -56,6 +56,22 @@ it('preserves legacy custom keys when newly introduced defaults would conflict',
   ).toThrow(/快捷键不能重复/)
   expect(() => readPlaybackPreferences({ shortcuts: { playPause: 'InvalidKey' } })).toThrow()
 })
+it('keeps background music volume independent and defaults it for existing preferences', () => {
+  expect(readPlaybackPreferences({ volume: 0.3 })).toMatchObject({
+    volume: 0.3,
+    musicVolume: 0.7
+  })
+  expect(readPlaybackPreferences({ volume: 0.3, musicVolume: 0.25 })).toMatchObject({
+    volume: 0.3,
+    musicVolume: 0.25
+  })
+  expect(() => playbackPreferencesSchema.parse({ musicVolume: 1.1 })).toThrow()
+})
+it('defaults long captions to the full-stage overlay and accepts side reading', () => {
+  expect(playbackPreferencesSchema.parse({}).captionExpansionMode).toBe('overlay')
+  expect(readPlaybackPreferences({ captionExpansionMode: 'side' }).captionExpansionMode).toBe('side')
+  expect(() => playbackPreferencesSchema.parse({ captionExpansionMode: 'unknown' })).toThrow()
+})
 it('adds clean screen to the focused shortcuts, upgrades defaults and preserves custom bindings', () => {
   const value = readPlaybackPreferences({
     shortcuts: {
@@ -113,6 +129,7 @@ it('keeps panel visibility and queue side preferences off/right by default and a
   ).toMatchObject({ keepCommentsPanel: true, keepFavoritePanel: true, queuePanelSide: 'left' })
 })
 it('persists application and playback preferences across restart without changing account data', () => {
+  expect(appPreferencesSchema.parse({}).downloadPath).toBe('')
   const { store, file } = setup()
   store.call('createAccount', { id: 'a', name: 'A' })
   store.call('appPreferences', {
@@ -120,7 +137,9 @@ it('persists application and playback preferences across restart without changin
       startupPage: 'dashboard',
       zoom: 1.25,
       motion: 'reduce',
-      rememberWindow: false
+      rememberWindow: false,
+      senseVoiceModelPath: 'D:\\models\\sensevoice',
+      downloadPath: 'D:\\videos'
     })
   })
   store.call('appPreferences', { preferences: { zoom: 1.1 } })
@@ -142,13 +161,16 @@ it('persists application and playback preferences across restart without changin
     zoom: 1.1,
     motion: 'reduce',
     rememberWindow: false,
+    sidebarCollapsed: false,
     deepseekApiKey: '',
     siliconFlowApiKey: '',
     aiVideoInspection: true,
+    senseVoiceModelPath: 'D:\\models\\sensevoice',
     syncFavoritesToCloud: false,
     autoContinueWriteback: false,
     writebackBatchIntervalSec: 60,
-    coverCachePath: ''
+    coverCachePath: '',
+    downloadPath: 'D:\\videos'
   })
   expect(next.call('playbackPreferences', {})).toMatchObject({
     autoplay: false,

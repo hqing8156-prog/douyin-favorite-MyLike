@@ -1,4 +1,7 @@
 export const CHANNEL = 'mylike:command'
+export const WINDOW_CONTROL = 'mylike:window-control'
 export const CHANGED = 'mylike:changed'
+export const TOP_CONTROLS_VISIBILITY = 'mylike:top-controls-visibility'
+export const TRANSCRIPTION_PROGRESS = 'mylike:transcription-progress'
 export const BEFORE_QUIT = 'mylike:before-quit'
 export const QUIT_READY = 'mylike:quit-ready'

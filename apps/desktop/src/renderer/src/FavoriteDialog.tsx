@@ -20,7 +20,6 @@ export function FavoriteDialog({
   scope,
   close,
   login,
-  cloudSync,
   saved,
   keepOpen = false,
   uncollect
@@ -28,7 +27,6 @@ export function FavoriteDialog({
   scope: PlaybackScope & { workId: string }
   close: () => void
   login: () => void
-  cloudSync: boolean
   saved: () => void
   /** Persisted mode: non-modal, reloads after saving instead of closing the bar. */
   keepOpen?: boolean
@@ -319,11 +317,6 @@ export function FavoriteDialog({
           }}
         />
       )}
-      <p className="favorite-local-note" role="note">
-        {!cloudSync &&
-          '云端写回已关闭，新加入的收藏夹只会记录在本机；取消已存在项仍会从抖音收藏夹移除。可在设置中开启“允许同步本地收藏夹到抖音”，再到收藏夹页写回云端。'}
-        收藏夹列表使用本机已同步的数据；开启云端写回时，保存会实时核验云端状态。若刚在抖音新增收藏夹，请先同步收藏夹。
-      </p>
       {loading ? (
         <div className="favorite-loading" role="status">
           <LoaderCircle size={22} className="spin" />

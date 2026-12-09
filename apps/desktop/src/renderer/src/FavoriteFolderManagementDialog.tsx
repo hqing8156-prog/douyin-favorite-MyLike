@@ -121,11 +121,6 @@ export function FavoriteFolderManagementDialog({
               删除收藏夹
             </button>
           </div>
-          <p className="local-folders-note">
-            {cloudLinked
-              ? '改名和删除会同步到抖音云端。删除只移除收藏夹分组及其中的关联，作品仍保留在默认收藏列表。'
-              : '这是仅本地收藏夹；改名和删除只影响本机，作品仍保留在默认收藏列表。'}
-          </p>
           {error && (
             <p className="favorite-error" role="alert">
               {error}

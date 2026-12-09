@@ -371,6 +371,30 @@ describe('platform responses', () => {
       }).danmaku
     ).toMatchObject({ enabled: false, count: 0 })
   })
+  it('parses valid platform chapter markers and ignores malformed or out-of-range entries', () => {
+    const media = parseMedia({
+      aweme_detail: {
+        aweme_id: '123',
+        duration: 180_000,
+        chapter_abstract: '全片章节总结',
+        chapter_list: [
+          { timestamp: 52_000, desc: '第二章', detail: '章节详细介绍' },
+          { timestamp: 500, desc: '引言', detail: '开场说明' },
+          { timestamp: 52_000, desc: '重复时间' },
+          { timestamp: -1, desc: '负时间' },
+          { timestamp: 180_000, desc: '超出时长' },
+          { timestamp: 'bad', desc: '无效时间' },
+          { timestamp: 10_000, desc: '' }
+        ]
+      }
+    })
+    expect(media.chapters).toEqual([
+      { timeMs: 500, title: '引言', detail: '开场说明' },
+      { timeMs: 52_000, title: '第二章', detail: '章节详细介绍' }
+    ])
+    expect(media.chapterOverview).toBe('全片章节总结')
+    expect(parseMedia({ aweme_detail: { aweme_id: '124' } }).chapters).toBeUndefined()
+  })
   it('parses one danmaku window, sorts it and keeps an empty window valid', () => {
     expect(
       parseDanmaku(

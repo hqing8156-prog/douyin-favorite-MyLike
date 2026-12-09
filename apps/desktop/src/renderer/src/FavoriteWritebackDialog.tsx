@@ -422,14 +422,6 @@ export function FavoriteWritebackDialog({
         </button>
       </header>
       <div className="favorite-writeback-body">
-        <p className="favorite-writeback-note">
-          当前有 {pendingWrites}{' '}
-          项本地改动待写回。只显示本地与云端数量不一致或仍有待写回改动的收藏夹；云端数量为最近一次同步结果。
-          点收藏夹右侧的“差异”可只读核对具体作品，不会修改云端或加入写回。
-          只处理下方所选范围，未选择的改动会保留。已同步收藏夹会核对作品，并将本地有、云端缺少的作品加入写回；这项核对本身不会删除云端作品。
-          标记为“仅本机”的收藏夹写回时会重新创建云端收藏夹，并把本地作品写进去。
-          写回只把本机新增内容写到云端，不会把云端的新增或删除带回本机；要获取云端变化请使用“同步收藏夹”。必要的默认收藏状态会一并写回。
-        </p>
         <div className="favorite-writeback-selection">
           <button
             type="button"

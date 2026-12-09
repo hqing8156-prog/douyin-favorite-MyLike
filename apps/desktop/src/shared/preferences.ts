@@ -42,6 +42,8 @@ export const playbackPreferencesSchema = z
   .object({
     shortcutVersion: z.literal(2).default(2),
     volume: z.number().min(0).max(1).default(0.7),
+    musicVolume: z.number().min(0).max(1).default(0.7),
+    captionExpansionMode: z.enum(['overlay', 'side']).default('overlay'),
     speed: z.number().min(0.5).max(3).default(1),
     continuous: z.boolean().default(true),
     autoplay: z.boolean().default(true),
@@ -125,9 +127,12 @@ export const appPreferencesSchema = z.object({
   startupPage: z.enum(['library', 'dashboard', 'favorites', 'tasks']).default('library'),
   zoom: z.union([z.literal(0.9), z.literal(1), z.literal(1.1), z.literal(1.25), z.literal(1.5)]).default(1),
   rememberWindow: z.boolean().default(true),
+  /** Hide the left navigation to give the library more width. */
+  sidebarCollapsed: z.boolean().default(false),
   motion: z.enum(['system', 'reduce']).default('system'),
   deepseekApiKey: z.string().max(300).default(''),
   siliconFlowApiKey: z.string().max(300).default(''),
+  senseVoiceModelPath: z.string().trim().max(500).default(''),
   /**
    * Frame recognition during AI classification. Each video costs an extra Douyin detail
    * request and a partial video download, so it can be disabled to reduce platform load.
@@ -142,21 +147,26 @@ export const appPreferencesSchema = z.object({
     .max(WRITEBACK_BATCH_INTERVAL_MAX_SEC)
     .default(WRITEBACK_BATCH_INTERVAL_DEFAULT_SEC),
   /** Empty means <userData>/covers. Covers are cached on demand. */
-  coverCachePath: z.string().trim().max(500).default('')
+  coverCachePath: z.string().trim().max(500).default(''),
+  /** Empty means the user's Downloads/MyLike directory. */
+  downloadPath: z.string().trim().max(500).default('')
 })
 export type AppPreferences = z.infer<typeof appPreferencesSchema>
 export const appPreferencesPatchSchema = z.object({
   startupPage: appPreferencesSchema.shape.startupPage.removeDefault().optional(),
   zoom: appPreferencesSchema.shape.zoom.removeDefault().optional(),
   rememberWindow: appPreferencesSchema.shape.rememberWindow.removeDefault().optional(),
+  sidebarCollapsed: appPreferencesSchema.shape.sidebarCollapsed.removeDefault().optional(),
   motion: appPreferencesSchema.shape.motion.removeDefault().optional(),
   deepseekApiKey: appPreferencesSchema.shape.deepseekApiKey.removeDefault().optional(),
   siliconFlowApiKey: appPreferencesSchema.shape.siliconFlowApiKey.removeDefault().optional(),
+  senseVoiceModelPath: appPreferencesSchema.shape.senseVoiceModelPath.removeDefault().optional(),
   aiVideoInspection: appPreferencesSchema.shape.aiVideoInspection.removeDefault().optional(),
   syncFavoritesToCloud: appPreferencesSchema.shape.syncFavoritesToCloud.removeDefault().optional(),
   autoContinueWriteback: appPreferencesSchema.shape.autoContinueWriteback.removeDefault().optional(),
   writebackBatchIntervalSec: appPreferencesSchema.shape.writebackBatchIntervalSec.removeDefault().optional(),
-  coverCachePath: appPreferencesSchema.shape.coverCachePath.removeDefault().optional()
+  coverCachePath: appPreferencesSchema.shape.coverCachePath.removeDefault().optional(),
+  downloadPath: appPreferencesSchema.shape.downloadPath.removeDefault().optional()
 })
 export interface WindowState {
   x: number

@@ -1,7 +1,12 @@
 import { CollectionActions } from './CollectionActions'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import { Cloud, Pencil, Sparkles, Trash2 } from 'lucide-react'
-import type { FavoriteFolder, FavoritesTask, Snapshot } from '../../shared/contracts'
+import { Cloud, Download, Pencil, Sparkles, Trash2 } from 'lucide-react'
+import {
+  MAX_BATCH_SIZE,
+  type FavoriteFolder,
+  type FavoritesTask,
+  type Snapshot
+} from '../../shared/contracts'
 import type { RecoveryState } from '../../shared/recovery-state'
 import { taskRecovery } from '../../shared/task-recovery'
 import { call, type Perform } from './api'
@@ -109,6 +114,7 @@ export function FavoritesPanel({
   foldersLoaded = true,
   folderId,
   setFolderId,
+  downloadFolder,
   compact = false,
   snapshot,
   error,
@@ -125,6 +131,7 @@ export function FavoritesPanel({
   foldersLoaded?: boolean
   folderId?: string | null
   setFolderId?: (id: string | null) => void
+  downloadFolder?: () => void
   compact?: boolean
   updateTask?: FavoritesTask | null
   recovery?: readonly RecoveryState[]
@@ -163,77 +170,99 @@ export function FavoritesPanel({
     <section className={compact ? 'favorites-toolbar' : 'panel'} aria-label="收藏同步">
       {!compact && <h2>收藏与收藏夹</h2>}
       {setFolderId && (
-        <Select
-          label="收藏夹筛选"
-          value={folderId ?? ''}
-          popupMinWidth={300}
-          onChange={(value) => setFolderId(value || null)}
-          onSelect={(value) => {
-            if (!value || !accountId) return
-            try {
-              setFolderVisits(
-                recordFavoriteFolderVisit(
-                  accountId,
-                  value,
-                  sortedFolders.find((folder) => folder.id === value)?.coverUrl
+        <>
+          <Select
+            label="收藏夹筛选"
+            value={folderId ?? ''}
+            popupMinWidth={300}
+            onChange={(value) => setFolderId(value || null)}
+            onSelect={(value) => {
+              if (!value || !accountId) return
+              try {
+                setFolderVisits(
+                  recordFavoriteFolderVisit(
+                    accountId,
+                    value,
+                    sortedFolders.find((folder) => folder.id === value)?.coverUrl
+                  )
                 )
-              )
-            } catch (error) {
-              notice?.(
-                `保存收藏夹访问记录失败：${error instanceof Error ? error.message : '本地存储不可用。'}`
-              )
-            }
-          }}
-          optionActions={(option) => {
-            const folder = sortedFolders.find((entry) => entry.id === option.value)
-            return folder ? (
-              <>
-                <button
-                  type="button"
-                  aria-label={`编辑 ${folder.title}`}
-                  title="编辑收藏夹"
-                  disabled={busy || !foldersLoaded}
-                  onClick={() => setManageFolder({ folder, action: 'edit' })}
-                >
-                  <Pencil size={14} />
-                </button>
-                <button
-                  type="button"
-                  className="danger-button"
-                  aria-label={`删除 ${folder.title}`}
-                  title="删除收藏夹"
-                  disabled={busy || !foldersLoaded}
-                  onClick={() => setManageFolder({ folder, action: 'delete' })}
-                >
-                  <Trash2 size={14} />
-                </button>
-              </>
-            ) : null
-          }}
-          options={[
-            { value: '', label: '全部收藏' },
-            ...sortedFolders.map((folder) => ({
-              value: folder.id,
-              label: folder.title + ' · ' + folder.localCount,
-              displayLabel: (
+              } catch (error) {
+                notice?.(
+                  `保存收藏夹访问记录失败：${error instanceof Error ? error.message : '本地存储不可用。'}`
+                )
+              }
+            }}
+            optionActions={(option) => {
+              const folder = sortedFolders.find((entry) => entry.id === option.value)
+              return folder ? (
                 <>
-                  <span className="select-option-folder-title">{folder.title}</span>
-                  {folder.remoteId && (
-                    <span
-                      className="select-option-status"
-                      role="img"
-                      aria-label="云端有此收藏夹"
-                      title="云端有此收藏夹"
-                    >
-                      <Cloud size={14} />
-                    </span>
-                  )}
-                  <span className="select-option-folder-count">· {folder.localCount}</span>
+                  <button
+                    type="button"
+                    aria-label={`编辑 ${folder.title}`}
+                    title="编辑收藏夹"
+                    disabled={busy || !foldersLoaded}
+                    onClick={() => setManageFolder({ folder, action: 'edit' })}
+                  >
+                    <Pencil size={14} />
+                  </button>
+                  <button
+                    type="button"
+                    className="danger-button"
+                    aria-label={`删除 ${folder.title}`}
+                    title="删除收藏夹"
+                    disabled={busy || !foldersLoaded}
+                    onClick={() => setManageFolder({ folder, action: 'delete' })}
+                  >
+                    <Trash2 size={14} />
+                  </button>
                 </>
-              )
-            }))
-          ]}
-        />
+              ) : null
+            }}
+            options={[
+              { value: '', label: '全部收藏' },
+              ...sortedFolders.map((folder) => ({
+                value: folder.id,
+                label: folder.title + ' · ' + folder.localCount,
+                displayLabel: (
+                  <>
+                    <span className="select-option-folder-title">{folder.title}</span>
+                    {folder.remoteId && (
+                      <span
+                        className="select-option-status"
+                        role="img"
+                        aria-label="云端有此收藏夹"
+                        title="云端有此收藏夹"
+                      >
+                        <Cloud size={14} />
+                      </span>
+                    )}
+                    <span className="select-option-folder-count">· {folder.localCount}</span>
+                  </>
+                )
+              }))
+            ]}
+          />
+          {selectedFolder && downloadFolder && (
+            <button
+              type="button"
+              disabled={
+                busy ||
+                !foldersLoaded ||
+                !selectedFolder.localCount ||
+                selectedFolder.localCount > MAX_BATCH_SIZE
+              }
+              onClick={downloadFolder}
+              title={
+                selectedFolder.localCount > MAX_BATCH_SIZE
+                  ? `单次最多导出 ${MAX_BATCH_SIZE} 条作品`
+                  : `导出“${selectedFolder.title}”中的全部作品`
+              }
+            >
+              <Download size={14} />
+              下载此收藏夹
+            </button>
+          )}
+        </>
       )}
       {selectedFolder &&
         !selectedFolder.localOnly &&

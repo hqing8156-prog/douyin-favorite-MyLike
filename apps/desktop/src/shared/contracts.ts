@@ -2,7 +2,9 @@ import type { HealthSnapshot } from './health'
 import { z } from 'zod'
 import type { RuntimeEvent } from './runtime-events'
 import type { RecoveryState } from './recovery-state'
+import type { TranscriptionProgress } from './transcription'
 import { appPreferencesPatchSchema, playbackPreferencesSchema, type AppPreferences } from './preferences'
+import { safeMediaUrl } from './media-url'
 export { playbackPreferencesSchema, shortcutKeys } from './preferences'
 
 export const MAX_BATCH_SIZE = 1000
@@ -308,11 +310,61 @@ export const commands = {
   openDataFolder: z.object({ target: z.enum(['data', 'backups', 'logs']) }),
   openLogFile: z.object({ name: z.enum(['cover-refresh', 'duration-refresh']) }),
   pickCoverCacheDirectory: z.object({}),
+  pickDownloadDirectory: z.object({}),
+  pickSenseVoiceModelDirectory: z.object({}),
+  downloadVideo: z.object({
+    accountId: idSchema,
+    workId: workIdSchema,
+    title: z.string().max(1000),
+    url: z
+      .string()
+      .max(16_384)
+      .refine((value) => safeMediaUrl(value) !== null, '视频地址无效。')
+  }),
+  downloadWork: z.object({
+    accountId: idSchema,
+    workId: workIdSchema,
+    mediaType: z.enum(['video', 'gallery', 'text']),
+    title: z.string().max(20_000),
+    author: z.string().max(500),
+    publishedAt: z.number().int().min(0).max(4_102_444_800),
+    caption: z.string().max(20_000).default(''),
+    videos: z
+      .array(
+        z
+          .string()
+          .max(16_384)
+          .refine((value) => safeMediaUrl(value) !== null, '视频地址无效。')
+      )
+      .max(12)
+      .default([]),
+    images: z
+      .array(
+        z.object({
+          url: z
+            .string()
+            .max(16_384)
+            .refine((value) => safeMediaUrl(value) !== null, '图片地址无效。'),
+          liveUrl: z
+            .string()
+            .max(16_384)
+            .refine((value) => safeMediaUrl(value) !== null, '图片地址无效。')
+            .nullable()
+        })
+      )
+      .max(200)
+      .default([])
+  }),
   clearCache: z.object({ accountId: idSchema }),
   media: z.object({
     accountId: idSchema,
     workId: workIdSchema,
     playback: z.object({ queueId: idSchema, revision: z.number().int().min(0) }).optional()
+  }),
+  transcribeVideo: z.object({
+    accountId: idSchema,
+    workId: workIdSchema,
+    url: z.string().max(16_384)
   }),
   comments: playbackScopeSchema.extend({
     workId: workIdSchema,
@@ -400,12 +452,20 @@ export interface DanmakuPage {
   end: number
   total: number
 }
+export interface MediaChapter {
+  /** Position in the video, milliseconds. */
+  timeMs: number
+  title: string
+  detail: string
+}
 export interface Media {
   work: Work
   caption?: string
   videos: string[]
   images: { url: string; liveUrl: string | null }[]
   music: string | null
+  chapters?: MediaChapter[]
+  chapterOverview?: string
   /** Present for video works; null when the platform exposes no danmaku data. */
   danmaku?: DanmakuInfo | null
 }
@@ -875,8 +935,13 @@ export interface Outputs {
   openDataFolder: null
   openLogFile: null
   pickCoverCacheDirectory: string | null
+  pickDownloadDirectory: string | null
+  pickSenseVoiceModelDirectory: string | null
+  downloadVideo: { fileName: string }
+  downloadWork: { fileNames: string[] }
   clearCache: null
   media: Media
+  transcribeVideo: { text: string }
   comments: CommentPage
   danmaku: DanmakuPage
   theme: null
@@ -886,8 +951,16 @@ export interface Outputs {
 }
 export type Result<T> =
   { ok: true; data: T } | { ok: false; error: { code: string; message: string; retryAt?: number } }
+export interface TopControlsVisibility {
+  player: boolean
+  window: boolean
+  maximized: boolean
+}
 export interface DesktopAPI {
   invoke<K extends Command>(command: K, input: z.input<(typeof commands)[K]>): Promise<Result<Outputs[K]>>
+  controlWindow(action: 'minimize' | 'toggle-maximize' | 'close'): Promise<void>
   onChanged(callback: () => void): () => void
+  onTopControlsVisibility(callback: (visibility: TopControlsVisibility) => void): () => void
+  onTranscriptionProgress(callback: (progress: TranscriptionProgress) => void): () => void
   onBeforeQuit(callback: () => Promise<void>): () => void
 }

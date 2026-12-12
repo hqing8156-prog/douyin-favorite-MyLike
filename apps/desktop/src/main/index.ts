@@ -24,11 +24,13 @@ import {
   CHANNEL,
   CHANGED,
   BEFORE_QUIT,
+  DOWNLOAD_PROGRESS,
   QUIT_READY,
   TOP_CONTROLS_VISIBILITY,
   TRANSCRIPTION_PROGRESS,
   WINDOW_CONTROL
 } from '../shared/channels'
+import type { DownloadProgress } from '../shared/download'
 import type { TranscriptionProgress } from '../shared/transcription'
 import { Database } from './storage/client'
 import { DouyinEngine } from './douyin/engine'
@@ -269,12 +271,15 @@ async function bootstrap(): Promise<void> {
       })
     return task
   }
-  const downloadVideo = async (input: {
-    accountId: string
-    workId: string
-    title: string
-    url: string
-  }): Promise<{ fileName: string }> => {
+  const downloadVideo = async (
+    input: {
+      accountId: string
+      workId: string
+      title: string
+      url: string
+    },
+    report?: (receivedBytes: number, totalBytes: number | null) => void
+  ): Promise<{ fileName: string }> => {
     const remote = safeMediaUrl(input.url)
     if (!remote) throw new AppError('INVALID_MEDIA_URL', '视频地址无效。')
     if (mediaUrlExpired(remote))
@@ -316,6 +321,22 @@ async function bootstrap(): Promise<void> {
       if (response) break
     }
     if (!response?.body) throw new AppError('MEDIA_DOWNLOAD_FAILED', failure)
+    const body = response.body
+    const contentLength = Number(response.headers.get('content-length'))
+    const totalBytes = Number.isFinite(contentLength) && contentLength > 0 ? contentLength : null
+    let receivedBytes = 0
+    let lastReport = 0
+    const tracked = (async function* () {
+      for await (const chunk of body as AsyncIterable<Uint8Array>) {
+        receivedBytes += chunk.byteLength
+        const now = Date.now()
+        if (now - lastReport >= 100 || (totalBytes !== null && receivedBytes >= totalBytes)) {
+          lastReport = now
+          report?.(receivedBytes, totalBytes)
+        }
+        yield chunk
+      }
+    })()
     let title = input.title
       .normalize('NFKC')
       .replace(/[<>:"/\\|?*\u0000-\u001f]/g, '_')
@@ -336,10 +357,8 @@ async function bootstrap(): Promise<void> {
       }
       try {
         await handle.close()
-        await pipeline(
-          Readable.from(response.body as AsyncIterable<Uint8Array>),
-          createWriteStream(file, { flags: 'w' })
-        )
+        await pipeline(Readable.from(tracked), createWriteStream(file, { flags: 'w' }))
+        report?.(receivedBytes, totalBytes ?? receivedBytes)
         if ((await stat(file)).size === 0) throw new Error('下载到的视频文件为空。')
         return { fileName }
       } catch (error) {
@@ -352,17 +371,22 @@ async function bootstrap(): Promise<void> {
     }
     throw new AppError('MEDIA_DOWNLOAD_FAILED', '同名下载文件过多，请整理下载目录后重试。')
   }
-  const downloadWork = async (input: {
-    accountId: string
-    workId: string
-    mediaType: 'video' | 'gallery' | 'text'
-    title: string
-    author: string
-    publishedAt: number
-    caption: string
-    videos: string[]
-    images: { url: string; liveUrl: string | null }[]
-  }): Promise<{ fileNames: string[] }> => {
+  const downloadWork = async (
+    input: {
+      accountId: string
+      workId: string
+      mediaType: 'video' | 'gallery' | 'text'
+      title: string
+      author: string
+      publishedAt: number
+      caption: string
+      videos: string[]
+      images: { url: string; liveUrl: string | null }[]
+    },
+    onProgress?: (progress: DownloadProgress) => void
+  ): Promise<{ fileNames: string[] }> => {
+    const emit = (update: Omit<DownloadProgress, 'accountId' | 'workId'>) =>
+      onProgress?.({ accountId: input.accountId, workId: input.workId, ...update })
     const title = input.title
       .normalize('NFKC')
       .replace(/[<>:"/\\|?*\u0000-\u001f]/g, '_')
@@ -376,12 +400,15 @@ async function bootstrap(): Promise<void> {
     if (input.mediaType === 'video') {
       const url = input.videos[0]
       if (!url) throw new AppError('MEDIA_DOWNLOAD_FAILED', '作品没有可下载的视频地址。')
-      const result = await downloadVideo({
-        accountId: input.accountId,
-        workId: input.workId,
-        title: input.title,
-        url
-      })
+      const result = await downloadVideo(
+        {
+          accountId: input.accountId,
+          workId: input.workId,
+          title: input.title,
+          url
+        },
+        (receivedBytes, totalBytes) => emit({ current: 1, total: 1, receivedBytes, totalBytes })
+      )
       return { fileNames: [result.fileName] }
     }
 
@@ -390,7 +417,10 @@ async function bootstrap(): Promise<void> {
     await mkdir(directory, { recursive: true })
     const accountSession = coverSession(input.accountId)
     const fetchers = accountSession ? [accountSession, uiSession] : [uiSession]
-    const getImage = async (remoteValue: string): Promise<{ bytes: Buffer; type: string }> => {
+    const getImage = async (
+      remoteValue: string,
+      report?: (receivedBytes: number, totalBytes: number | null) => void
+    ): Promise<{ bytes: Buffer; type: string }> => {
       const remote = safeMediaUrl(remoteValue)
       if (!remote) throw new AppError('INVALID_MEDIA_URL', '图片地址无效。')
       if (mediaUrlExpired(remote))
@@ -420,7 +450,10 @@ async function bootstrap(): Promise<void> {
               continue
             }
             const chunks: Uint8Array[] = []
+            const contentLength = Number(response.headers.get('content-length'))
+            const totalBytes = Number.isFinite(contentLength) && contentLength > 0 ? contentLength : null
             let size = 0
+            let lastReport = 0
             while (true) {
               const { done, value } = await reader.read()
               if (done) break
@@ -429,8 +462,14 @@ async function bootstrap(): Promise<void> {
                 await reader.cancel()
                 throw new AppError('MEDIA_DOWNLOAD_FAILED', '单张图片超过 8 MB，无法导出。')
               }
+              const now = Date.now()
+              if (now - lastReport >= 100) {
+                lastReport = now
+                report?.(size, totalBytes)
+              }
               chunks.push(value)
             }
+            report?.(size, totalBytes ?? size)
             const bytes = Buffer.concat(chunks)
             const type = imageContentType(bytes)
             if (!type.startsWith('image/')) {
@@ -476,7 +515,14 @@ async function bootstrap(): Promise<void> {
       const created: string[] = []
       try {
         for (const [index, image] of input.images.entries()) {
-          const { bytes, type } = await getImage(image.url)
+          const { bytes, type } = await getImage(image.url, (receivedBytes, totalBytes) =>
+            emit({
+              current: index + 1,
+              total: input.images.length,
+              receivedBytes,
+              totalBytes
+            })
+          )
           const fileName = `${String(index + 1).padStart(2, '0')}.${extension(type)}`
           const file = join(directory, folderName, fileName)
           await writeFile(file, bytes, { flag: 'wx' })
@@ -500,8 +546,15 @@ async function bootstrap(): Promise<void> {
     const imageUrls = [...new Set([...input.images.map((image) => image.url), ...markdownImages])]
     const embeddedImages = new Map<string, { bytes: Buffer; type: string }>()
     let totalImageBytes = 0
-    for (const url of imageUrls) {
-      const image = await getImage(url)
+    for (const [index, url] of imageUrls.entries()) {
+      const image = await getImage(url, (receivedBytes, totalBytes) =>
+        emit({
+          current: index + 1,
+          total: imageUrls.length,
+          receivedBytes,
+          totalBytes
+        })
+      )
       totalImageBytes += image.bytes.length
       if (totalImageBytes > 40_000_000)
         throw new AppError('MEDIA_DOWNLOAD_FAILED', '正文图片总量超过 40 MB，无法生成 PDF。')
@@ -751,6 +804,9 @@ async function bootstrap(): Promise<void> {
       if (!quitting && !win.isDestroyed()) win.webContents.send(TRANSCRIPTION_PROGRESS, progress)
     }
   )
+  const sendDownloadProgress = (progress: DownloadProgress) => {
+    if (!quitting && !win.isDestroyed()) win.webContents.send(DOWNLOAD_PROGRESS, progress)
+  }
   ipcMain.handle(CHANNEL, async (event, command: unknown, input: unknown) => {
     try {
       const frameUrl = event.senderFrame?.url
@@ -761,10 +817,27 @@ async function bootstrap(): Promise<void> {
         throw new AppError('INVALID_COMMAND', '不支持的操作。')
       const parsed = commands[command as Command].safeParse(input)
       if (!parsed.success) throw new AppError('INVALID_INPUT', '操作参数无效。')
-      if (command === 'downloadVideo')
-        return { ok: true, data: await downloadVideo(commands.downloadVideo.parse(parsed.data)) }
+      if (command === 'downloadVideo') {
+        const download = commands.downloadVideo.parse(parsed.data)
+        return {
+          ok: true,
+          data: await downloadVideo(download, (receivedBytes, totalBytes) =>
+            sendDownloadProgress({
+              accountId: download.accountId,
+              workId: download.workId,
+              current: 1,
+              total: 1,
+              receivedBytes,
+              totalBytes
+            })
+          )
+        }
+      }
       if (command === 'downloadWork')
-        return { ok: true, data: await downloadWork(commands.downloadWork.parse(parsed.data)) }
+        return {
+          ok: true,
+          data: await downloadWork(commands.downloadWork.parse(parsed.data), sendDownloadProgress)
+        }
       return { ok: true, data: await service!.execute(command as Command, parsed.data) }
     } catch (error) {
       return { ok: false, error: publicError(error) }

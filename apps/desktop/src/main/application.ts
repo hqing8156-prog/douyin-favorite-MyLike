@@ -175,17 +175,22 @@ export class Application {
     // Touch the AI log at startup so the folder is never empty when users go
     // looking for a recovery file.
     void this.logs.append('ai-classification.log', `===== ${new Date().toISOString()} 应用启动 =====`)
-    this.videoTranscriber = new VideoTranscriber((progress) => {
-      const detail =
-        progress.phase === 'recognizing'
-          ? ` ${progress.currentChunk}/${progress.totalChunks} 段，${progress.text.length} 字`
-          : ''
-      void this.logs.append(
-        'video-transcription.log',
-        `${new Date().toISOString()} account=${progress.accountId} work=${progress.workId} phase=${progress.phase}${detail}`
-      )
-      this.onTranscriptionProgress(progress)
-    })
+    this.videoTranscriber = new VideoTranscriber(
+      (progress) => {
+        const detail =
+          progress.phase === 'recognizing'
+            ? ` ${progress.currentChunk}/${progress.totalChunks} 段，${progress.text.length} 字`
+            : ''
+        void this.logs.append(
+          'video-transcription.log',
+          `${new Date().toISOString()} account=${progress.accountId} work=${progress.workId} phase=${progress.phase}${detail}`
+        )
+        this.onTranscriptionProgress(progress)
+      },
+      (message) => {
+        void this.logs.append('video-transcription.log', `${new Date().toISOString()} ${message}`)
+      }
+    )
     engine.setObserver((accountId, event) => this.record(accountId, event))
     this.authentication = new Authentication(
       engine,
@@ -2707,9 +2712,10 @@ export class Application {
           return result
         } catch (error) {
           const detail = error instanceof Error ? error.message : String(error)
+          const cancelled = error instanceof AppError && error.code === 'TRANSCRIPTION_CANCELLED'
           void this.logs.append(
             'video-transcription.log',
-            `${new Date().toISOString()} account=${input.accountId} work=${input.workId} result=failed error=${detail}`
+            `${new Date().toISOString()} account=${input.accountId} work=${input.workId} result=${cancelled ? 'cancelled' : 'failed'}${cancelled ? '' : ` error=${detail}`}`
           )
           throw error
         }

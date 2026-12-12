@@ -15,6 +15,9 @@ const root = fileURLToPath(new URL('../', import.meta.url))
 const manifest = JSON.parse(readFileSync(join(root, 'package.json'), 'utf8'))
 const packages = new Map()
 
+// Some packages publish a lowercase alias instead of the SPDX identifier.
+const licenseFileNames = { 'apache-2.0': 'Apache-2.0', boost: 'BSL-1.0', 'bsl-1.0': 'BSL-1.0' }
+
 function locate(name, parent) {
   const require = createRequire(join(parent, 'package.json'))
   for (const base of require.resolve.paths(name) ?? []) {
@@ -30,9 +33,11 @@ function visit(name, parent) {
   const pkg = JSON.parse(readFileSync(join(folder, 'package.json'), 'utf8'))
   const files = readdirSync(folder).filter((file) => /^(licen[cs]e|copying|notice)([.-]|$)/i.test(file))
   const texts = files.map((file) => readFileSync(join(folder, file), 'utf8'))
-  if (!texts.length && pkg.license === 'Apache-2.0') {
+  const license = String(pkg.license ?? '')
+  const licenseFile = join(root, 'licenses', `${licenseFileNames[license.toLowerCase()] ?? license}.txt`)
+  if (!texts.length && existsSync(licenseFile)) {
     texts.push(`Package author: ${pkg.author ?? 'Not specified'}\n\n`)
-    texts.push(readFileSync(join(root, 'licenses', 'Apache-2.0.txt'), 'utf8'))
+    texts.push(readFileSync(licenseFile, 'utf8'))
   }
   if (!texts.length && pkg.license === 'MIT') {
     texts.push(

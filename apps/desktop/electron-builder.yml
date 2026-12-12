@@ -7,7 +7,18 @@ files:
   - out/**
   - '!out/legal/**'
   - assets/icon.png
+  # onnxruntime ships binaries for every platform; keep only win32 x64.
+  - '!node_modules/onnxruntime-node/bin/napi-v6/darwin/**'
+  - '!node_modules/onnxruntime-node/bin/napi-v6/linux/**'
+  - '!node_modules/onnxruntime-node/bin/napi-v6/win32/arm64/**'
 asarUnpack:
+  - node_modules/@gutenye/ocr-node/**
+  - node_modules/@gutenye/ocr-models/**
+  - node_modules/@techstark/opencv-js/**
+  - node_modules/onnxruntime-node/**
+  - node_modules/onnxruntime-common/**
+  - node_modules/sharp/**
+  - node_modules/@img/**
   - node_modules/tesseract.js/**
   - node_modules/tesseract.js-core/**
   - node_modules/@tesseract.js-data/chi_sim/**

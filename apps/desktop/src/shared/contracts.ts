@@ -2,7 +2,8 @@ import type { HealthSnapshot } from './health'
 import { z } from 'zod'
 import type { RuntimeEvent } from './runtime-events'
 import type { RecoveryState } from './recovery-state'
-import type { TranscriptionProgress } from './transcription'
+import type { TranscriptionProgress, TranscriptionResult } from './transcription'
+import type { DownloadProgress } from './download'
 import { appPreferencesPatchSchema, playbackPreferencesSchema, type AppPreferences } from './preferences'
 import { safeMediaUrl } from './media-url'
 export { playbackPreferencesSchema, shortcutKeys } from './preferences'
@@ -941,7 +942,7 @@ export interface Outputs {
   downloadWork: { fileNames: string[] }
   clearCache: null
   media: Media
-  transcribeVideo: { text: string }
+  transcribeVideo: TranscriptionResult
   comments: CommentPage
   danmaku: DanmakuPage
   theme: null
@@ -962,5 +963,6 @@ export interface DesktopAPI {
   onChanged(callback: () => void): () => void
   onTopControlsVisibility(callback: (visibility: TopControlsVisibility) => void): () => void
   onTranscriptionProgress(callback: (progress: TranscriptionProgress) => void): () => void
+  onDownloadProgress(callback: (progress: DownloadProgress) => void): () => void
   onBeforeQuit(callback: () => Promise<void>): () => void
 }

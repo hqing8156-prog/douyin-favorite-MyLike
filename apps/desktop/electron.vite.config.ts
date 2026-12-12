@@ -14,7 +14,8 @@ export default defineConfig({
       rollupOptions: {
         input: {
           index: resolve('src/main/index.ts'),
-          'database-worker': resolve('src/main/storage/worker.ts')
+          'database-worker': resolve('src/main/storage/worker.ts'),
+          'subtitle-ocr-worker': resolve('src/main/subtitle-ocr-worker.ts')
         },
         output: { format: 'cjs', entryFileNames: '[name].cjs' }
       }

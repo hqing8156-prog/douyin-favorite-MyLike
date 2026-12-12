@@ -26,9 +26,15 @@ export function usePlayerShortcuts(
         !!target &&
         (target.isContentEditable ||
           ['TEXTAREA', 'SELECT'].includes(target.tagName) ||
-          (target instanceof HTMLInputElement &&
-            target.type !== 'range' &&
-            !['checkbox', 'radio'].includes(target.type)))
+          (target instanceof HTMLInputElement && !['checkbox', 'radio'].includes(target.type)))
+      // A focused range slider owns its horizontal keys (and Home/End), so the
+      // volume/seek bars can be adjusted and letters like Q must not toggle the
+      // queue. Vertical arrows still navigate works, matching the seek bar's
+      // documented ArrowDown behavior.
+      const rangeNavigation =
+        target instanceof HTMLInputElement &&
+        target.type === 'range' &&
+        ['ArrowUp', 'ArrowDown', 'PageUp', 'PageDown'].includes(event.code)
       // Space / Enter activate the focused button or toggle its checkbox, so those
       // must stay native instead of firing the shortcut mapped to the same key.
       const activating =
@@ -45,7 +51,7 @@ export function usePlayerShortcuts(
         event.altKey ||
         event.shiftKey ||
         event.repeat ||
-        editing ||
+        (editing && !rangeNavigation) ||
         activating ||
         (target && target.closest('[role=combobox], [role=listbox], [role=menu]'))
       )

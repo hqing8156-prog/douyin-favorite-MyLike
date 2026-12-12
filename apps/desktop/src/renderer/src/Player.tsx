@@ -1,4 +1,12 @@
-import { useEffect, useLayoutEffect, useRef, useState, type CSSProperties, type RefObject } from 'react'
+import {
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useRef,
+  useState,
+  type CSSProperties,
+  type RefObject
+} from 'react'
 import {
   ArrowLeft,
   ChevronLeft,
@@ -25,6 +33,7 @@ import {
 } from 'lucide-react'
 import type { PlaybackPosition, PlaybackPreferences, UnlikeTask } from '../../shared/contracts'
 import type { TranscriptionProgress } from '../../shared/transcription'
+import { downloadProgressFraction, type DownloadProgress } from '../../shared/download'
 import type { Playback } from './usePlayback'
 import { CommentsPanel } from './CommentsPanel'
 import { DanmakuLayer } from './DanmakuLayer'
@@ -38,7 +47,10 @@ import { FavoriteDialog } from './FavoriteDialog'
 import { ArticleView } from './ArticleView'
 import { cachedCoverUrl } from './CoverImage'
 import { call } from './api'
-import { splitTranscriptSentences } from '../../shared/transcription'
+import { splitTranscriptSentences, type TimedTranscriptSegment } from '../../shared/transcription'
+
+/** A transcript line; `timeSeconds` is null while the text is still streaming. */
+type TranscriptLine = { timeSeconds: number | null; text: string }
 
 type Props = {
   playback: Playback
@@ -74,6 +86,8 @@ type Props = {
   exit: () => Promise<void>
 }
 const seconds = (value: number) => (Number.isFinite(value) ? Math.max(0, Math.min(86400, value)) : 0)
+/** Short videos are quicker to watch, so local transcription only targets long ones. */
+const TRANSCRIPTION_MIN_DURATION_SECONDS = 4 * 60
 const clock = (value: number) =>
   `${Math.floor(seconds(value) / 60)}:${String(Math.floor(seconds(value) % 60)).padStart(2, '0')}`
 const danmakuSizes = [
@@ -118,7 +132,6 @@ export function Player({
     scope = playback.key
   const stage = useRef<HTMLElement>(null),
     video = useRef<HTMLVideoElement>(null),
-    videoBackdrop = useRef<HTMLVideoElement>(null),
     poster = useRef<HTMLImageElement>(null),
     preloadedImage = useRef<HTMLImageElement | null>(null),
     music = useRef<HTMLAudioElement>(null),
@@ -143,22 +156,27 @@ export function Player({
     [musicWarning, setMusicWarning] = useState('')
   const [coverFailed, setCoverFailed] = useState(false)
   const [captionExpanded, setCaptionExpanded] = useState(false)
-  const [captionOverlayWidth, setCaptionOverlayWidth] = useState(900)
   const [captionReaderOpen, setCaptionReaderOpen] = useState(false)
   const [captionReaderWidth, setCaptionReaderWidth] = useState(29)
   const [transcriptOpen, setTranscriptOpen] = useState(false)
   const [transcriptStatus, setTranscriptStatus] = useState<'idle' | 'loading' | 'done' | 'error'>('idle')
   const [transcriptProgress, setTranscriptProgress] = useState<TranscriptionProgress | null>(null)
-  const [transcriptSegments, setTranscriptSegments] = useState<string[]>([])
+  const [transcriptSegments, setTranscriptSegments] = useState<TranscriptLine[]>([])
+  // Lines from the streamed text fade out while the final transcript fades in,
+  // so the completed result replaces them without a hard swap.
+  const [transcriptLeavingSegments, setTranscriptLeavingSegments] = useState<TranscriptLine[] | null>(null)
   const [transcriptError, setTranscriptError] = useState('')
   const [rotation, setRotation] = useState(0)
   const [downloadBusy, setDownloadBusy] = useState(false)
   const [downloadStatus, setDownloadStatus] = useState('')
+  const [downloadProgress, setDownloadProgress] = useState<DownloadProgress | null>(null)
   const currentWorkId = useRef(work.id)
   const [danmakuMenu, setDanmakuMenu] = useState(false)
   const [musicVolumeOpen, setMusicVolumeOpen] = useState(false)
   const commentsButton = useRef<HTMLButtonElement>(null)
   const transcriptRequest = useRef(0)
+  const transcriptSegmentsRef = useRef<TranscriptLine[]>([])
+  const transcriptLeaveTimer = useRef<number | null>(null)
   const danmakuControl = useRef<HTMLDivElement>(null)
   const [collected, setCollected] = useState(false),
     [liked, setLiked] = useState(true)
@@ -182,7 +200,15 @@ export function Player({
     currentWorkId.current = work.id
     setRotation(0)
     setDownloadStatus('')
+    setDownloadProgress(null)
   }, [work.id])
+  useEffect(
+    () =>
+      window.mylike.onDownloadProgress((progress) => {
+        if (progress.workId === currentWorkId.current) setDownloadProgress(progress)
+      }),
+    []
+  )
   useEffect(() => setDanmakuMenu(false), [work.id])
   useEffect(() => setMusicVolumeOpen(false), [work.id, media?.music])
   useEffect(() => {
@@ -286,7 +312,8 @@ export function Player({
       current = false
     }
   }, [queue.accountId, work.id, libraryRevision])
-  const lastVolume = useRef(preferences.volume || 0.7)
+  const lastVolume = useRef(preferences.volume || 0.7),
+    lastMusicVolume = useRef(preferences.musicVolume || 0.7)
   const hint = (id: ShortcutAction, text: string) =>
     preferences.shortcuts[id] === 'None' ? text : `${text} (${keyLabel(preferences.shortcuts[id])})`
   const playingRef = useRef(playing),
@@ -296,7 +323,9 @@ export function Player({
     endedOnce = useRef(queue.completed),
     musicEnded = useRef(false),
     liveHold = useRef<number | null>(null),
-    resumeVideo = useRef(queue.position.seconds)
+    resumeVideo = useRef(queue.position.seconds),
+    /** A play() promise can resolve after pause(); do not treat that late event as user intent. */
+    pausedAt = useRef(0)
   const disposed = useRef(new WeakSet<HTMLMediaElement>())
   const seekPointer = useRef(false),
     pendingSeek = useRef<number | null>(null),
@@ -314,16 +343,12 @@ export function Player({
     captionAuthorId = media?.work.authorId ?? work.authorId ?? null,
     captionAuthorUrl = media?.work.authorUrl ?? work.authorUrl ?? null,
     captionTitle = media?.caption || media?.work.title || work.title,
+    // The library record may carry the duration before the media element loads;
+    // when neither is known yet the control stays available.
+    transcriptDurationSeconds = work.durationMs ? work.durationMs / 1000 : videoDuration,
+    transcriptTooShort =
+      transcriptDurationSeconds > 0 && transcriptDurationSeconds <= TRANSCRIPTION_MIN_DURATION_SECONDS,
     captionPublishedAt = media?.work.publishedAt || work.publishedAt
-  useEffect(() => {
-    const backdrop = videoBackdrop.current,
-      foreground = video.current
-    if (!backdrop || !foreground || mediaType !== 'video') return
-    if (backdrop.readyState >= 1 && foreground.readyState >= 1) backdrop.currentTime = foreground.currentTime
-    backdrop.playbackRate = preferences.speed
-    if (playing && !queue.completed) void backdrop.play().catch(() => {})
-    else backdrop.pause()
-  }, [source, mediaType, playing, queue.completed, preferences.speed])
   const chapterPosition = seekPreview ?? videoTime
   const currentChapterIndex =
     media?.chapters?.reduce(
@@ -331,6 +356,45 @@ export function Player({
       -1
     ) ?? -1
   const currentChapter = currentChapterIndex >= 0 ? media?.chapters?.[currentChapterIndex] : undefined
+  const updateTranscriptSegments = useCallback((segments: TranscriptLine[]) => {
+    transcriptSegmentsRef.current = segments
+    setTranscriptSegments(segments)
+  }, [])
+  // The final transcript replaces the streamed previews; keep the previews on
+  // stage for a short cross-fade instead of deleting them in a single frame.
+  const finishTranscript = useCallback(
+    (text: string, timed?: TimedTranscriptSegment[]) => {
+      const next: TranscriptLine[] = timed?.length
+        ? timed.map((line) => ({ timeSeconds: line.timeSeconds, text: line.text }))
+        : splitTranscriptSentences(text).map((line) => ({ timeSeconds: null, text: line }))
+      const current = transcriptSegmentsRef.current
+      const currentText = current
+        .map((line) => line.text)
+        .join('\n')
+        .trim()
+      const nextText = next
+        .map((line) => line.text)
+        .join('\n')
+        .trim()
+      if (next.length && current.length && currentText !== nextText) {
+        setTranscriptLeavingSegments(current)
+        if (transcriptLeaveTimer.current !== null) window.clearTimeout(transcriptLeaveTimer.current)
+        transcriptLeaveTimer.current = window.setTimeout(() => {
+          transcriptLeaveTimer.current = null
+          setTranscriptLeavingSegments(null)
+        }, 260)
+      }
+      updateTranscriptSegments(next)
+      setTranscriptStatus('done')
+    },
+    [updateTranscriptSegments]
+  )
+  useEffect(
+    () => () => {
+      if (transcriptLeaveTimer.current !== null) window.clearTimeout(transcriptLeaveTimer.current)
+    },
+    []
+  )
   const requestTranscription = async () => {
     if (!source || mediaType !== 'video') return
     const request = ++transcriptRequest.current
@@ -343,7 +407,12 @@ export function Player({
       totalChunks: 0,
       text: ''
     })
-    setTranscriptSegments([])
+    setTranscriptLeavingSegments(null)
+    if (transcriptLeaveTimer.current !== null) {
+      window.clearTimeout(transcriptLeaveTimer.current)
+      transcriptLeaveTimer.current = null
+    }
+    updateTranscriptSegments([])
     setTranscriptError('')
     try {
       const result = await call(
@@ -354,8 +423,7 @@ export function Player({
         })
       )
       if (request !== transcriptRequest.current || !playback.isCurrent(scope)) return
-      setTranscriptSegments(splitTranscriptSentences(result.text))
-      setTranscriptStatus('done')
+      finishTranscript(result.text, result.segments)
     } catch (error) {
       if (request !== transcriptRequest.current || !playback.isCurrent(scope)) return
       setTranscriptError(error instanceof Error ? error.message : String(error))
@@ -372,10 +440,24 @@ export function Player({
         )
           return
         setTranscriptProgress(progress)
-        setTranscriptSegments(splitTranscriptSentences(progress.text))
-        setTranscriptStatus(progress.phase === 'complete' ? 'done' : 'loading')
+        if (progress.phase === 'complete') {
+          finishTranscript(progress.text, progress.segments)
+          return
+        }
+        if (progress.segments?.length)
+          updateTranscriptSegments(
+            progress.segments.map((line) => ({ timeSeconds: line.timeSeconds, text: line.text }))
+          )
+        else if (!transcriptSegmentsRef.current.some((line) => line.timeSeconds !== null))
+          // Before the first timed window has been recognized, plain lines keep
+          // the sidebar from staying empty. Once times exist, progress from the
+          // subtitle scan (same text, no segments) must not strip them.
+          updateTranscriptSegments(
+            splitTranscriptSentences(progress.text).map((line) => ({ timeSeconds: null, text: line }))
+          )
+        setTranscriptStatus('loading')
       }),
-    [queue.accountId, work.id, playback, scope]
+    [queue.accountId, work.id, playback, scope, finishTranscript, updateTranscriptSegments]
   )
   const danmakuInfo = !gallery && media?.work.mediaType === 'video' ? (media.danmaku ?? null) : null,
     danmakuAvailable = !!danmakuInfo && danmakuInfo.enabled && danmakuInfo.count > 0,
@@ -384,6 +466,11 @@ export function Player({
   // An unavailable work still keeps its cached cover on stage: signed cover
   // URLs expire, so the app protocol reads the local `.img` copy first.
   const coverSrc = coverUrl ? cachedCoverUrl(coverUrl) : null,
+    // The blurred stage backdrop is always a still frame from the work's cover.
+    // It used to be a second, muted <video> mirroring playback (and, for
+    // galleries, the current slide), so the background animated along with
+    // playback and decoded the media twice; the cover keeps it static.
+    backdropSrc = coverSrc ?? media?.images[0]?.url ?? null,
     unavailableCover = coverSrc && !coverFailed && (error || mediaError) ? coverSrc : null
   // A retry clears the playback error first, which re-attempts the cover too.
   useEffect(() => setCoverFailed(false), [coverSrc, error, mediaError])
@@ -417,6 +504,7 @@ export function Player({
   )
   const pause = () => {
     playingRef.current = false
+    pausedAt.current = performance.now()
     setPlaying(false)
     video.current?.pause()
     music.current?.pause()
@@ -632,6 +720,22 @@ export function Player({
     setSeekPreview(value)
     if (!seekInFlight.current) seekToPending()
   }
+  /** Transcript lines jump the video and the progress bar to where they were spoken. */
+  const jumpToTranscriptLine = (line: TranscriptLine) => {
+    const time = line.timeSeconds
+    const element = video.current
+    if (time === null || !element) return
+    const duration = Number.isFinite(element.duration) ? element.duration : null
+    const target = Math.max(0, duration ? Math.min(time, Math.max(0, duration - 0.05)) : time)
+    pendingSeek.current = target
+    setSeekPreview(target)
+    // A line click is a single target: seek right away instead of queueing
+    // behind any seek still in flight, so rapid clicks land on the last line.
+    seekInFlight.current = true
+    resumeVideo.current = seconds(target)
+    setVideoTime(resumeVideo.current)
+    element.currentTime = target
+  }
   const finishVideoSeek = () => {
     seekPointer.current = false
     if (!seekInFlight.current) seekToPending()
@@ -679,7 +783,7 @@ export function Player({
     setCommentsOpen(true)
   }
   const toggleTranscript = () => {
-    if (clean || !playback.isCurrent(scope)) return
+    if (clean || !playback.isCurrent(scope) || transcriptTooShort) return
     if (transcriptOpen) {
       setTranscriptOpen(false)
       return
@@ -715,6 +819,7 @@ export function Player({
     const requestedWorkId = work.id
     setDownloadBusy(true)
     setDownloadStatus('')
+    setDownloadProgress(null)
     try {
       const result = await call(
         window.mylike.invoke('downloadWork', {
@@ -744,8 +849,11 @@ export function Player({
       reportError(`下载视频失败：${error instanceof Error ? error.message : String(error)}`)
     } finally {
       setDownloadBusy(false)
+      setDownloadProgress(null)
     }
   }
+  const downloadFraction =
+    downloadBusy && downloadProgress ? downloadProgressFraction(downloadProgress) : null
   const retryMedia = () => {
     pause()
     playingRef.current = true
@@ -753,10 +861,13 @@ export function Player({
     playback.retry()
   }
   const toggleMute = () => {
-    if (preferences.volume > 0) {
-      lastVolume.current = preferences.volume
-      updatePreferences({ volume: 0 })
-    } else updatePreferences({ volume: lastVolume.current })
+    // The shortcut and toolbar button mute every audible track; gallery music
+    // has its own volume, but a global mute must silence it too.
+    if (preferences.volume > 0 || preferences.musicVolume > 0) {
+      if (preferences.volume > 0) lastVolume.current = preferences.volume
+      if (preferences.musicVolume > 0) lastMusicVolume.current = preferences.musicVolume
+      updatePreferences({ volume: 0, musicVolume: 0 })
+    } else updatePreferences({ volume: lastVolume.current, musicVolume: lastMusicVolume.current })
   }
   useEffect(() => {
     if (!preferences.pauseOnBlur) return
@@ -950,22 +1061,12 @@ export function Player({
               <p>可以刷新地址重试，或稍后重新打开作品。</p>
             </div>
           )}
-          {source && mediaType === 'video' && !mediaError && (
-            <div className="video-backdrop" aria-hidden>
-              <video
-                ref={videoBackdrop}
-                src={source}
-                muted
-                loop
-                playsInline
-                preload="metadata"
-                onLoadedMetadata={(event) => {
-                  const foreground = video.current
-                  if (foreground && foreground.readyState >= 1)
-                    event.currentTarget.currentTime = foreground.currentTime
-                }}
-              />
-            </div>
+          {source && mediaType === 'video' && !mediaError && backdropSrc && (
+            <div
+              className="video-backdrop"
+              style={{ backgroundImage: `url("${backdropSrc}")` }}
+              aria-hidden
+            />
           )}
           {source && !mediaError && (
             <PreparedVideo
@@ -1003,7 +1104,15 @@ export function Player({
                   video.current?.pause()
                   return
                 }
-                if (!playingRef.current) play()
+                if (playingRef.current) return
+                // A pause() issued right before this play event must win over
+                // the element's in-flight play() promise; otherwise the two
+                // handlers would restart each other indefinitely.
+                if (performance.now() - pausedAt.current < 250) {
+                  video.current?.pause()
+                  return
+                }
+                play()
               }}
               onPlaying={() => setLiveStill(false)}
               onPause={(event) => {
@@ -1024,9 +1133,6 @@ export function Player({
                 playback.report(scope, positionRef.current())
               }}
               onSeeked={(event) => {
-                const backdrop = videoBackdrop.current
-                if (backdrop && backdrop.readyState >= 1)
-                  backdrop.currentTime = event.currentTarget.currentTime
                 completeSeek(event.currentTarget)
               }}
               onEnded={(event) => {
@@ -1078,10 +1184,10 @@ export function Player({
               }}
             />
           )}
-          {gallery && slide && (
+          {gallery && backdropSrc && (
             <div
               className="gallery-backdrop"
-              style={{ backgroundImage: `url("${slide.url}")` }}
+              style={{ backgroundImage: `url("${backdropSrc}")` }}
               aria-hidden
             />
           )}
@@ -1210,8 +1316,10 @@ export function Player({
               gallery={gallery}
               expanded={captionExpanded}
               overlayExpanded={captionExpanded && preferences.captionExpansionMode === 'overlay'}
-              overlayWidth={captionOverlayWidth}
-              resizeOverlayWidth={setCaptionOverlayWidth}
+              overlayWidth={preferences.captionOverlayWidth}
+              overlayHeight={preferences.captionOverlayHeight}
+              resizeOverlay={(patch) => updatePreferences(patch)}
+              togglePlay={() => (playingRef.current ? pause() : play())}
               toggle={() => {
                 if (captionExpanded) setCaptionExpanded(false)
                 else if (preferences.captionExpansionMode === 'side') {
@@ -1360,30 +1468,48 @@ export function Player({
                   )}
                 </>
               )}
-              {(transcriptStatus === 'loading' || transcriptStatus === 'error') &&
-                !!transcriptSegments.length && (
-                  <ol className="transcript-segments">
-                    {transcriptSegments.map((sentence, index) => (
-                      <li key={`${index}:${sentence}`}>{sentence}</li>
-                    ))}
-                  </ol>
-                )}
+              {(transcriptLeavingSegments || transcriptSegments.length > 0) && (
+                <div className="transcript-segments-stack">
+                  {transcriptLeavingSegments && (
+                    <ol className="transcript-segments transcript-segments--leaving" aria-hidden="true">
+                      {transcriptLeavingSegments.map((line, index) => (
+                        <li key={`${index}:${line.text}`}>{line.text}</li>
+                      ))}
+                    </ol>
+                  )}
+                  {transcriptSegments.length > 0 && (
+                    <ol
+                      className={`transcript-segments${transcriptLeavingSegments ? ' transcript-segments--enter' : ''}`}
+                    >
+                      {transcriptSegments.map((line, index) => (
+                        <li key={`${index}:${line.text}`}>
+                          {line.timeSeconds === null ? (
+                            line.text
+                          ) : (
+                            <button
+                              type="button"
+                              className="transcript-jump"
+                              title="跳转到这一句"
+                              onClick={() => jumpToTranscriptLine(line)}
+                            >
+                              {line.text}
+                            </button>
+                          )}
+                        </li>
+                      ))}
+                    </ol>
+                  )}
+                </div>
+              )}
               {transcriptStatus === 'error' && (
                 <div className="transcript-error" role="alert">
                   <p>{transcriptError}</p>
                   <button onClick={() => void requestTranscription()}>重试</button>
                 </div>
               )}
-              {transcriptStatus === 'done' &&
-                (transcriptSegments.length ? (
-                  <ol className="transcript-segments">
-                    {transcriptSegments.map((sentence, index) => (
-                      <li key={`${index}:${sentence}`}>{sentence}</li>
-                    ))}
-                  </ol>
-                ) : (
-                  <p className="transcript-status">没有识别到语音内容。</p>
-                ))}
+              {transcriptStatus === 'done' && !transcriptSegments.length && (
+                <p className="transcript-status">没有识别到语音内容。</p>
+              )}
             </div>
           </aside>
         )}
@@ -1556,17 +1682,52 @@ export function Player({
             )}
             {(queue.source === 'likes' || queue.source === 'favorites') && media && (
               <button
-                className={`download-control${downloadStatus ? ' is-downloaded' : ''}`}
-                aria-label={downloadStatus ? `已导出：${downloadStatus}` : '导出当前作品'}
+                className={`download-control${downloadStatus ? ' is-downloaded' : ''}${downloadBusy ? ' is-downloading' : ''}`}
+                aria-label={
+                  downloadBusy
+                    ? downloadFraction === null
+                      ? '正在下载'
+                      : `正在下载 ${Math.round(downloadFraction * 100)}%`
+                    : downloadStatus
+                      ? `已导出：${downloadStatus}`
+                      : '导出当前作品'
+                }
                 title={
-                  downloadStatus
-                    ? `已导出：${downloadStatus}`
-                    : '视频保存为 MP4；图集保存图片；下载目录可在设置中更改'
+                  downloadBusy
+                    ? downloadFraction === null
+                      ? '正在下载…'
+                      : `正在下载 ${Math.round(downloadFraction * 100)}%`
+                    : downloadStatus
+                      ? `已导出：${downloadStatus}`
+                      : '视频保存为 MP4；图集保存图片；下载目录可在设置中更改'
                 }
                 disabled={downloadBusy}
                 onClick={() => void downloadCurrentWork()}
               >
-                {downloadBusy ? <LoaderCircle size={19} /> : <Download size={19} />}
+                {downloadBusy ? (
+                  <span className="download-progress" aria-hidden="true">
+                    <svg className="download-progress-ring" viewBox="0 0 26 26">
+                      <circle className="download-progress-track" cx="13" cy="13" r="11.5" />
+                      <circle
+                        className={`download-progress-value${downloadFraction === null ? ' is-indeterminate' : ''}`}
+                        cx="13"
+                        cy="13"
+                        r="11.5"
+                        pathLength={100}
+                        style={
+                          downloadFraction === null
+                            ? undefined
+                            : { strokeDashoffset: 100 - downloadFraction * 100 }
+                        }
+                      />
+                    </svg>
+                    <span className="download-progress-icon">
+                      <Download size={13} />
+                    </span>
+                  </span>
+                ) : (
+                  <Download size={19} />
+                )}
               </button>
             )}
             {(!queue.source || queue.source === 'likes') && (
@@ -1682,9 +1843,16 @@ export function Player({
             {!article && !gallery && source && (
               <button
                 className="transcript-control"
-                aria-label={transcriptOpen ? '关闭视频转写' : '转写视频'}
+                aria-label={
+                  transcriptTooShort
+                    ? '仅支持 4 分钟以上的视频转写'
+                    : transcriptOpen
+                      ? '关闭视频转写'
+                      : '转写视频'
+                }
                 aria-pressed={transcriptOpen}
-                title="转写视频（本机 SenseVoice）"
+                title={transcriptTooShort ? '仅支持 4 分钟以上的视频转写' : '转写视频（本机 SenseVoice）'}
+                disabled={transcriptTooShort}
                 onClick={toggleTranscript}
               >
                 <FileText size={19} />
@@ -1717,12 +1885,16 @@ export function Player({
             {!article && (
               <label title="音量">
                 <button
-                  aria-label={preferences.volume === 0 ? '恢复音量' : '静音'}
+                  aria-label={preferences.volume === 0 && preferences.musicVolume === 0 ? '恢复音量' : '静音'}
                   title={hint('mute', '静音 / 恢复音量')}
                   onClick={toggleMute}
-                  onDoubleClick={() => updatePreferences({ volume: 0 })}
+                  onDoubleClick={() => updatePreferences({ volume: 0, musicVolume: 0 })}
                 >
-                  {preferences.volume === 0 ? <VolumeX size={17} /> : <Volume2 size={17} />}
+                  {preferences.volume === 0 && preferences.musicVolume === 0 ? (
+                    <VolumeX size={17} />
+                  ) : (
+                    <Volume2 size={17} />
+                  )}
                 </button>
                 <input
                   aria-label="音量"

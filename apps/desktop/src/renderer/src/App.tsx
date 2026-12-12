@@ -396,7 +396,8 @@ export function App() {
     if (snapshot?.playback) void perform('恢复播放', () => playback.resume(snapshot.playback!))
   }
   const playerMode = !!playback.view && !presentation.leaving
-  const sidebarHidden = playerMode || sidebarCollapsed
+  // Collapsing outside the player keeps a slim icon rail so the main tabs stay reachable.
+  const sidebarRail = sidebarCollapsed && !playerMode
   const toggleSidebar = () => {
     const next = !sidebarCollapsed
     setSidebarCollapsed(next)
@@ -409,7 +410,7 @@ export function App() {
   }
   return (
     <div
-      className={`app-shell${playerMode ? ' player-mode' : ''}${sidebarHidden ? ' sidebar-collapsed' : ''}`}
+      className={`app-shell${playerMode ? ' player-mode' : ''}${sidebarRail ? ' sidebar-rail' : ''}${playerMode ? ' sidebar-collapsed' : ''}`}
     >
       {windowControlsAvailable && (
         <div className="window-controls" aria-label="窗口控制">
@@ -450,7 +451,7 @@ export function App() {
           </button>
         </div>
       )}
-      <div className="sidebar-region" inert={sidebarHidden} aria-hidden={sidebarHidden}>
+      <div className="sidebar-region" inert={playerMode} aria-hidden={playerMode}>
         <Sidebar
           snapshot={snapshot}
           tab={tab}
@@ -460,6 +461,7 @@ export function App() {
           account={account}
           setAdding={setAdding}
           perform={perform}
+          collapsed={sidebarRail}
           onCollapse={toggleSidebar}
         />
       </div>

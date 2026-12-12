@@ -1,6 +1,6 @@
 {
   "name": "mylike-desktop",
-  "version": "2.2.3",
+  "version": "2.2.4",
   "description": "MyLike Electron desktop application",
   "author": "MyLike contributors",
   "license": "MIT",
@@ -24,13 +24,16 @@
     "package:win": "pnpm build && electron-builder --win portable zip --x64 --publish never"
   },
   "dependencies": {
+    "@gutenye/ocr-node": "1.4.9",
     "@tanstack/react-virtual": "3.14.21",
     "@tesseract.js-data/chi_sim": "1.0.0",
     "json-bigint": "1.0.0",
     "lucide-react": "1.61.0",
+    "pinyin-pro": "3.29.5",
     "react": "19.3.1",
     "react-dom": "19.3.1",
     "sherpa-onnx-node": "1.13.8",
+    "sharp": "0.34.3",
     "tesseract.js": "7.0.0",
     "zod": "4.6.7"
   },

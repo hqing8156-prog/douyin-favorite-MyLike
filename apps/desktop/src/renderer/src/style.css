@@ -29,6 +29,10 @@
   --player-track: #ffffff90;
   --player-track-muted: #ffffff35;
   --player-thumb: #fff;
+  --player-bar-height: 2px;
+  --gallery-progress-track: #ffffff55;
+  --gallery-progress-fill: #fff;
+  --gallery-progress-ring: #ffffff90;
   --player-footer-line: #ffffff08;
   --player-shadow: 0 18px 80px #0006;
   color-scheme: dark;
@@ -56,9 +60,13 @@
   --player-hover: #0000000d;
   --player-control-text: #454d5b;
   --player-control-hover: #0000000d;
-  --player-track: #515b6a;
-  --player-track-muted: #a0a6b0;
-  --player-thumb: #454d5b;
+  --player-track: #333c4b;
+  --player-track-muted: #6f7887;
+  --player-thumb: #333c4b;
+  --player-bar-height: 3px;
+  --gallery-progress-track: #333c4b3d;
+  --gallery-progress-fill: #2c3442;
+  --gallery-progress-ring: #2c34427a;
   --player-footer-line: #c6c8cc;
   --player-shadow: 0 18px 60px #26344f24;
   color-scheme: light;
@@ -270,6 +278,7 @@ button svg {
   overflow: hidden;
   background: var(--bg);
   color: var(--text);
+  transition: grid-template-columns 0.18s ease;
 }
 .sidebar-region {
   min-width: 0;
@@ -340,7 +349,8 @@ html[data-window-controls='visible'] .window-controls {
   display: none;
 }
 @media (prefers-reduced-motion: reduce) {
-  .app-shell {
+  .app-shell,
+  .sidebar {
     transition: none;
   }
 }
@@ -353,6 +363,7 @@ html[data-window-controls='visible'] .window-controls {
   display: flex;
   flex-direction: column;
   padding: 16px 16px 14px;
+  transition: width 0.18s ease;
 }
 .brand {
   display: flex;
@@ -409,6 +420,47 @@ html[data-window-controls='visible'] .window-controls {
 .sidebar-expand:hover:not(:disabled) {
   background: var(--soft);
   color: var(--text);
+}
+/* Collapsed sidebar keeps a slim rail with the main tabs only. */
+.app-shell.sidebar-rail {
+  grid-template-columns: 64px minmax(0, 1fr);
+}
+.sidebar-rail .sidebar {
+  width: 64px;
+  padding: 16px 8px 14px;
+  overflow-x: hidden;
+}
+.sidebar-rail .brand {
+  justify-content: center;
+  margin: 12px 0 18px;
+}
+.sidebar-rail .brand > span,
+.sidebar-rail .sidebar-toggle,
+.sidebar-rail .sidebar-account-area {
+  display: none;
+}
+.sidebar-rail .brand-mark {
+  width: 36px;
+  height: 36px;
+  border-radius: 12px;
+}
+.sidebar-rail .nav-item {
+  justify-content: center;
+  gap: 0;
+  padding: 0;
+}
+.sidebar-rail .nav-text {
+  display: none;
+}
+.sidebar-rail .nav-item.active:before {
+  left: -8px;
+}
+.sidebar-rail .activity-dot {
+  position: absolute;
+  top: 8px;
+  right: 8px;
+  margin-left: 0;
+  box-shadow: 0 0 0 2px var(--sidebar);
 }
 .section-label {
   font-size: 11px;

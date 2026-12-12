@@ -111,15 +111,15 @@ html[data-player-controls='hidden'] .player-heading {
   container-type: size;
   background: var(--player-stage);
 }
-/* The 20px band is the hit area; only the 2px line inside it is painted. Hovering
+/* The 20px band is the hit area; only the thin line inside it is painted. Hovering
    anywhere on the band thickens every segment, matching the video seek bar. */
 .gallery-progress {
-  --gallery-bar-height: 2px;
+  --gallery-bar-height: var(--player-bar-height, 2px);
   position: absolute;
   z-index: 4;
   top: -10px;
-  right: 12px;
-  left: 12px;
+  right: 0;
+  left: 0;
   display: flex;
   gap: 3px;
   height: 20px;
@@ -146,25 +146,30 @@ html[data-player-controls='hidden'] .player-heading {
   background: transparent;
   cursor: inherit;
 }
+/* The global `button:hover` fill outranks the transparent background above and
+   would paint the whole 20px hit band as a light pill around the bar, which
+   reads as a glow. Hover feedback is the bar thickening, so keep the band clear. */
+.gallery-progress-segment:hover:not(:disabled) {
+  background: transparent;
+}
 .gallery-progress-segment::before,
 .gallery-progress-segment::after {
   content: '';
   position: absolute;
   top: 50%;
   height: var(--gallery-bar-height);
-  border-radius: 2px;
   transform: translateY(-50%);
   transition: height 0.12s;
 }
 .gallery-progress-segment::before {
   right: 0;
   left: 0;
-  background: #ffffff55;
+  background: var(--gallery-progress-track);
 }
 .gallery-progress-segment::after {
   left: 0;
   width: var(--segment-progress);
-  background: #fff;
+  background: var(--gallery-progress-fill);
   transition:
     height 0.12s,
     width 0.2s linear;
@@ -173,7 +178,7 @@ html[data-player-controls='hidden'] .player-heading {
   outline: 0;
 }
 .gallery-progress-segment:focus-visible::before {
-  box-shadow: 0 0 0 2px #ffffff90;
+  box-shadow: 0 0 0 2px var(--gallery-progress-ring);
 }
 .video-surface,
 .stage > video,
@@ -201,25 +206,25 @@ html[data-player-controls='hidden'] .player-heading {
   z-index: 1;
   isolation: isolate;
 }
+/* Both backdrops paint a still cover frame: a second playing <video> here used
+   to mirror playback, so the blurred background moved with the video (and with
+   every slide change in a gallery) and decoded the media twice. */
 .video-backdrop {
   position: absolute;
   z-index: 0;
   inset: -28px;
   overflow: hidden;
+  background-position: center;
+  background-size: cover;
+  filter: blur(28px) brightness(0.72) saturate(0.82);
   pointer-events: none;
+  transform: scale(1.08);
 }
 .video-backdrop::after {
   position: absolute;
   inset: 0;
   background: linear-gradient(135deg, #0008, #0005 50%, #0009);
   content: '';
-}
-.video-backdrop > video {
-  width: 100%;
-  height: 100%;
-  object-fit: cover;
-  filter: blur(28px) brightness(0.72) saturate(0.82);
-  transform: scale(1.08);
 }
 .gallery-backdrop {
   position: absolute;
@@ -494,7 +499,7 @@ html[data-player-controls='hidden'] .player-heading {
   top: 50%;
   transform: translateY(-50%);
   width: 100%;
-  height: 2px;
+  height: var(--player-bar-height, 2px);
   background: linear-gradient(to right, var(--player-track) var(--progress), var(--player-track-muted) 0);
   pointer-events: none;
   transition:
@@ -674,12 +679,13 @@ html[data-player-controls='hidden'] .player-heading {
   color: #e4e4e7;
   font-size: 12px;
 }
-.gallery-badge {
+.media-badge {
   flex-shrink: 0;
   border-radius: 4px;
   padding: 2px 5px;
   background: #ffffff35;
   font-size: 11px;
+  pointer-events: auto;
 }
 .caption-text {
   display: flex;
@@ -690,9 +696,8 @@ html[data-player-controls='hidden'] .player-heading {
   font-size: 14px;
   line-height: 1.6;
 }
-.caption-text.resizing-width {
-  cursor: ew-resize;
-  user-select: none;
+.caption-resize-column {
+  display: contents;
 }
 .caption-text p {
   display: -webkit-box;
@@ -731,11 +736,15 @@ html[data-player-controls='hidden'] .player-heading {
   background: var(--player-surface);
 }
 .transcript-panel,
-.comments-panel {
+.comments-panel,
+.caption-reader-panel {
+  /* Keep the side panels' top row (and the reader's 收起 button) clear of the
+     custom window controls in the top-right corner. */
   margin-top: max(30px, env(titlebar-area-height, 30px));
 }
 .player-shell:fullscreen .transcript-panel,
-.player-shell:fullscreen .comments-panel {
+.player-shell:fullscreen .comments-panel,
+.player-shell:fullscreen .caption-reader-panel {
   margin-top: 8px;
 }
 .transcript-panel {
@@ -856,6 +865,62 @@ html[data-player-controls='hidden'] .player-heading {
   line-height: 1.8;
   overflow-wrap: anywhere;
 }
+.transcript-jump {
+  display: block;
+  width: 100%;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  border-radius: 4px;
+  background: none;
+  color: inherit;
+  font: inherit;
+  line-height: inherit;
+  text-align: left;
+  overflow-wrap: anywhere;
+  cursor: pointer;
+}
+/* The app-wide button styles paint a hover background and a focus ring; a
+   transcript line should read as plain text, so keep it unchanged. */
+button.transcript-jump:hover:not(:disabled),
+button.transcript-jump:focus,
+button.transcript-jump:focus-visible,
+button.transcript-jump:active {
+  background: none;
+  color: inherit;
+  outline: none;
+  box-shadow: none;
+}
+.transcript-segments-stack {
+  position: relative;
+}
+.transcript-segments--leaving {
+  position: absolute;
+  top: 0;
+  left: 0;
+  right: 0;
+  pointer-events: none;
+  animation: transcript-fade-out 0.24s ease forwards;
+}
+.transcript-segments--enter {
+  animation: transcript-fade-in 0.24s ease;
+}
+@keyframes transcript-fade-out {
+  from {
+    opacity: 1;
+  }
+  to {
+    opacity: 0;
+  }
+}
+@keyframes transcript-fade-in {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
+  }
+}
 .caption-reader-resizer {
   position: absolute;
   z-index: 4;
@@ -969,14 +1034,15 @@ html[data-player-controls='hidden'] .player-heading {
   overflow: visible;
   padding-right: 8px;
 }
+/* The expanded caption stays a bottom band: it keeps the collapsed caption's
+   bottom edge and grows upward, so the video above it stays visible. It keeps
+   the original `linear-gradient(transparent, #0009)` scrim (inherited from
+   .media-caption) and the same top padding, so the shadow looks unchanged. */
 .media-caption.expanded-overlay {
-  inset: 0;
   z-index: 6;
   display: flex;
   flex-direction: column;
   justify-content: flex-end;
-  padding: 24px;
-  background: linear-gradient(transparent, #0009);
   pointer-events: auto;
 }
 .media-caption.expanded-overlay .caption-author {
@@ -987,9 +1053,9 @@ html[data-player-controls='hidden'] .player-heading {
 }
 .media-caption.expanded-overlay .caption-text {
   display: flex;
-  flex: 1 1 0%;
-  flex-direction: column;
-  align-items: stretch;
+  flex: 0 1 auto;
+  flex-direction: row;
+  align-items: flex-end;
   width: min(var(--caption-overlay-width, 900px), 100%);
   min-height: 0;
   margin: 0;
@@ -997,15 +1063,41 @@ html[data-player-controls='hidden'] .player-heading {
 }
 .media-caption.expanded-overlay .caption-text p {
   display: block;
-  flex: 1 1 0%;
-  max-height: none;
+  flex: 1 1 auto;
+  max-height: var(--caption-overlay-height, min(30vh, 280px));
   overflow-y: auto;
   overscroll-behavior: contain;
   padding-right: 8px;
 }
+/* The 收起 column is the width handle, the 图文 badge is the height handle:
+   long-press either one before dragging, so plain clicks still pause/expand. */
+.media-caption.expanded-overlay .caption-resize-column {
+  display: flex;
+  flex: 0 0 auto;
+  align-self: stretch;
+  flex-direction: column;
+  justify-content: flex-end;
+  align-items: center;
+  min-height: 0;
+  padding-left: 6px;
+  cursor: ew-resize;
+  user-select: none;
+}
+.media-caption.expanded-overlay .caption-resize-column.resizing {
+  cursor: ew-resize;
+  user-select: none;
+}
+.media-caption.expanded-overlay .media-badge {
+  cursor: ns-resize;
+  user-select: none;
+}
+.media-caption.expanded-overlay .media-badge.resizing {
+  cursor: ns-resize;
+  user-select: none;
+}
 .media-caption.expanded-overlay .caption-text button {
   align-self: flex-end;
-  margin-top: 12px;
+  margin-top: 0;
 }
 .playback-controls {
   position: relative;
@@ -1167,8 +1259,61 @@ html[data-player-controls='hidden'] .player-heading {
 .playback-controls .download-control.is-downloaded {
   color: #80d889;
 }
+.playback-controls .download-control {
+  position: relative;
+}
 .playback-controls .download-control:disabled {
   opacity: 0.55;
+}
+.playback-controls .transcript-control:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+.playback-controls .download-control.is-downloading:disabled {
+  opacity: 1;
+}
+.download-progress {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+.playback-controls .download-control .download-progress-ring {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  transform: rotate(-90deg);
+}
+.download-progress-track,
+.download-progress-value {
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 2;
+}
+.download-progress-track {
+  stroke-opacity: 0.25;
+}
+.download-progress-value {
+  stroke-dasharray: 100;
+  stroke-linecap: round;
+  transition: stroke-dashoffset 120ms linear;
+}
+.download-progress-value.is-indeterminate {
+  stroke-dasharray: 24 76;
+  transform-box: fill-box;
+  transform-origin: center;
+  animation: download-progress-spin 0.9s linear infinite;
+}
+@keyframes download-progress-spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+.playback-controls .download-control .download-progress-icon svg {
+  width: 13px;
+  height: 13px;
 }
 .playback-controls .danmaku-control {
   font-size: 13px;
@@ -1544,6 +1689,10 @@ html[data-player-controls='hidden'] .player-heading {
 @media (prefers-reduced-motion: reduce) {
   .player-shell {
     transition: none;
+  }
+  .transcript-segments--leaving,
+  .transcript-segments--enter {
+    animation: none;
   }
   @container player (max-width: 760px) {
     .player-body:has(.caption-reader-panel) .stage {

@@ -3,12 +3,14 @@ import {
   CHANNEL,
   CHANGED,
   BEFORE_QUIT,
+  DOWNLOAD_PROGRESS,
   QUIT_READY,
   TOP_CONTROLS_VISIBILITY,
   TRANSCRIPTION_PROGRESS,
   WINDOW_CONTROL
 } from '../shared/channels'
 import type { DesktopAPI, TopControlsVisibility } from '../shared/contracts'
+import type { DownloadProgress } from '../shared/download'
 import type { TranscriptionProgress } from '../shared/transcription'
 
 const closingCallbacks = new Set<() => Promise<void>>()
@@ -43,6 +45,11 @@ const api: DesktopAPI = {
       callback(progress)
     ipcRenderer.on(TRANSCRIPTION_PROGRESS, listener)
     return () => ipcRenderer.removeListener(TRANSCRIPTION_PROGRESS, listener)
+  },
+  onDownloadProgress(callback) {
+    const listener = (_event: Electron.IpcRendererEvent, progress: DownloadProgress) => callback(progress)
+    ipcRenderer.on(DOWNLOAD_PROGRESS, listener)
+    return () => ipcRenderer.removeListener(DOWNLOAD_PROGRESS, listener)
   },
   onBeforeQuit(callback) {
     closingCallbacks.add(callback)

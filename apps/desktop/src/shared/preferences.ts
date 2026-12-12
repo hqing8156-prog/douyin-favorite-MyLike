@@ -44,6 +44,10 @@ export const playbackPreferencesSchema = z
     volume: z.number().min(0).max(1).default(0.7),
     musicVolume: z.number().min(0).max(1).default(0.7),
     captionExpansionMode: z.enum(['overlay', 'side']).default('overlay'),
+    /** Width of the expanded caption overlay, dragged from the 收起 column. */
+    captionOverlayWidth: z.number().min(320).max(2000).default(900),
+    /** Text height of the expanded caption overlay. 0 keeps the automatic height. */
+    captionOverlayHeight: z.number().min(0).max(4000).default(0),
     speed: z.number().min(0.5).max(3).default(1),
     continuous: z.boolean().default(true),
     autoplay: z.boolean().default(true),

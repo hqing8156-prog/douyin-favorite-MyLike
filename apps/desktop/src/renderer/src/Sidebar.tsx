@@ -31,6 +31,7 @@ type Props = {
   account: Account | undefined
   setAdding: Dispatch<SetStateAction<boolean>>
   perform: Perform
+  collapsed: boolean
   onCollapse: () => void
 }
 export function Sidebar({
@@ -42,6 +43,7 @@ export function Sidebar({
   account,
   setAdding,
   perform,
+  collapsed,
   onCollapse
 }: Props) {
   const [manage, setManage] = useState<'rename' | 'remove' | null>(null)
@@ -74,12 +76,14 @@ export function Sidebar({
             key={item.id}
             className={tab === item.id ? 'nav-item active' : 'nav-item'}
             aria-current={tab === item.id ? 'page' : undefined}
+            aria-label={item.text}
+            title={collapsed ? item.text : undefined}
             onClick={() => {
               void back().then(() => setTab(item.id))
             }}
           >
             <item.icon size={18} />
-            {item.text}
+            <span className="nav-text">{item.text}</span>
             {item.id === 'tasks' && taskRunning && (
               <span className="activity-dot" title="任务进行中" aria-hidden="true" />
             )}

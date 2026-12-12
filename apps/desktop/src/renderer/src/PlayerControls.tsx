@@ -5,6 +5,8 @@ import {
   useRef,
   useState,
   type CSSProperties,
+  type MouseEvent as ReactMouseEvent,
+  type PointerEvent as ReactPointerEvent,
   type ReactNode
 } from 'react'
 import { AuthorName } from './AuthorName'
@@ -308,12 +310,14 @@ export function MediaCaption({
   toggle,
   overlayExpanded = false,
   overlayWidth = 900,
-  resizeOverlayWidth,
+  overlayHeight = 0,
+  resizeOverlay,
   readerMode = false,
   closeReader,
   hint,
   openAuthor,
   copyAuthor,
+  togglePlay,
   notice
 }: {
   author: string
@@ -328,7 +332,9 @@ export function MediaCaption({
   toggle: () => void
   overlayExpanded?: boolean
   overlayWidth?: number
-  resizeOverlayWidth?: (width: number) => void
+  /** Persisted text height of the expanded overlay; 0 keeps the automatic height. */
+  overlayHeight?: number
+  resizeOverlay?: (patch: { captionOverlayWidth?: number; captionOverlayHeight?: number }) => void
   readerMode?: boolean
   closeReader?: () => void
   hint: string
@@ -340,12 +346,28 @@ export function MediaCaption({
     authorUrl?: string | null
   ) => void
   copyAuthor: (author: string) => void
+  /** Clicking the caption itself toggles playback; the resize column keeps its own gestures. */
+  togglePlay?: () => void
   notice?: ReactNode
 }) {
   const [overflow, setOverflow] = useState(false)
-  const [resizingWidth, setResizingWidth] = useState(false)
+  const [resizing, setResizing] = useState<'width' | 'height' | null>(null)
   const text = useRef<HTMLParagraphElement>(null)
-  const widthDrag = useRef<{ pointerId: number; startX: number; startWidth: number } | null>(null)
+  const hold = useRef<{
+    pointerId: number
+    mode: 'width' | 'height'
+    startX: number
+    startY: number
+    startWidth: number
+    startHeight: number
+    timer: number
+    active: boolean
+    element: HTMLElement
+  } | null>(null)
+  // A long press that became a drag must not also trigger the 收起 click.
+  const swallowClick = useRef(false)
+  const resizeOverlayRef = useRef(resizeOverlay)
+  resizeOverlayRef.current = resizeOverlay
   const id = useId()
   useLayoutEffect(() => {
     const node = text.current
@@ -357,21 +379,129 @@ export function MediaCaption({
     observer.observe(node)
     return () => observer.disconnect()
   }, [title, expanded])
+  useEffect(() => () => window.clearTimeout(hold.current?.timer), [])
   const date = publishedAt > 0 ? new Date(publishedAt * 1000) : null
-  const captionTextClassName = [
-    'caption-text',
-    expanded && 'expanded',
-    readerMode && 'reader-content',
-    resizingWidth && 'resizing-width'
-  ]
+  const toggleFromCaption = (event: ReactMouseEvent) => {
+    if (swallowClick.current) {
+      swallowClick.current = false
+      return
+    }
+    if ((event.target as HTMLElement).closest('button, a, [role="button"], .caption-author-name')) return
+    if (window.getSelection()?.toString()) return
+    event.stopPropagation()
+    togglePlay?.()
+  }
+  const startResize = (event: ReactPointerEvent<HTMLElement>, mode: 'width' | 'height') => {
+    if (!overlayExpanded || !resizeOverlay || event.button !== 0) return
+    swallowClick.current = false
+    const element = event.currentTarget
+    const stage = element.closest('.stage')
+    const hold_: NonNullable<typeof hold.current> = {
+      pointerId: event.pointerId,
+      mode,
+      startX: event.clientX,
+      startY: event.clientY,
+      startWidth: overlayWidth,
+      startHeight:
+        overlayHeight > 0
+          ? overlayHeight
+          : Math.min(
+              text.current?.getBoundingClientRect().height ?? 0,
+              stage?.clientHeight ?? Number.POSITIVE_INFINITY
+            ),
+      timer: 0,
+      active: false,
+      element
+    }
+    // A plain click must keep pausing/collapsing, so the drag starts either
+    // after a deliberate hold or as soon as the pointer really moves. Document
+    // listeners (below) keep the gesture alive after the pointer leaves these
+    // small handles, which is why they are not bound to the handle itself.
+    hold_.timer = window.setTimeout(() => {
+      if (hold.current !== hold_ || hold_.active) return
+      hold_.active = true
+      setResizing(mode)
+    }, 240)
+    hold.current = hold_
+  }
+  useEffect(() => {
+    const move = (event: PointerEvent) => {
+      const drag = hold.current
+      if (!drag || drag.pointerId !== event.pointerId) return
+      // A release that happened outside the window may swallow pointerup.
+      if (event.buttons === 0) {
+        finish(event)
+        return
+      }
+      if (!drag.active) {
+        // A small threshold tells a click apart from a drag without ever
+        // cancelling a drag the user already started.
+        if (Math.hypot(event.clientX - drag.startX, event.clientY - drag.startY) < 4) return
+        window.clearTimeout(drag.timer)
+        drag.active = true
+        setResizing(drag.mode)
+      }
+      event.preventDefault()
+      const stage = drag.element.closest('.stage')
+      if (drag.mode === 'width') {
+        const widthMax = Math.max(320, Math.min(2000, (stage?.clientWidth ?? 2000) - 48))
+        resizeOverlayRef.current?.({
+          captionOverlayWidth: Math.round(
+            Math.max(320, Math.min(widthMax, drag.startWidth + event.clientX - drag.startX))
+          )
+        })
+        return
+      }
+      const heightMax = Math.max(160, (stage?.clientHeight ?? 800) - 96)
+      resizeOverlayRef.current?.({
+        captionOverlayHeight: Math.round(
+          Math.max(80, Math.min(heightMax, drag.startHeight - (event.clientY - drag.startY)))
+        )
+      })
+    }
+    const finish = (event: PointerEvent) => {
+      const drag = hold.current
+      if (!drag || drag.pointerId !== event.pointerId) return
+      window.clearTimeout(drag.timer)
+      if (drag.active) {
+        swallowClick.current = true
+        // The click fired after the drag can land on the video underneath when
+        // the pointer ended outside the caption; swallow it before any handler.
+        const swallow = (click: MouseEvent) => {
+          swallowClick.current = false
+          click.preventDefault()
+          click.stopPropagation()
+        }
+        document.addEventListener('click', swallow, { capture: true, once: true })
+        window.setTimeout(() => document.removeEventListener('click', swallow, true), 0)
+        setResizing(null)
+      }
+      hold.current = null
+    }
+    document.addEventListener('pointermove', move)
+    document.addEventListener('pointerup', finish)
+    document.addEventListener('pointercancel', finish)
+    return () => {
+      document.removeEventListener('pointermove', move)
+      document.removeEventListener('pointerup', finish)
+      document.removeEventListener('pointercancel', finish)
+    }
+  }, [])
+  const captionTextClassName = ['caption-text', expanded && 'expanded', readerMode && 'reader-content']
     .filter(Boolean)
     .join(' ')
   return (
     <div
       className={`media-caption${notice ? ' has-notice' : ''}${readerMode ? ' reader-mode' : ''}${overlayExpanded ? ' expanded-overlay' : ''}`}
       style={
-        overlayExpanded ? ({ '--caption-overlay-width': `${overlayWidth}px` } as CSSProperties) : undefined
+        overlayExpanded
+          ? ({
+              '--caption-overlay-width': `${overlayWidth}px`,
+              ...(overlayHeight > 0 ? { '--caption-overlay-height': `${overlayHeight}px` } : {})
+            } as CSSProperties)
+          : undefined
       }
+      onClick={readerMode ? undefined : toggleFromCaption}
     >
       {notice && (
         <div className="caption-notice" role="alert">
@@ -394,7 +524,13 @@ export function MediaCaption({
             · {date.toLocaleDateString('zh-CN', { year: 'numeric', month: 'long', day: 'numeric' })}
           </time>
         )}
-        {gallery && <span className="gallery-badge">图文</span>}
+        <span
+          className={`media-badge${resizing === 'height' ? ' resizing' : ''}`}
+          title={overlayExpanded ? '长按拖动调整文案高度' : undefined}
+          onPointerDown={(event) => startResize(event, 'height')}
+        >
+          {gallery ? '图文' : '视频'}
+        </span>
         {readerMode && closeReader && (
           <span
             className="caption-reader-close"
@@ -416,49 +552,28 @@ export function MediaCaption({
       </div>
       <div
         className={captionTextClassName}
-        title={overlayExpanded ? '按住鼠标右键拖动调整文案宽度' : undefined}
-        onPointerDown={(event) => {
-          if (!overlayExpanded || !resizeOverlayWidth || event.button !== 2) return
-          event.preventDefault()
-          event.stopPropagation()
-          widthDrag.current = {
-            pointerId: event.pointerId,
-            startX: event.clientX,
-            startWidth: overlayWidth
-          }
-          setResizingWidth(true)
-          event.currentTarget.setPointerCapture(event.pointerId)
-        }}
-        onPointerMove={(event) => {
-          const drag = widthDrag.current
-          if (!drag || drag.pointerId !== event.pointerId) return
-          resizeOverlayWidth?.(
-            Math.max(500, Math.min(1400, Math.round(drag.startWidth + event.clientX - drag.startX)))
-          )
-        }}
-        onPointerUp={(event) => {
-          if (widthDrag.current?.pointerId !== event.pointerId) return
-          widthDrag.current = null
-          setResizingWidth(false)
-        }}
-        onPointerCancel={(event) => {
-          if (widthDrag.current?.pointerId !== event.pointerId) return
-          widthDrag.current = null
-          setResizingWidth(false)
-        }}
-        onContextMenu={(event) => {
-          if (!overlayExpanded) return
-          event.preventDefault()
-          event.stopPropagation()
-        }}
+        title={overlayExpanded ? '长按「图文」上下拖动调高度，长按右侧「收起」列左右调宽度' : undefined}
       >
         <p ref={text} id={id}>
           {title || '未命名作品'}
         </p>
-        {!readerMode && (overflow || expanded) && (
-          <button title={hint} aria-expanded={expanded} aria-controls={id} onClick={toggle}>
-            {expanded ? '收起' : '展开'}
-          </button>
+        {!readerMode && (
+          <div
+            className={`caption-resize-column${resizing === 'width' ? ' resizing' : ''}`}
+            onClickCapture={(event) => {
+              if (!swallowClick.current) return
+              swallowClick.current = false
+              event.preventDefault()
+              event.stopPropagation()
+            }}
+            onPointerDown={(event) => startResize(event, 'width')}
+          >
+            {(overflow || expanded) && (
+              <button title={hint} aria-expanded={expanded} aria-controls={id} onClick={toggle}>
+                {expanded ? '收起' : '展开'}
+              </button>
+            )}
+          </div>
         )}
       </div>
     </div>

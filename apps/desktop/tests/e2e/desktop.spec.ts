@@ -1084,21 +1084,25 @@ test('creates an isolated SQLite profile, persists accounts and theme, and loads
   await expect(page.locator('html')).toHaveAttribute('data-theme', 'light')
 })
 
-test('collapses the sidebar for more room and keeps it collapsed after restart', async () => {
+test('collapses the sidebar to a rail that keeps the main tabs and stays collapsed after restart', async () => {
   const width = () => page.locator('.sidebar-region').evaluate((node) => node.getBoundingClientRect().width)
   await expect.poll(width).toBeGreaterThan(200)
   await page.getByRole('button', { name: '收起侧边栏' }).click()
-  await expect.poll(width).toBeLessThan(1)
-  await expect(page.locator('.sidebar-region')).toHaveAttribute('inert', '')
+  await expect.poll(width).toBeLessThan(80)
+  await expect.poll(width).toBeGreaterThan(50)
+  await expect(page.getByRole('button', { name: '喜欢的内容' })).toBeVisible()
+  await page.getByRole('button', { name: '喜欢的内容' }).click()
+  await expect(page.getByRole('button', { name: '喜欢的内容' })).toHaveAttribute('aria-current', 'page')
   await expect(page.getByRole('button', { name: '展开侧边栏' })).toBeVisible()
   await expect.poll(async () => (await invoke('snapshot')).data.appPreferences.sidebarCollapsed).toBe(true)
   await page.getByRole('button', { name: '展开侧边栏' }).click()
   await expect.poll(width).toBeGreaterThan(200)
   await page.getByRole('button', { name: '收起侧边栏' }).click()
-  await expect.poll(width).toBeLessThan(1)
+  await expect.poll(width).toBeLessThan(80)
   await app.close()
   await launch()
-  await expect.poll(width).toBeLessThan(1)
+  await expect.poll(width).toBeLessThan(80)
+  await expect(page.getByRole('button', { name: '喜欢的内容' })).toBeVisible()
   await page.getByRole('button', { name: '展开侧边栏' }).click()
   await expect.poll(width).toBeGreaterThan(200)
 })
@@ -1997,6 +2001,9 @@ test('mixes live original audio with gallery music and controls both through pau
   await invoke('playbackPreferences', { preferences: { ...preferences, continuous: false } })
   await page.getByRole('button', { name: '顺序播放', exact: true }).click()
   await readyVideo(0)
+  // Pin the live slide: the fixture clip is short, and an auto-advance would
+  // unmount the <video> mid-test and leave only the gallery music.
+  await page.locator('.gallery-progress').click({ position: { x: 2, y: 4 } })
   const sound = () =>
     page.evaluate(() =>
       Array.from(document.querySelectorAll('video,audio')).map((v) => ({
@@ -2822,16 +2829,69 @@ test('overlays expandable captions, selects speeds with a popup and highlights t
   expect(overlayAlignment.background).toContain('linear-gradient')
   const captionText = page.locator('.caption-text'),
     initialCaptionWidth = await captionText.evaluate((node) => node.getBoundingClientRect().width),
-    captionBox = (await captionText.boundingBox())!
-  await page.mouse.move(captionBox.x + 80, captionBox.y + 40)
-  await page.mouse.down({ button: 'right' })
-  await page.mouse.move(captionBox.x + 180, captionBox.y + 40, { steps: 5 })
-  await page.mouse.up({ button: 'right' })
+    captionTextBox = (await captionText.boundingBox())!,
+    stageBox = (await page.locator('.stage').boundingBox())!,
+    textBox = (await captionText.locator('p').boundingBox())!
+  // A plain click on the caption toggles playback instead of starting a resize.
+  await page.mouse.click(textBox.x + 40, textBox.y + 20)
+  await expect
+    .poll(() => page.locator('video').evaluate((node) => (node as HTMLVideoElement).paused))
+    .toBe(false)
+  await page.mouse.click(textBox.x + 40, textBox.y + 20)
+  await expect
+    .poll(() => page.locator('video').evaluate((node) => (node as HTMLVideoElement).paused))
+    .toBe(true)
+  // The blank right side of the expanded caption band must pause too.
+  const rightX = Math.min(captionTextBox.x + captionTextBox.width + 120, stageBox.x + stageBox.width - 40),
+    rightY = captionTextBox.y + 20
+  await page.mouse.click(rightX, rightY)
+  await expect
+    .poll(() => page.locator('video').evaluate((node) => (node as HTMLVideoElement).paused))
+    .toBe(false)
+  await page.mouse.click(rightX, rightY)
+  await expect
+    .poll(() => page.locator('video').evaluate((node) => (node as HTMLVideoElement).paused))
+    .toBe(true)
+  // Dragging straight after the press must work too: the cursor says the
+  // handle is draggable, so a quick drag must not be cancelled as a click.
+  const gripBox = (await page.locator('.caption-resize-column').boundingBox())!
+  await page.mouse.move(gripBox.x + gripBox.width / 2, gripBox.y + 24)
+  await page.mouse.down({ button: 'left' })
+  await page.mouse.move(gripBox.x + gripBox.width / 2 + 100, gripBox.y + 24, { steps: 5 })
+  await page.mouse.up({ button: 'left' })
   await expect
     .poll(() => captionText.evaluate((node) => node.getBoundingClientRect().width))
     .toBeGreaterThan(initialCaptionWidth + 80)
   await expect(page.locator('.media-caption')).toHaveCSS('--caption-overlay-width', /10\d\dpx/)
   await expect(page.locator('.caption-text')).toHaveClass(/expanded/)
+  expect(
+    await page
+      .locator('.media-caption')
+      .evaluate((node) => getComputedStyle(node).getPropertyValue('--caption-overlay-height'))
+  ).toBe('')
+  await expect
+    .poll(async () => (await invoke('snapshot')).data.playbackPreferences.captionOverlayWidth)
+    .toBeGreaterThan(initialCaptionWidth + 80)
+  // The 视频 badge is the height handle for videos, mirroring the 图文 badge.
+  await expect(page.locator('.media-badge')).toHaveText('视频')
+  const videoBadge = (await page.locator('.media-badge').boundingBox())!
+  await page.mouse.move(videoBadge.x + videoBadge.width / 2, videoBadge.y + videoBadge.height / 2)
+  await page.mouse.down({ button: 'left' })
+  await page.waitForTimeout(320)
+  await page.mouse.move(videoBadge.x + videoBadge.width / 2, videoBadge.y + videoBadge.height / 2 - 60, {
+    steps: 5
+  })
+  await page.mouse.up({ button: 'left' })
+  await expect
+    .poll(() =>
+      page
+        .locator('.media-caption')
+        .evaluate((node) => parseFloat(getComputedStyle(node).getPropertyValue('--caption-overlay-height')))
+    )
+    .toBeGreaterThan(300)
+  await expect
+    .poll(async () => (await invoke('snapshot')).data.playbackPreferences.captionOverlayHeight)
+    .toBeGreaterThan(300)
   await page.locator('.caption-text p').hover()
   await page.mouse.wheel(0, 240)
   await expect
@@ -2927,6 +2987,53 @@ test('overlays expandable captions, selects speeds with a popup and highlights t
   await page.keyboard.press('Home')
   await page.keyboard.press('Enter')
   await expect(speed).toHaveText('0.75x')
+})
+
+test('resizes a gallery caption by long-pressing the 图文 badge', async () => {
+  test.setTimeout(testTimeout(60000))
+  await prepareQueue(1, true, false, '这是用于验证图文文案高度拖动的测试内容。'.repeat(120))
+  const preferences = (await invoke('snapshot')).data.playbackPreferences
+  await invoke('playbackPreferences', { preferences: { ...preferences, continuous: false } })
+  await page.getByRole('button', { name: '顺序播放', exact: true }).click()
+  await expect(page.locator('.media-badge')).toHaveText('图文')
+  await page.getByRole('button', { name: '展开', exact: true }).click()
+  await expect(page.locator('.media-caption')).toHaveClass(/expanded-overlay/)
+  const caption = page.locator('.media-caption'),
+    captionHeight = () =>
+      caption.evaluate((node) =>
+        parseFloat(getComputedStyle(node).getPropertyValue('--caption-overlay-height'))
+      ),
+    captionBottom = await caption.evaluate((node) => node.getBoundingClientRect().bottom),
+    badge = (await page.locator('.media-badge').boundingBox())!
+  // Long-press the 图文 badge, then drag upward to grow the caption while its
+  // bottom edge stays anchored.
+  await page.mouse.move(badge.x + badge.width / 2, badge.y + badge.height / 2)
+  await page.mouse.down({ button: 'left' })
+  await page.waitForTimeout(320)
+  await page.mouse.move(badge.x + badge.width / 2, badge.y + badge.height / 2 - 80, { steps: 5 })
+  await page.mouse.up({ button: 'left' })
+  await expect.poll(captionHeight).toBeGreaterThan(300)
+  expect(await caption.evaluate((node) => node.getBoundingClientRect().bottom)).toBeCloseTo(captionBottom, 0)
+  const grown = await captionHeight()
+  // Dragging down again must shrink it, not collapse the caption.
+  const badgeAfterGrow = (await page.locator('.media-badge').boundingBox())!
+  await page.mouse.move(
+    badgeAfterGrow.x + badgeAfterGrow.width / 2,
+    badgeAfterGrow.y + badgeAfterGrow.height / 2
+  )
+  await page.mouse.down({ button: 'left' })
+  await page.waitForTimeout(320)
+  await page.mouse.move(
+    badgeAfterGrow.x + badgeAfterGrow.width / 2,
+    badgeAfterGrow.y + badgeAfterGrow.height / 2 + 60,
+    { steps: 5 }
+  )
+  await page.mouse.up({ button: 'left' })
+  await expect.poll(captionHeight).toBeLessThan(grown - 40)
+  await expect(page.locator('.media-caption')).toHaveClass(/expanded-overlay/)
+  await expect
+    .poll(async () => (await invoke('snapshot')).data.playbackPreferences.captionOverlayHeight)
+    .toBeLessThan(grown - 40)
 })
 
 test('opens long captions in a resizable side reader when selected', async () => {
@@ -7926,3 +8033,5 @@ test('unified health keeps bare payload uncertain and does not count a blocked r
   await page.getByRole('button', { name: '连接与任务', exact: true }).click()
   await expect(page.locator('.connection-avatar')).toHaveClass(/health-uncertain/)
 })
+
+

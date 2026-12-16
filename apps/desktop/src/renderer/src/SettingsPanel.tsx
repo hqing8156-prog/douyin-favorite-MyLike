@@ -9,7 +9,6 @@ import {
   Search,
   RotateCcw,
   Copy,
-  ExternalLink,
   PlugZap,
   Loader2
 } from 'lucide-react'
@@ -18,6 +17,7 @@ import {
   type Account,
   type Diagnostics,
   type Snapshot,
+  type UpdateDownloadProgress,
   type PlaybackPreferences
 } from '../../shared/contracts'
 import {
@@ -39,6 +39,7 @@ import { DataPanel } from './DataPanel'
 import { Select } from './Select'
 import { ConfirmDialog } from './ConfirmDialog'
 import { BrandMark, GitHubMark } from './BrandMark'
+import { UpdateProgressView } from './UpdateProgress'
 import './settings.css'
 
 type Props = {
@@ -53,6 +54,8 @@ type Props = {
   login: () => void
   probe: () => void
   notice: (message: string) => void
+  updateProgress: UpdateDownloadProgress | null
+  downloadUpdate: () => void
 }
 const groups = [
   {
@@ -146,7 +149,9 @@ export function SettingsPanel({
   busy,
   login,
   probe,
-  notice
+  notice,
+  updateProgress,
+  downloadUpdate
 }: Props) {
   const [search, setSearch] = useState(''),
     [active, setActive] = useState('general'),
@@ -155,6 +160,25 @@ export function SettingsPanel({
   const [deepseekApiKey, setDeepseekApiKey] = useState('')
   const [siliconFlowApiKey, setSiliconFlowApiKey] = useState('')
   const [testingConnection, setTestingConnection] = useState<'deepseek' | 'siliconflow' | null>(null)
+  const [checkingUpdate, setCheckingUpdate] = useState(false)
+  const update = snapshot?.update ?? null
+  const updateUpToDate = !!update && !update.available && !update.error
+  const [upToDateVisible, setUpToDateVisible] = useState(false)
+  useEffect(() => {
+    if (!updateUpToDate || checkingUpdate) {
+      setUpToDateVisible(false)
+      return
+    }
+    // Show "up to date" briefly after a check, then let the status line go away.
+    const remaining = 5_000 - (Date.now() - (update?.checkedAt ?? 0))
+    if (remaining <= 0) {
+      setUpToDateVisible(false)
+      return
+    }
+    setUpToDateVisible(true)
+    const timer = setTimeout(() => setUpToDateVisible(false), remaining)
+    return () => clearTimeout(timer)
+  }, [updateUpToDate, update?.checkedAt, checkingUpdate])
   const [batchIntervalDraft, setBatchIntervalDraft] = useState(String(application.writebackBatchIntervalSec))
   useEffect(() => {
     setDeepseekApiKey(application.deepseekApiKey)
@@ -736,14 +760,40 @@ export function SettingsPanel({
                 项目地址
               </button>
               <button
-                onClick={() =>
-                  void perform('查看发布记录', () => call(window.mylike.invoke('openReleases', {})))
-                }
+                disabled={checkingUpdate}
+                onClick={() => {
+                  setCheckingUpdate(true)
+                  void perform('检查更新', () => call(window.mylike.invoke('checkUpdate', {}))).finally(() =>
+                    setCheckingUpdate(false)
+                  )
+                }}
               >
-                <ExternalLink size={14} />
-                查看发布记录
+                <RotateCcw size={14} className={checkingUpdate ? 'spin' : undefined} />
+                {checkingUpdate ? '检查中…' : '检查更新'}
               </button>
             </Row>
+            {update && (update.error || update.available || upToDateVisible) && (
+              <p className="settings-description update-status" role="status">
+                {update.error ? (
+                  update.error
+                ) : update.available ? (
+                  updateProgress ? (
+                    <UpdateProgressView progress={updateProgress} onRetry={downloadUpdate} />
+                  ) : update.assetUrl ? (
+                    <>
+                      {`发现新版本 v${update.latest}（当前 v${update.current}）。`}
+                      <button className="text-action" onClick={downloadUpdate}>
+                        下载并更新
+                      </button>
+                    </>
+                  ) : (
+                    `发现新版本 v${update.latest}，但该版本未提供对应安装包。`
+                  )
+                ) : (
+                  `当前已是最新版本（v${update.current}）。`
+                )}
+              </p>
+            )}
             <Row label="运行环境" description="诊断仅含版本与进程占用，不含账号、登录凭据或媒体地址">
               <button
                 onClick={() =>

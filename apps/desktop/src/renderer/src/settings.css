@@ -214,6 +214,7 @@
 }
 .setting-value > button {
   font-size: 11px;
+  white-space: nowrap;
 }
 .setting-number {
   width: 35px;

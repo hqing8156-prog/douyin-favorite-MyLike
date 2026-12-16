@@ -1,6 +1,11 @@
 appId: io.mylike.desktop
 productName: MyLike
 electronDist: node_modules/electron/dist
+# Only the Chromium UI locales this Chinese app may show: everything else is
+# dead weight in the package and, for the portable build, in every unpack.
+electronLanguages:
+  - zh-CN
+  - en-US
 directories:
   output: dist
 files:
@@ -38,9 +43,17 @@ npmRebuild: false
 win:
   icon: assets/icon.ico
   target:
+    - nsis
     - portable
-    - zip
   signExecutable: false
+nsis:
+  artifactName: MyLike-${version}-win-${arch}-setup.exe
+  oneClick: false
+  perMachine: false
+  allowToChangeInstallationDirectory: true
+  createDesktopShortcut: true
+  createStartMenuShortcut: true
+  shortcutName: MyLike
 portable:
   artifactName: MyLike-${version}-win-${arch}-portable.exe
 artifactName: MyLike-${version}-win-${arch}.${ext}

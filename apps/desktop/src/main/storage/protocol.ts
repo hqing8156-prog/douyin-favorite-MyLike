@@ -27,6 +27,7 @@ import type { AppPreferences, WindowState } from '../../shared/preferences'
 import type { RuntimeEvent, RuntimeEventInput } from '../../shared/runtime-events'
 
 export interface Inputs {
+  snapshot: Record<string, never>
   runtimeEvents: { accountId: string }
   appendRuntimeEvent: { accountId: string; event: RuntimeEventInput }
   appPreferences: { preferences?: Partial<AppPreferences> }
@@ -244,6 +245,24 @@ export interface Inputs {
   close: undefined
 }
 export interface Replies {
+  snapshot: {
+    accounts: Account[]
+    active: string | null
+    theme: string | null
+    activeAccountId: string | null
+    favoriteWritePending: number
+    coverRefreshCheckpoint: CoverRefreshCheckpoint | null
+    durationRefreshCheckpoint: DurationRefreshCheckpoint | null
+    authorIdRefreshCheckpoint: AuthorIdRefreshCheckpoint | null
+    aiAssignmentStats: { likes: number; favorites: number }
+    collection: CollectionTask | null
+    unlikeTask: UnlikeTask | null
+    favoritesTask: FavoritesTask | null
+    favoritesUpdate: FavoritesTask | null
+    queueState: QueueState | null
+    playbackPreferences: PlaybackPreferences
+    appPreferences: AppPreferences
+  }
   runtimeEvents: RuntimeEvent[]
   appendRuntimeEvent: null
   appPreferences: AppPreferences

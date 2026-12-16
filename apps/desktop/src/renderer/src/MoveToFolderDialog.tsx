@@ -13,6 +13,7 @@ import {
   FavoriteFolderRow,
   FavoriteFolderSearchField
 } from './FavoriteFolderPicker'
+import { matchesFavoriteFolderSearch } from './favorite-folder-search'
 import './favorite-dialog.css'
 
 export function MoveToFolderDialog({
@@ -68,7 +69,7 @@ export function MoveToFolderDialog({
   )
   const normalizedSearch = folderSearch.trim().toLocaleLowerCase()
   const filteredTargets = normalizedSearch
-    ? sortedTargets.filter((folder) => folder.title.toLocaleLowerCase().includes(normalizedSearch))
+    ? sortedTargets.filter((folder) => matchesFavoriteFolderSearch(folder.title, folderSearch))
     : sortedTargets
   const moving = busy || submitting || creatingFolder
   // Seeding "keep" checkboxes must happen once. Creating a folder mutates

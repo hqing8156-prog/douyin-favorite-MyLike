@@ -49,6 +49,35 @@ const favorite = {
 function fixture(blocked: string) {
   const call = vi.fn(async (method: string, input: any) => {
     switch (method) {
+      case 'snapshot':
+        return {
+          accounts: [
+            {
+              id: 'a',
+              name: 'A',
+              remoteId: 'remote-a',
+              nickname: 'A',
+              avatarUrl: null,
+              lastVerifiedAt: 1,
+              createdAt: 1
+            }
+          ],
+          active: 'a',
+          theme: 'dark',
+          activeAccountId: 'a',
+          favoriteWritePending: 0,
+          coverRefreshCheckpoint: null,
+          durationRefreshCheckpoint: null,
+          authorIdRefreshCheckpoint: null,
+          aiAssignmentStats: { likes: 0, favorites: 0 },
+          collection: like,
+          unlikeTask: null,
+          favoritesTask: favorite,
+          favoritesUpdate: null,
+          queueState: null,
+          playbackPreferences: playbackPreferencesSchema.parse({}),
+          appPreferences: appPreferencesSchema.parse({})
+        }
       case 'accounts':
         return [
           {

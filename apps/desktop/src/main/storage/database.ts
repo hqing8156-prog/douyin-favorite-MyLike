@@ -198,6 +198,11 @@ export class Store {
           PRAGMA user_version=17;
           COMMIT;
         `)
+      // Startup recovery writes only mark interrupted work; they are
+      // idempotent and re-derived on the next launch, so WAL NORMAL avoids one
+      // disk flush per statement while the schema handshake and migrations above
+      // keep FULL durability. Normal writes below restore FULL before returning.
+      this.db.exec('PRAGMA synchronous=NORMAL;')
       this.db.exec('BEGIN IMMEDIATE; ' + favoriteStateSchema + ' COMMIT;')
       const favoriteState = new FavoriteState(this.db)
       const favoriteTasks = this.db.prepare('SELECT id FROM saved_tasks').all()
@@ -238,6 +243,7 @@ export class Store {
           console.error('[MyLike] Interrupted task retained; runtime record could not be saved.')
         }
       }
+      this.db.exec('PRAGMA synchronous=FULL;')
     } catch (error) {
       this.db.close()
       throw error
@@ -431,6 +437,42 @@ export class Store {
   }
   private dispatch(method: keyof Inputs, input: any): unknown {
     switch (method) {
+      case 'snapshot': {
+        // One worker round trip for the whole first-screen payload. Account
+        // scoped reads still resolve the active account the same way as before.
+        const accounts = this.call('accounts', undefined)
+        const active = this.call('setting', { key: 'activeAccount' })
+        const theme = this.call('setting', { key: 'theme' })
+        const activeAccountId = accounts.some((a) => a.id === active) ? active : (accounts[0]?.id ?? null)
+        return {
+          accounts,
+          active,
+          theme,
+          activeAccountId,
+          favoriteWritePending: activeAccountId ? this.favorites.writePending(activeAccountId) : 0,
+          coverRefreshCheckpoint: activeAccountId
+            ? this.call('coverRefreshCheckpoint', { accountId: activeAccountId })
+            : null,
+          durationRefreshCheckpoint: activeAccountId
+            ? this.call('durationRefreshCheckpoint', { accountId: activeAccountId })
+            : null,
+          authorIdRefreshCheckpoint: activeAccountId
+            ? this.call('authorIdRefreshCheckpoint', { accountId: activeAccountId })
+            : null,
+          aiAssignmentStats: activeAccountId
+            ? this.call('aiAssignmentStats', { accountId: activeAccountId })
+            : { likes: 0, favorites: 0 },
+          collection: activeAccountId ? this.call('collection', { accountId: activeAccountId }) : null,
+          unlikeTask: activeAccountId ? this.call('unlikeTask', { accountId: activeAccountId }) : null,
+          favoritesTask: activeAccountId ? this.call('favoritesTask', { accountId: activeAccountId }) : null,
+          favoritesUpdate: activeAccountId
+            ? this.call('favoritesTask', { accountId: activeAccountId, mode: 'update' })
+            : null,
+          queueState: activeAccountId ? this.call('queueState', { accountId: activeAccountId }) : null,
+          playbackPreferences: this.call('playbackPreferences', {}),
+          appPreferences: this.call('appPreferences', {})
+        }
+      }
       case 'runtimeEvents':
         return this.events.read(input.accountId)
       case 'appendRuntimeEvent':

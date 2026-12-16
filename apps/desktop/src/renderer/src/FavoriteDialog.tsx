@@ -14,6 +14,7 @@ import {
   FavoriteFolderRow,
   FavoriteFolderSearchField
 } from './FavoriteFolderPicker'
+import { matchesFavoriteFolderSearch } from './favorite-folder-search'
 import './favorite-dialog.css'
 
 export function FavoriteDialog({
@@ -67,9 +68,9 @@ export function FavoriteDialog({
   )
   const normalizedSearch = folderSearch.trim().toLocaleLowerCase()
   const filteredFolders = normalizedSearch
-    ? sortedFolders.filter((folder) => folder.title.toLocaleLowerCase().includes(normalizedSearch))
+    ? sortedFolders.filter((folder) => matchesFavoriteFolderSearch(folder.title, folderSearch))
     : sortedFolders
-  const showDefaultFolder = !normalizedSearch || '默认收藏列表'.toLocaleLowerCase().includes(normalizedSearch)
+  const showDefaultFolder = !normalizedSearch || matchesFavoriteFolderSearch('默认收藏列表', folderSearch)
 
   const reload = async (refreshFolders = false) => {
     if (pending.current) return

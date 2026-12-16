@@ -5,8 +5,7 @@ import { dirname, join, sep } from 'node:path'
 import { Readable } from 'node:stream'
 import { promisify } from 'node:util'
 import type { OfflineRecognizer } from 'sherpa-onnx-node'
-import sharp from 'sharp'
-import Tesseract from 'tesseract.js'
+import type Tesseract from 'tesseract.js'
 import { mediaUrlExpired, safeMediaUrl } from '../shared/media-url'
 import {
   decodePcm16,
@@ -36,6 +35,19 @@ import { subtitleOcrModelOptions, type SubtitleOcrReading } from './subtitle-ocr
 
 const TRANSCRIPTION_TIMEOUT_MS = 30 * 60_000
 const TRANSCRIPTION_CACHE_VERSION = 'subtitle-ocr-sensevoice-v13'
+// Transcription libraries are only needed when a transcription starts; loading
+// them lazily keeps them out of the main-process startup path.
+type SharpFactory = typeof import('sharp')
+let sharpLoader: Promise<SharpFactory> | null = null
+function loadSharp(): Promise<SharpFactory> {
+  sharpLoader ??= import('sharp').then((module) => module.default)
+  return sharpLoader
+}
+let tesseractLoader: Promise<typeof Tesseract> | null = null
+function loadTesseract(): Promise<typeof Tesseract> {
+  tesseractLoader ??= import('tesseract.js').then((module) => module.default)
+  return tesseractLoader
+}
 const VIDEO_USER_AGENT =
   'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36'
 const VIDEO_REFERER = 'Referer: https://www.douyin.com/\r\n'
@@ -473,17 +485,21 @@ export class VideoTranscriber {
     const languagePath = unpackedPath(
       join(dirname(require.resolve('@tesseract.js-data/chi_sim')), '4.0.0_best_int')
     )
-    const worker = Tesseract.createWorker('chi_sim', Tesseract.OEM.LSTM_ONLY, {
-      workerPath,
-      langPath: languagePath,
-      gzip: true,
-      cacheMethod: 'none',
-      workerBlobURL: false
-    }).catch((error: unknown) => {
-      if (this.subtitleOcr === worker) this.subtitleOcr = null
-      const detail = error instanceof Error ? ` ${error.message}` : ''
-      throw new AppError('TRANSCRIPTION_OCR_LOAD_FAILED', `无法加载本机字幕识别模型。${detail}`)
-    })
+    const worker = loadTesseract()
+      .then((Tesseract) =>
+        Tesseract.createWorker('chi_sim', Tesseract.OEM.LSTM_ONLY, {
+          workerPath,
+          langPath: languagePath,
+          gzip: true,
+          cacheMethod: 'none',
+          workerBlobURL: false
+        })
+      )
+      .catch((error: unknown) => {
+        if (this.subtitleOcr === worker) this.subtitleOcr = null
+        const detail = error instanceof Error ? ` ${error.message}` : ''
+        throw new AppError('TRANSCRIPTION_OCR_LOAD_FAILED', `无法加载本机字幕识别模型。${detail}`)
+      })
     this.subtitleOcr = worker
     return worker
   }
@@ -612,8 +628,9 @@ export class VideoTranscriber {
     throwIfAborted(signal)
     const { audioStartSeconds, videoStartSeconds } = await this.probeMediaStartTimes(url, signal)
     throwIfAborted(signal)
+    const { PSM } = await loadTesseract()
     await subtitleRecognizer.setParameters({
-      tessedit_pageseg_mode: Tesseract.PSM.SPARSE_TEXT,
+      tessedit_pageseg_mode: PSM.SPARSE_TEXT,
       preserve_interword_spaces: '1'
     })
     // A resumed run seeks to the first unprocessed audio chunk. Checkpoints
@@ -765,6 +782,7 @@ export class VideoTranscriber {
     // cancels out in the downscaled mask.
     const subtitleChanged = async (jpeg: Buffer): Promise<boolean> => {
       try {
+        const sharp = await loadSharp()
         const raw = await sharp(jpeg)
           .greyscale()
           .threshold(SUBTITLE_SIGNATURE_WHITE)

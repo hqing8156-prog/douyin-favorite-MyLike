@@ -37,7 +37,10 @@ export function useLibrary(
     loadedCount = useRef(PAGE_SIZE),
     appendLock = useRef<object | null>(null)
   const sequence = useRef(0),
-    selectionSequence = useRef(0)
+    selectionSequence = useRef(0),
+    // The first query for an account (app startup, account switch) skips the
+    // typing debounce; later queries wait for typing to settle.
+    loadedAccount = useRef<string | null>(null)
   const filter: Filter = {
     accountId: accountId ?? '',
     search,
@@ -88,6 +91,7 @@ export function useLibrary(
     setLoadingMore(false)
     setMoreError('')
     if (!accountId) {
+      loadedAccount.current = null
       setResult(null)
       setQuerying(false)
       setLoadError('')
@@ -95,36 +99,40 @@ export function useLibrary(
     }
     setQuerying(true)
     setLoadError('')
-    const timer = setTimeout(() => {
-      void (async () => {
-        const target = loadedCount.current
-        const first = await call(window.mylike.invoke('query', { ...filter, limit: PAGE_SIZE, offset: 0 }))
-        const items = [...first.items]
-        let offset = first.items.length
-        if (!offset && first.total) throw new Error('列表已变化，请重新读取。')
-        while (offset < target && offset < first.total) {
-          if (seq !== sequence.current || scope.current !== key) return
-          const next = await call(window.mylike.invoke('query', { ...filter, limit: PAGE_SIZE, offset }))
-          if (!next.items.length) throw new Error('列表已变化，请重新读取。')
-          items.push(...next.items)
-          offset += next.items.length
-        }
-        if (seq === sequence.current && scope.current === key) {
-          const unique = [...new Map(items.map((work) => [work.id, work])).values()]
-          setResult({ key, revision: queryRevision, page: { ...first, items: unique }, offset })
-          loadedCount.current = Math.max(PAGE_SIZE, offset)
-        }
-      })()
-        .catch((e) => {
-          if (seq === sequence.current && scope.current === key) {
-            setLoadError(e.message)
-            onError(e.message)
+    const timer = setTimeout(
+      () => {
+        void (async () => {
+          const target = loadedCount.current
+          const first = await call(window.mylike.invoke('query', { ...filter, limit: PAGE_SIZE, offset: 0 }))
+          const items = [...first.items]
+          let offset = first.items.length
+          if (!offset && first.total) throw new Error('列表已变化，请重新读取。')
+          while (offset < target && offset < first.total) {
+            if (seq !== sequence.current || scope.current !== key) return
+            const next = await call(window.mylike.invoke('query', { ...filter, limit: PAGE_SIZE, offset }))
+            if (!next.items.length) throw new Error('列表已变化，请重新读取。')
+            items.push(...next.items)
+            offset += next.items.length
           }
-        })
-        .finally(() => {
-          if (seq === sequence.current && scope.current === key) setQuerying(false)
-        })
-    }, 150)
+          if (seq === sequence.current && scope.current === key) {
+            const unique = [...new Map(items.map((work) => [work.id, work])).values()]
+            loadedAccount.current = accountId
+            setResult({ key, revision: queryRevision, page: { ...first, items: unique }, offset })
+            loadedCount.current = Math.max(PAGE_SIZE, offset)
+          }
+        })()
+          .catch((e) => {
+            if (seq === sequence.current && scope.current === key) {
+              setLoadError(e.message)
+              onError(e.message)
+            }
+          })
+          .finally(() => {
+            if (seq === sequence.current && scope.current === key) setQuerying(false)
+          })
+      },
+      loadedAccount.current === accountId ? 150 : 0
+    )
     return () => {
       clearTimeout(timer)
       sequence.current++

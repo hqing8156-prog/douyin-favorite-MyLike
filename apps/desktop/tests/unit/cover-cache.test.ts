@@ -3,35 +3,49 @@ import { mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from 'node
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import {
+  COVER_CACHE_EXTENSIONS,
   coverCacheDir,
   coverCacheKey,
   coverCacheName,
+  coverCacheNames,
   imageContentType,
   legacyCoverCacheName,
   migrateCoverCache
 } from '../../src/main/cover-cache'
 import { mediaUrlExpired, coverImageIdentity, keptCoverUrl } from '../../src/shared/media-url'
 
-it('hashes cover URLs into stable, filesystem-safe cache names', () => {
-  expect(coverCacheName('https://p3.douyinpic.com/a.jpeg')).toMatch(/^[a-f0-9]{64}\.img$/)
-  expect(coverCacheName('https://p3.douyinpic.com/a.jpeg')).toBe(
-    coverCacheName('https://p3.douyinpic.com/a.jpeg')
+const jpeg = Buffer.from([0xff, 0xd8, 0xff, 0xe0])
+const png = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a])
+
+it('hashes cover URLs into stable, filesystem-safe cache names with a real extension', () => {
+  expect(coverCacheName('https://p3.douyinpic.com/a.jpeg', jpeg)).toMatch(/^[a-f0-9]{64}\.jpg$/)
+  expect(coverCacheName('https://p3.douyinpic.com/a.jpeg', png)).toMatch(/^[a-f0-9]{64}\.png$/)
+  expect(coverCacheName('https://p3.douyinpic.com/a.jpeg', jpeg)).toBe(
+    coverCacheName('https://p3.douyinpic.com/a.jpeg', jpeg)
   )
-  expect(coverCacheName('https://p3.douyinpic.com/b.jpeg')).not.toBe(
-    coverCacheName('https://p3.douyinpic.com/a.jpeg')
+  expect(coverCacheName('https://p3.douyinpic.com/b.jpeg', jpeg)).not.toBe(
+    coverCacheName('https://p3.douyinpic.com/a.jpeg', jpeg)
   )
+})
+
+it('offers candidate cache names for every supported extension', () => {
+  const names = coverCacheNames('https://p3.douyinpic.com/a.jpeg')
+  expect(names).toHaveLength(COVER_CACHE_EXTENSIONS.length)
+  expect(names.every((name) => /^[a-f0-9]{64}\./.test(name))).toBe(true)
+  expect(names.some((name) => name.endsWith('.jpg'))).toBe(true)
+  expect(names.some((name) => name.endsWith('.img'))).toBe(true)
 })
 
 it('keeps one cache name when a signed URL is re-issued', () => {
   const base = 'https://p3-pc-sign.douyinpic.com/tos-cn-i-0813/a~noop.jpeg'
   const first = `${base}?lk3s=1&x-expires=1794366000&x-signature=abc%3D&from=1&l=20261028`
   const second = `${base}?lk3s=1&x-expires=1796999999&x-signature=xyz%3D&from=1&l=20261119`
-  expect(coverCacheName(first)).toBe(coverCacheName(second))
+  expect(coverCacheName(first, jpeg)).toBe(coverCacheName(second, jpeg))
   // The pre-normalisation name still changes, which is why the protocol
   // handler keeps reading it as a fallback.
   expect(legacyCoverCacheName(first)).not.toBe(legacyCoverCacheName(second))
-  expect(coverCacheName(first)).not.toBe(
-    coverCacheName('https://p3-pc-sign.douyinpic.com/tos-cn-i-0813/b~noop.jpeg')
+  expect(coverCacheName(first, jpeg)).not.toBe(
+    coverCacheName('https://p3-pc-sign.douyinpic.com/tos-cn-i-0813/b~noop.jpeg', jpeg)
   )
 })
 
@@ -96,11 +110,12 @@ it('migrates cached covers and leaves unrelated files alone', async () => {
     mkdirSync(destination)
     writeFileSync(join(source, 'a.img'), 'a')
     writeFileSync(join(source, 'b.img'), 'b')
+    writeFileSync(join(source, 'c.jpg'), 'c')
     writeFileSync(join(source, 'keep.txt'), 'keep')
     writeFileSync(join(destination, 'b.img'), 'existing')
 
-    expect(await migrateCoverCache(source, destination)).toBe(2)
-    expect(readdirSync(destination).sort()).toEqual(['a.img', 'b.img'])
+    expect(await migrateCoverCache(source, destination)).toBe(3)
+    expect(readdirSync(destination).sort()).toEqual(['a.img', 'b.img', 'c.jpg'])
     expect(readdirSync(source)).toEqual(['keep.txt'])
     expect(await migrateCoverCache(source, source)).toBe(0)
   } finally {

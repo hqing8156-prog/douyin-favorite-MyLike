@@ -25,9 +25,42 @@ export function coverCacheKey(url: string): string {
   }
 }
 
-/** Stable, filesystem-safe cache name for a remote cover URL. */
-export function coverCacheName(url: string): string {
-  return `${createHash('sha256').update(coverCacheKey(url)).digest('hex')}.img`
+/** Extension for a sniffed image content type; unknown types keep the legacy name. */
+export function imageExtension(type: string): string {
+  switch (type) {
+    case 'image/jpeg':
+      return '.jpg'
+    case 'image/png':
+      return '.png'
+    case 'image/gif':
+      return '.gif'
+    case 'image/webp':
+      return '.webp'
+    case 'image/avif':
+      return '.avif'
+    case 'image/svg+xml':
+      return '.svg'
+    default:
+      return '.img'
+  }
+}
+
+/** Every extension a cached cover may have on disk, including the legacy `.img`. */
+export const COVER_CACHE_EXTENSIONS = ['.jpg', '.png', '.gif', '.webp', '.avif', '.svg', '.img']
+
+function stableCoverHash(url: string): string {
+  return createHash('sha256').update(coverCacheKey(url)).digest('hex')
+}
+
+/** Stable cache name for a remote cover URL, with an extension matching its bytes. */
+export function coverCacheName(url: string, bytes: Uint8Array): string {
+  return `${stableCoverHash(url)}${imageExtension(imageContentType(bytes))}`
+}
+
+/** Candidate cache names for a remote cover URL, for lookups without knowing its type. */
+export function coverCacheNames(url: string): string[] {
+  const hash = stableCoverHash(url)
+  return COVER_CACHE_EXTENSIONS.map((extension) => `${hash}${extension}`)
 }
 
 /**
@@ -51,7 +84,7 @@ export function resolveCoverCacheDir(value: string | null | undefined, userData:
 
 /**
  * Moves cached covers to a new directory when the preference changes. Files in
- * a user-selected directory other than our `.img` cache are never touched.
+ * a user-selected directory other than our image cache are never touched.
  */
 export async function migrateCoverCache(source: string, destination: string): Promise<number> {
   if (resolve(source) === resolve(destination)) return 0
@@ -61,7 +94,7 @@ export async function migrateCoverCache(source: string, destination: string): Pr
   } catch {
     return 0
   }
-  const covers = names.filter((name) => name.endsWith('.img'))
+  const covers = names.filter((name) => COVER_CACHE_EXTENSIONS.some((extension) => name.endsWith(extension)))
   if (!covers.length) return 0
   await mkdir(destination, { recursive: true })
   let moved = 0

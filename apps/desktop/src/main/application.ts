@@ -3,12 +3,13 @@ import type { HealthSnapshot } from '../shared/health'
 import { FavoritesService } from './favorites'
 import { FavoriteActions } from './favorite-actions'
 import { app, dialog, shell, clipboard, type BrowserWindow } from 'electron'
-import { join } from 'node:path'
+import { join, resolve } from 'node:path'
 import { randomUUID } from 'node:crypto'
 import { WRITEBACK_BATCH_LIMIT } from '../shared/contracts'
 import type {
   Account,
   AiClassificationProgress,
+  AppUpdateInfo,
   AuthorIdRefreshCheckpoint,
   Command,
   CoverRefreshCheckpoint,
@@ -17,6 +18,7 @@ import type {
   DurationRefreshCheckpoint,
   Query,
   Snapshot,
+  UpdateDownloadProgress,
   Work
 } from '../shared/contracts'
 import type { AppPreferences } from '../shared/preferences'
@@ -47,6 +49,8 @@ import { runtimeEventCategory, type RuntimeEventInput } from '../shared/runtime-
 import { AiClassifier } from './ai-classifier'
 import { LogFile } from './log-file'
 import { migrateCoverCache, resolveCoverCacheDir } from './cover-cache'
+import { checkLatestRelease, PROJECT_RELEASES_URL } from './update-check'
+import { downloadUpdateAsset, installUpdateFile } from './update-install'
 import { VideoTranscriber } from './video-transcription'
 import type { TranscriptionProgress } from '../shared/transcription'
 
@@ -151,6 +155,9 @@ export class Application {
     at: number
   } | null = null
   private closing = false
+  private updateInfo: AppUpdateInfo | null = null
+  private updateCheck: Promise<AppUpdateInfo> | null = null
+  private updateDownloadTask: Promise<void> | null = null
   private accountAction: Promise<unknown> | null = null
   private readonly accounts: AccountService
   private readonly maintenance: DataMaintenance
@@ -170,7 +177,8 @@ export class Application {
     private readonly cacheCover:
       ((remote: string, accountId: string | null) => Promise<unknown>) | null = null,
     private readonly cachedCover: ((remote: string) => Promise<boolean>) | null = null,
-    private readonly onTranscriptionProgress: (progress: TranscriptionProgress) => void = () => {}
+    private readonly onTranscriptionProgress: (progress: TranscriptionProgress) => void = () => {},
+    private readonly onUpdateProgress: (progress: UpdateDownloadProgress) => void = () => {}
   ) {
     // Touch the AI log at startup so the folder is never empty when users go
     // looking for a recovery file.
@@ -300,18 +308,16 @@ export class Application {
       .catch(() => console.error('[MyLike] Runtime record could not be saved.'))
   }
   async snapshot(): Promise<Snapshot> {
-    const accounts = await this.database.call('accounts', undefined)
-    const active = await this.database.call('setting', { key: 'activeAccount' })
-    const theme = await this.database.call('setting', { key: 'theme' })
-    const activeAccountId = accounts.some((a) => a.id === active) ? active : (accounts[0]?.id ?? null)
-    const favoriteWritePending = activeAccountId
-      ? await this.database.call('favoriteWritePending', { accountId: activeAccountId })
-      : 0
+    const data = await this.database.call('snapshot', {})
+    const activeAccountId = data.activeAccountId
+    const favoriteWritePending = data.favoriteWritePending
+    const theme = data.theme
     return {
-      accounts,
-      coverRefresh: await this.coverRefreshSnapshot(activeAccountId),
-      durationRefresh: await this.durationRefreshSnapshot(activeAccountId),
-      authorIdRefresh: await this.authorIdRefreshSnapshot(activeAccountId),
+      update: this.updateInfo,
+      accounts: data.accounts,
+      coverRefresh: this.coverRefreshSnapshot(activeAccountId, data.coverRefreshCheckpoint),
+      durationRefresh: this.durationRefreshSnapshot(activeAccountId, data.durationRefreshCheckpoint),
+      authorIdRefresh: this.authorIdRefreshSnapshot(activeAccountId, data.authorIdRefreshCheckpoint),
       favoriteWritePending,
       favoriteSync:
         activeAccountId && this.favoriteSync?.accountId === activeAccountId
@@ -330,40 +336,107 @@ export class Application {
             }
           : null,
       aiClassification: this.aiClassification?.accountId === activeAccountId ? this.aiClassification : null,
-      aiPendingAssignments: activeAccountId
-        ? await this.database.call('aiAssignmentStats', { accountId: activeAccountId })
-        : { likes: 0, favorites: 0 },
+      aiPendingAssignments: data.aiAssignmentStats,
       activeAccountId,
       theme: theme === 'light' ? 'light' : 'dark',
       engine: this.engine.snapshot(),
       authentication: this.authentication.snapshot(),
       health: activeAccountId ? this.health.snapshot(activeAccountId) : null,
       busy: this.busy,
-      collection: activeAccountId
-        ? await this.database.call('collection', { accountId: activeAccountId })
-        : null,
+      collection: data.collection,
       recovery: activeAccountId ? this.engine.recovery(activeAccountId) : [],
       accessChecks: [...this.accessChecks.values()].filter((item) => item.accountId === activeAccountId),
       collectionActivity: this.collection.activity,
-      unlike: activeAccountId ? await this.database.call('unlikeTask', { accountId: activeAccountId }) : null,
-      favorites: activeAccountId
-        ? await this.database.call('favoritesTask', { accountId: activeAccountId })
-        : null,
+      unlike: data.unlikeTask,
+      favorites: data.favoritesTask,
       favoritesActivity: this.favorites.activity,
-      favoritesUpdate: activeAccountId
-        ? await this.database.call('favoritesTask', { accountId: activeAccountId, mode: 'update' })
-        : null,
+      favoritesUpdate: data.favoritesUpdate,
       libraryRevision: this.libraryRevision,
-      playback: activeAccountId
-        ? await this.database.call('queueState', { accountId: activeAccountId })
-        : null,
-      playbackPreferences: await this.database.call('playbackPreferences', {}),
-      appPreferences: await this.database.call('appPreferences', {}),
+      playback: data.queueState,
+      playbackPreferences: data.playbackPreferences,
+      appPreferences: data.appPreferences,
       version
     }
   }
   get favoriteSyncRunning(): boolean {
     return this.favoriteSync !== null
+  }
+  /** Checks the newest GitHub release. Silent checks keep network errors quiet. */
+  async checkUpdate(silent = false): Promise<AppUpdateInfo> {
+    if (this.updateCheck) return this.updateCheck
+    const run = checkLatestRelease(version)
+      .then((result) => {
+        if (result.error && silent) return result
+        this.updateInfo = result
+        this.changed()
+        if (result.error && !silent) throw new AppError('UPDATE_CHECK_FAILED', result.error)
+        return result
+      })
+      .finally(() => {
+        if (this.updateCheck === run) this.updateCheck = null
+      })
+    this.updateCheck = run
+    return run
+  }
+  /** Downloads the matching update package in-app and installs it per install kind. */
+  private async startUpdateDownload(): Promise<null> {
+    if (this.updateDownloadTask) return null
+    const update = this.updateInfo
+    const assetUrl = update?.assetUrl
+    const assetName = update?.assetName
+    if (!update?.available || !assetUrl || !assetName)
+      throw new AppError('UPDATE_UNAVAILABLE', '当前没有可下载的更新。')
+    const installKind = update.installKind
+    const report = (
+      state: UpdateDownloadProgress['state'],
+      receivedBytes: number,
+      totalBytes: number | null,
+      message: string | null = null
+    ) =>
+      this.onUpdateProgress({
+        state,
+        assetName,
+        receivedBytes,
+        totalBytes,
+        message
+      })
+    report('downloading', 0, update.assetSize)
+    const task = (async () => {
+      try {
+        let targetDirectory = join(app.getPath('userData'), 'updates')
+        if (installKind === 'archive') {
+          // A zip update replaces an unpacked folder; save it to the media
+          // download directory so it lands where the user expects downloads.
+          const preferences = await this.database.call('appPreferences', {})
+          targetDirectory = resolve(preferences.downloadPath || join(app.getPath('downloads'), 'MyLike'))
+        }
+        const file = await downloadUpdateAsset({
+          assetName,
+          assetUrl,
+          targetDirectory,
+          size: update.assetSize,
+          userAgent: `MyLike/${version}`,
+          onProgress: (receivedBytes, totalBytes) => report('downloading', receivedBytes, totalBytes)
+        })
+        report('installing', file.size, file.size)
+        const outcome = await installUpdateFile(installKind, file.path, assetName, () => app.quit())
+        if (outcome.kind === 'downloaded') {
+          report('done', file.size, file.size, `新版本已下载到 ${outcome.path}，请解压后替换当前程序文件夹。`)
+          shell.showItemInFolder(outcome.path)
+        }
+      } catch (error) {
+        report(
+          'failed',
+          0,
+          update.assetSize,
+          `更新下载失败：${error instanceof Error ? error.message : String(error)}`
+        )
+      } finally {
+        this.updateDownloadTask = null
+      }
+    })()
+    this.updateDownloadTask = task
+    return null
   }
   /** Resolves when the current writeback stops, finishes or is cancelled. */
   whenFavoriteSyncIdle(): Promise<void> {
@@ -588,12 +661,12 @@ export class Application {
   private async runUnlaned<T>(accountId: string, operation: (check: () => void) => Promise<T>): Promise<T> {
     return this.guarded(accountId, operation)
   }
-  private async coverRefreshSnapshot(accountId: string | null): Promise<Snapshot['coverRefresh']> {
+  private coverRefreshSnapshot(
+    accountId: string | null,
+    checkpoint: CoverRefreshCheckpoint | null
+  ): Snapshot['coverRefresh'] {
     if (!accountId) return null
-    const task =
-      this.coverRefreshTask?.accountId === accountId
-        ? this.coverRefreshTask
-        : await this.database.call('coverRefreshCheckpoint', { accountId })
+    const task = this.coverRefreshTask?.accountId === accountId ? this.coverRefreshTask : checkpoint
     if (!task) return null
     const running = this.coverRefreshRunning && this.coverRefreshAccountId === accountId
     const total = 'works' in task ? task.works.length : task.workIds.length
@@ -607,10 +680,13 @@ export class Application {
       pauseReason: running ? task.pauseReason : (task.pauseReason ?? 'interrupted')
     }
   }
-  private async durationRefreshSnapshot(accountId: string | null): Promise<Snapshot['durationRefresh']> {
+  private durationRefreshSnapshot(
+    accountId: string | null,
+    checkpoint: DurationRefreshCheckpoint | null
+  ): Snapshot['durationRefresh'] {
     if (!accountId) return null
     if (this.durationRefreshProgress?.accountId === accountId) return this.durationRefreshProgress
-    const task = await this.database.call('durationRefreshCheckpoint', { accountId })
+    const task = checkpoint
     if (!task) return null
     return {
       accountId,
@@ -623,10 +699,13 @@ export class Application {
       stopping: false
     }
   }
-  private async authorIdRefreshSnapshot(accountId: string | null): Promise<Snapshot['authorIdRefresh']> {
+  private authorIdRefreshSnapshot(
+    accountId: string | null,
+    checkpoint: AuthorIdRefreshCheckpoint | null
+  ): Snapshot['authorIdRefresh'] {
     if (!accountId) return null
     if (this.authorIdRefreshProgress?.accountId === accountId) return this.authorIdRefreshProgress
-    const task = await this.database.call('authorIdRefreshCheckpoint', { accountId })
+    const task = checkpoint
     if (!task) return null
     return {
       accountId,
@@ -1886,11 +1965,15 @@ export class Application {
       }
       case 'openReleases':
         try {
-          await shell.openExternal('https://github.com/hqing8156-prog/douyin-favorite-MyLike/releases')
+          await shell.openExternal(PROJECT_RELEASES_URL)
         } catch {
           throw new AppError('OPEN_BROWSER_FAILED', '无法打开系统默认浏览器，请稍后重试。')
         }
         return null
+      case 'checkUpdate':
+        return this.checkUpdate()
+      case 'downloadUpdate':
+        return this.startUpdateDownload()
       case 'snapshot':
         return this.snapshot()
       case 'runtimeEvents':

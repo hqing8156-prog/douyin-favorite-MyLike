@@ -21,7 +21,7 @@
     "licenses:build": "node tools/licenses.mjs",
     "build": "pnpm typecheck && electron-vite build && pnpm licenses:build",
     "package:dir": "pnpm build && electron-builder --dir --win --x64 --publish never",
-    "package:win": "pnpm build && electron-builder --win portable zip --x64 --publish never"
+    "package:win": "pnpm build && electron-builder --win nsis portable --x64 --publish never"
   },
   "dependencies": {
     "@gutenye/ocr-node": "1.4.9",

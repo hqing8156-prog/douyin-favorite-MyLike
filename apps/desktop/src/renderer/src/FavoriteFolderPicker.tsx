@@ -29,6 +29,7 @@ export function FavoriteFolderSearchField({
         autoFocus
         disabled={disabled}
         onChange={(event) => onChange(event.target.value)}
+        onCompositionUpdate={(event) => onChange(event.currentTarget.value)}
         onKeyDown={(event) => {
           if (event.key === 'Escape') {
             event.preventDefault()

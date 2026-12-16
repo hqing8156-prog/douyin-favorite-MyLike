@@ -2,7 +2,13 @@ import { CollectionActions } from './CollectionActions'
 import { FavoritesPanel, useFavoriteFolders } from './FavoritesPanel'
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { Copy, Minus, PanelLeftOpen, Square, X } from 'lucide-react'
-import { MAX_BATCH_SIZE, type Diagnostics, type Snapshot, type Work } from '../../shared/contracts'
+import {
+  MAX_BATCH_SIZE,
+  type Diagnostics,
+  type Snapshot,
+  type UpdateDownloadProgress,
+  type Work
+} from '../../shared/contracts'
 import { Player } from './Player'
 
 import { call, type Tab } from './api'
@@ -23,6 +29,7 @@ import { HelpPage } from './HelpPage'
 import { AiClassifyDialog, type AiClassificationSource } from './AiClassifyDialog'
 import { MoveToFolderDialog } from './MoveToFolderDialog'
 import { QueuePanel } from './QueuePanel'
+import { UpdateProgressView } from './UpdateProgress'
 
 export function App() {
   const [snapshot, setSnapshot] = useState<Snapshot | null>(null)
@@ -34,6 +41,7 @@ export function App() {
   const [operation, setOperation] = useState('')
   const [notice, setNotice] = useState('')
   const [error, setError] = useState('')
+  const [updateProgress, setUpdateProgress] = useState<UpdateDownloadProgress | null>(null)
   const [classificationSource, setClassificationSource] = useState<AiClassificationSource | null>(null)
   const [adding, setAdding] = useState(false)
   const [queueOpen, setQueueOpen] = useState(false)
@@ -157,6 +165,11 @@ export function App() {
         setRevision((n) => n + 1)
       }
     }
+  }, [])
+  useEffect(() => window.mylike.onUpdateProgress(setUpdateProgress), [])
+  const downloadUpdate = useCallback(() => {
+    setError('')
+    void call(window.mylike.invoke('downloadUpdate', {})).catch((e) => setError(e.message))
   }, [])
   useEffect(() => {
     void refresh().catch((e) => setError(e.message))
@@ -526,6 +539,24 @@ export function App() {
             </button>
           </div>
         )}
+        {snapshot?.update?.available && snapshot.update.latest && (
+          <div className="notice update" role="status">
+            {updateProgress ? (
+              <UpdateProgressView progress={updateProgress} onRetry={downloadUpdate} />
+            ) : (
+              <>
+                <span>
+                  发现新版本 v{snapshot.update.latest}（当前 v{snapshot.update.current}）
+                </span>
+                {snapshot.update.assetUrl ? (
+                  <button onClick={downloadUpdate}>下载并更新</button>
+                ) : (
+                  <span>该版本未提供对应安装包</span>
+                )}
+              </>
+            )}
+          </div>
+        )}
         <AiClassifyDialog
           accountId={accountId}
           source={classificationSource}
@@ -712,6 +743,8 @@ export function App() {
             login={login}
             probe={probe}
             notice={setNotice}
+            updateProgress={updateProgress}
+            downloadUpdate={downloadUpdate}
           />
         )}
       </main>

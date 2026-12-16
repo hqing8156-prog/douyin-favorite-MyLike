@@ -306,6 +306,8 @@ export const commands = {
     }),
   copyDiagnostics: z.object({}),
   openReleases: z.object({}),
+  checkUpdate: z.object({}),
+  downloadUpdate: z.object({}),
   backup: z.object({}),
   dataInfo: z.object({ accountId: idSchema.nullable() }),
   openDataFolder: z.object({ target: z.enum(['data', 'backups', 'logs']) }),
@@ -660,7 +662,29 @@ export interface CoverRefreshCheckpoint {
   lastRequestAt: number
   pauseReason: 'verification' | 'limited' | 'manual' | null
 }
+export type UpdateInstallKind = 'installer' | 'portable' | 'archive'
+export interface AppUpdateInfo {
+  current: string
+  latest: string | null
+  available: boolean
+  url: string
+  assetName: string | null
+  assetUrl: string | null
+  assetSize: number | null
+  installKind: UpdateInstallKind
+  checkedAt: number
+  error: string | null
+}
+export type UpdateDownloadState = 'downloading' | 'installing' | 'done' | 'failed'
+export interface UpdateDownloadProgress {
+  state: UpdateDownloadState
+  assetName: string
+  receivedBytes: number
+  totalBytes: number | null
+  message: string | null
+}
 export interface Snapshot {
+  update?: AppUpdateInfo | null
   aiClassification: AiClassificationProgress | null
   /** AI assignments saved but not yet applied locally, per source. */
   aiPendingAssignments: { likes: number; favorites: number }
@@ -803,6 +827,8 @@ export interface Outputs {
   openAuthorProfile: null
   copyDiagnostics: null
   openReleases: null
+  checkUpdate: AppUpdateInfo
+  downloadUpdate: null
   favoritesStart: FavoritesTask
   favoritesProbe: { stage: string; count: number; skipped: number; hasMore: boolean }
   favoritesControl: FavoritesTask
@@ -964,5 +990,6 @@ export interface DesktopAPI {
   onTopControlsVisibility(callback: (visibility: TopControlsVisibility) => void): () => void
   onTranscriptionProgress(callback: (progress: TranscriptionProgress) => void): () => void
   onDownloadProgress(callback: (progress: DownloadProgress) => void): () => void
+  onUpdateProgress(callback: (progress: UpdateDownloadProgress) => void): () => void
   onBeforeQuit(callback: () => Promise<void>): () => void
 }

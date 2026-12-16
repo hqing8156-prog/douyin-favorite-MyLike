@@ -672,9 +672,10 @@ async function coverCached(url: string): Promise<boolean> {
         .filter((name) => parsed.searchParams.has(name))
         .map((name) => `${name}=${parsed.searchParams.get(name)}`)
         .join('&'),
-      key = `${parsed.protocol}//${parsed.host}${parsed.pathname}${kept ? `?${kept}` : ''}`
-    return existsSync(
-      join(app.getPath('userData'), 'covers', createHash('sha256').update(key).digest('hex') + '.img')
+      key = `${parsed.protocol}//${parsed.host}${parsed.pathname}${kept ? `?${kept}` : ''}`,
+      hash = createHash('sha256').update(key).digest('hex')
+    return ['.jpg', '.png', '.gif', '.webp', '.avif', '.svg', '.img'].some((extension) =>
+      existsSync(join(app.getPath('userData'), 'covers', hash + extension))
     )
   }, url)
 }
@@ -4464,7 +4465,13 @@ test('loads library live-gallery covers through cache and follows a custom path'
       `mylike://cover/?url=${encodeURIComponent(url)}`
     )
   const cachedFiles = (directory: string) =>
-    existsSync(directory) ? readdirSync(directory).filter((name) => name.endsWith('.img')).length : 0
+    existsSync(directory)
+      ? readdirSync(directory).filter((name) =>
+          ['.jpg', '.png', '.gif', '.webp', '.avif', '.svg', '.img'].some((extension) =>
+            name.endsWith(extension)
+          )
+        ).length
+      : 0
   const defaultDirectory = join(profile, 'covers')
   expect(await loadCover(cardCoverUrl)).toBe(true)
   await expect.poll(() => cachedFiles(defaultDirectory)).toBe(1)
@@ -8033,5 +8040,3 @@ test('unified health keeps bare payload uncertain and does not count a blocked r
   await page.getByRole('button', { name: '连接与任务', exact: true }).click()
   await expect(page.locator('.connection-avatar')).toHaveClass(/health-uncertain/)
 })
-
-

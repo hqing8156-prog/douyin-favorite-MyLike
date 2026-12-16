@@ -1069,6 +1069,66 @@ h1 {
   background: #60ac9209;
   color: #80b8a3;
 }
+.notice.update {
+  border: 1px solid color-mix(in srgb, var(--accent) 35%, transparent);
+  background: color-mix(in srgb, var(--accent) 8%, transparent);
+  color: var(--accent);
+}
+.notice.update button {
+  text-decoration: underline;
+  cursor: pointer;
+}
+.update-status {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.update-progress {
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+  flex: 1;
+  min-width: 0;
+}
+.update-progress-track {
+  flex: 1;
+  height: 5px;
+  min-width: 90px;
+  border-radius: 3px;
+  overflow: hidden;
+  background: color-mix(in srgb, var(--accent) 20%, transparent);
+}
+.update-progress-fill {
+  display: block;
+  height: 100%;
+  background: var(--accent);
+  border-radius: 3px;
+  transition: width 0.2s ease;
+}
+.update-progress-fill.indeterminate {
+  width: 35%;
+  animation: update-progress-slide 1.2s ease-in-out infinite;
+}
+@keyframes update-progress-slide {
+  from {
+    transform: translateX(-100%);
+  }
+  to {
+    transform: translateX(300%);
+  }
+}
+.update-progress-label {
+  font-size: 11px;
+  white-space: nowrap;
+  color: inherit;
+}
+.update-progress-state {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
 .notice.toast {
   position: absolute;
   z-index: 10;

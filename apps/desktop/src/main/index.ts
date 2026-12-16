@@ -28,10 +28,12 @@ import {
   QUIT_READY,
   TOP_CONTROLS_VISIBILITY,
   TRANSCRIPTION_PROGRESS,
+  UPDATE_PROGRESS,
   WINDOW_CONTROL
 } from '../shared/channels'
 import type { DownloadProgress } from '../shared/download'
 import type { TranscriptionProgress } from '../shared/transcription'
+import type { UpdateDownloadProgress } from '../shared/contracts'
 import { Database } from './storage/client'
 import { DouyinEngine } from './douyin/engine'
 import { safeMediaUrl } from './douyin/parse'
@@ -41,6 +43,7 @@ import { AppError, publicError } from './errors'
 import {
   COVER_CACHE_MAX_BYTES,
   coverCacheName,
+  coverCacheNames,
   imageContentType,
   legacyCoverCacheName,
   resolveCoverCacheDir
@@ -174,14 +177,17 @@ async function bootstrap(): Promise<void> {
     if (!existsSync(join(app.getPath('userData'), 'Partitions', `mylike-${accountId}`))) return null
     return session.fromPartition(partition)
   }
+  let coverDirectoryCache: string | null = null
   const coverDirectory = async (): Promise<string> => {
+    if (coverDirectoryCache) return coverDirectoryCache
     const current = await db.call('appPreferences', {})
-    return resolveCoverCacheDir(current.coverCachePath, app.getPath('userData'))
+    coverDirectoryCache = resolveCoverCacheDir(current.coverCachePath, app.getPath('userData'))
+    return coverDirectoryCache
   }
   /** The refresh task skips works whose image is already on disk. */
   const cachedCover = async (remote: string): Promise<boolean> => {
     const directory = await coverDirectory()
-    for (const name of [coverCacheName(remote), legacyCoverCacheName(remote)]) {
+    for (const name of [...coverCacheNames(remote), legacyCoverCacheName(remote)]) {
       try {
         await access(join(directory, name))
         return true
@@ -253,7 +259,7 @@ async function bootstrap(): Promise<void> {
       try {
         const directory = await coverDirectory()
         await mkdir(directory, { recursive: true })
-        const file = join(directory, coverCacheName(remote))
+        const file = join(directory, coverCacheName(remote, bytes))
         const temporary = `${file}.${randomUUID()}.tmp`
         await writeFile(temporary, bytes)
         await rename(temporary, file)
@@ -669,20 +675,35 @@ async function bootstrap(): Promise<void> {
     const remote = safeMediaUrl(url.searchParams.get('url'))
     if (!remote) return new Response('Forbidden', { status: 403 })
     const directory = await coverDirectory()
-    const file = join(directory, coverCacheName(remote))
-    let bytes: Buffer
-    try {
-      bytes = await readFile(file)
-    } catch {
-      // Covers cached before signature-independent keys were introduced still
-      // live under the old name; read them once and upgrade the file name.
-      const legacy = join(directory, legacyCoverCacheName(remote))
+    // Covers are looked up by every known extension; older builds stored them
+    // as `.img` regardless of their bytes.
+    const candidates = [...coverCacheNames(remote), legacyCoverCacheName(remote)]
+    let bytes: Buffer | null = null
+    let storedName: string | null = null
+    for (const name of candidates) {
       try {
-        bytes = await readFile(legacy)
-        if (legacy !== file) void rename(legacy, file).catch(() => {})
+        bytes = await readFile(join(directory, name))
+        storedName = name
+        break
       } catch {
-        bytes = await downloadCover(remote, url.searchParams.get('account'))
+        // Try the next extension.
       }
+    }
+    if (bytes && storedName) {
+      const preferred = coverCacheName(remote, bytes)
+      if (storedName !== preferred) {
+        // Rename so cached files carry the extension matching their image type.
+        const from = join(directory, storedName),
+          to = join(directory, preferred)
+        try {
+          if (existsSync(to)) await unlink(from)
+          else await rename(from, to)
+        } catch {
+          // The cover still renders; a later request retries the rename.
+        }
+      }
+    } else {
+      bytes = await downloadCover(remote, url.searchParams.get('account'))
     }
     const type = imageContentType(bytes)
     if (!type.startsWith('image/')) return new Response('Not an image', { status: 502 })
@@ -802,6 +823,9 @@ async function bootstrap(): Promise<void> {
     (remote) => cachedCover(remote),
     (progress: TranscriptionProgress) => {
       if (!quitting && !win.isDestroyed()) win.webContents.send(TRANSCRIPTION_PROGRESS, progress)
+    },
+    (progress: UpdateDownloadProgress) => {
+      if (!quitting && !win.isDestroyed()) win.webContents.send(UPDATE_PROGRESS, progress)
     }
   )
   const sendDownloadProgress = (progress: DownloadProgress) => {
@@ -838,7 +862,11 @@ async function bootstrap(): Promise<void> {
           ok: true,
           data: await downloadWork(commands.downloadWork.parse(parsed.data), sendDownloadProgress)
         }
-      return { ok: true, data: await service!.execute(command as Command, parsed.data) }
+      const result = await service!.execute(command as Command, parsed.data)
+      // Saving preferences may move the cover cache; drop the cached path so the
+      // next cover request resolves the new directory.
+      if (command === 'appPreferences') coverDirectoryCache = null
+      return { ok: true, data: result }
     } catch (error) {
       return { ok: false, error: publicError(error) }
     }
@@ -855,6 +883,12 @@ async function bootstrap(): Promise<void> {
       maximized: win.isMaximized()
     } satisfies TopControlsVisibility)
   if (process.env.MYLIKE_HEADLESS !== '1') win.show()
+  if (app.isPackaged && process.env.MYLIKE_HEADLESS !== '1') {
+    // Check for a newer release shortly after startup without delaying it.
+    setTimeout(() => {
+      void service?.checkUpdate(true).catch(() => {})
+    }, 4_000).unref()
+  }
   if (process.platform === 'win32' && process.env.MYLIKE_HEADLESS !== '1') {
     const updateTopControls = () => {
       if (win.isDestroyed()) return

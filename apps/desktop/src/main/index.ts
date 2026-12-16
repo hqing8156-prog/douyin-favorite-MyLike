@@ -49,6 +49,8 @@ import {
   resolveCoverCacheDir
 } from './cover-cache'
 import { restoreWindowState } from './window-state'
+import { cleanupOldPortableExecutables } from './update-install'
+import { version } from '../../package.json'
 
 protocol.registerSchemesAsPrivileged([
   { scheme: 'mylike', privileges: { standard: true, secure: true, supportFetchAPI: true } }
@@ -944,6 +946,16 @@ else {
     .whenReady()
     .then(() => {
       mkdirSync(app.getPath('userData'), { recursive: true })
+      // A freshly started portable copy removes older portable executables
+      // that earlier updates left beside it.
+      const portableDirectory = process.env.PORTABLE_EXECUTABLE_DIR
+      if (portableDirectory)
+        void cleanupOldPortableExecutables({
+          directory: portableDirectory,
+          currentVersion: version,
+          arch: process.arch,
+          currentExecutable: process.env.PORTABLE_EXECUTABLE_FILE || null
+        }).catch(() => {})
       return bootstrap()
     })
     .catch((error) => {

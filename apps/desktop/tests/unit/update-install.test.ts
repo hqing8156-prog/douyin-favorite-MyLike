@@ -1,8 +1,8 @@
-import { mkdtemp, readFile, rm } from 'node:fs/promises'
+import { mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { expect, it, vi } from 'vitest'
-import { downloadUpdateAsset } from '../../src/main/update-install'
+import { cleanupOldPortableExecutables, downloadUpdateAsset } from '../../src/main/update-install'
 
 const assetUrl =
   'https://github.com/hqing8156-prog/douyin-favorite-MyLike/releases/download/v2.3.0/MyLike-2.3.0-win-x64-setup.exe'
@@ -65,6 +65,38 @@ it('rejects download URLs outside GitHub and incomplete downloads', async () => 
         fetcher: fetcher as unknown as typeof fetch
       })
     ).rejects.toThrow()
+  } finally {
+    await rm(directory, { recursive: true, force: true })
+  }
+})
+
+it('removes only older portable executables on startup', async () => {
+  const directory = await mkdtemp(join(tmpdir(), 'mylike-portable-cleanup-'))
+  try {
+    const names = [
+      'MyLike-2.2.1-win-x64-portable.exe',
+      'MyLike-2.2.2-win-x64-portable.exe',
+      'MyLike-2.2.5-win-x64-portable.exe',
+      'MyLike-2.2.1-win-x64-setup.exe',
+      'MyLike-2.2.1-win-arm64-portable.exe',
+      'unrelated.exe'
+    ]
+    for (const name of names) await writeFile(join(directory, name), 'x')
+    const removed = await cleanupOldPortableExecutables({
+      directory,
+      currentVersion: '2.2.5',
+      arch: 'x64',
+      // Pretend 2.2.2 is the running executable; it must survive regardless.
+      currentExecutable: join(directory, 'MyLike-2.2.2-win-x64-portable.exe')
+    })
+    expect(removed).toEqual([join(directory, 'MyLike-2.2.1-win-x64-portable.exe')])
+    expect((await readdir(directory)).sort()).toEqual([
+      'MyLike-2.2.1-win-arm64-portable.exe',
+      'MyLike-2.2.1-win-x64-setup.exe',
+      'MyLike-2.2.2-win-x64-portable.exe',
+      'MyLike-2.2.5-win-x64-portable.exe',
+      'unrelated.exe'
+    ])
   } finally {
     await rm(directory, { recursive: true, force: true })
   }

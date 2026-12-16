@@ -1,10 +1,11 @@
 import { spawn } from 'node:child_process'
 import { createWriteStream } from 'node:fs'
-import { copyFile, mkdir, rename, stat, unlink } from 'node:fs/promises'
-import { basename, join } from 'node:path'
+import { copyFile, mkdir, readdir, rename, stat, unlink } from 'node:fs/promises'
+import { basename, join, resolve } from 'node:path'
 import { Readable } from 'node:stream'
 import { pipeline } from 'node:stream/promises'
 import type { UpdateInstallKind } from '../shared/contracts'
+import { isNewerVersion } from './update-check'
 
 const DOWNLOAD_TIMEOUT_MS = 30 * 60_000
 const PROGRESS_INTERVAL_MS = 150
@@ -76,6 +77,47 @@ function scheduleAfterExit(command: string): void {
     windowsHide: true
   })
   child.unref()
+}
+
+function escapeRegExp(value: string): string {
+  return value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+}
+
+/**
+ * Removes portable executables left behind by older versions. The freshly
+ * started copy runs this after the previous process has exited and released
+ * its file lock; files that cannot be removed (locked, read-only) stay put.
+ */
+export async function cleanupOldPortableExecutables(input: {
+  directory: string
+  currentVersion: string
+  arch?: string
+  currentExecutable?: string | null
+}): Promise<string[]> {
+  const arch = input.arch ?? process.arch
+  const pattern = new RegExp(`^MyLike-(\\d+\\.\\d+\\.\\d+)-win-${escapeRegExp(arch)}-portable\\.exe$`, 'i')
+  const currentExecutable = input.currentExecutable ? resolve(input.currentExecutable).toLowerCase() : null
+  const removed: string[] = []
+  try {
+    for (const entry of await readdir(input.directory, { withFileTypes: true })) {
+      if (!entry.isFile()) continue
+      const match = pattern.exec(entry.name)
+      if (!match) continue
+      const file = join(input.directory, entry.name)
+      // Only remove strictly older releases, and never the running executable.
+      if (!isNewerVersion(input.currentVersion, match[1]!)) continue
+      if (currentExecutable && resolve(file).toLowerCase() === currentExecutable) continue
+      try {
+        await unlink(file)
+        removed.push(file)
+      } catch {
+        // A locked or read-only file is left for a later launch.
+      }
+    }
+  } catch {
+    // An unreadable directory simply skips cleanup.
+  }
+  return removed
 }
 
 /**

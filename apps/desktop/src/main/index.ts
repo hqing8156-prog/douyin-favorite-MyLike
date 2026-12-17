@@ -26,6 +26,7 @@ import {
   BEFORE_QUIT,
   DOWNLOAD_PROGRESS,
   QUIT_READY,
+  SENSE_VOICE_PROGRESS,
   TOP_CONTROLS_VISIBILITY,
   TRANSCRIPTION_PROGRESS,
   UPDATE_PROGRESS,
@@ -33,7 +34,7 @@ import {
 } from '../shared/channels'
 import type { DownloadProgress } from '../shared/download'
 import type { TranscriptionProgress } from '../shared/transcription'
-import type { UpdateDownloadProgress } from '../shared/contracts'
+import type { SenseVoiceDownloadProgress, UpdateDownloadProgress } from '../shared/contracts'
 import { Database } from './storage/client'
 import { DouyinEngine } from './douyin/engine'
 import { safeMediaUrl } from './douyin/parse'
@@ -50,10 +51,11 @@ import {
 } from './cover-cache'
 import { restoreWindowState } from './window-state'
 import { cleanupOldPortableExecutables } from './update-install'
+import { MediaCache } from './media-cache'
 import { version } from '../../package.json'
 
 protocol.registerSchemesAsPrivileged([
-  { scheme: 'mylike', privileges: { standard: true, secure: true, supportFetchAPI: true } }
+  { scheme: 'mylike', privileges: { standard: true, secure: true, supportFetchAPI: true, stream: true } }
 ])
 // DComp can retain a stale video presentation rectangle after clean-mode
 // relayout on Windows; resizing the native window clears it. Use Chromium's
@@ -279,6 +281,38 @@ async function bootstrap(): Promise<void> {
       })
     return task
   }
+  /** Fetches a Douyin CDN media URL with the account session and referer retries. */
+  const fetchMediaResponse = async (remote: string, accountId: string | null): Promise<Response> => {
+    if (mediaUrlExpired(remote)) throw new Error('signed URL expired')
+    const accountSession = coverSession(accountId)
+    const fetchers = accountSession ? [accountSession, uiSession] : [uiSession]
+    let failure: unknown = new Error('media unavailable')
+    for (const fetcher of fetchers) {
+      for (const referer of ['https://www.douyin.com/', '']) {
+        try {
+          const response = await fetcher.fetch(remote, {
+            headers: referer ? { Referer: referer } : {}
+          })
+          if (!response.ok) {
+            failure = new Error(`HTTP ${response.status}`)
+            await response.body?.cancel().catch(() => {})
+            continue
+          }
+          return response
+        } catch (error) {
+          failure = error
+        }
+      }
+    }
+    throw failure instanceof Error ? failure : new Error('media unavailable')
+  }
+  const mediaCache = new MediaCache({
+    userData: app.getPath('userData'),
+    getPreferences: () => db.call('appPreferences', {}),
+    fetchMedia: (remote, accountId) => fetchMediaResponse(remote, accountId),
+    cacheImage: (remote, accountId) => downloadCover(remote, accountId)
+  })
+  mediaCache.updatePreferences(preferences)
   const downloadVideo = async (
     input: {
       accountId: string
@@ -737,6 +771,9 @@ async function bootstrap(): Promise<void> {
           return new Response('Cover unavailable', { status: 502 })
         }
       }
+      if (url.hostname === 'media') {
+        return (await mediaCache.serve(url, request.headers)) ?? new Response('Not found', { status: 404 })
+      }
       if (url.hostname !== 'ui') return new Response('Not found', { status: 404 })
       const file = resolve(
         root,
@@ -828,7 +865,11 @@ async function bootstrap(): Promise<void> {
     },
     (progress: UpdateDownloadProgress) => {
       if (!quitting && !win.isDestroyed()) win.webContents.send(UPDATE_PROGRESS, progress)
-    }
+    },
+    (progress: SenseVoiceDownloadProgress) => {
+      if (!quitting && !win.isDestroyed()) win.webContents.send(SENSE_VOICE_PROGRESS, progress)
+    },
+    mediaCache
   )
   const sendDownloadProgress = (progress: DownloadProgress) => {
     if (!quitting && !win.isDestroyed()) win.webContents.send(DOWNLOAD_PROGRESS, progress)

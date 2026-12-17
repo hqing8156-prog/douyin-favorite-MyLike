@@ -5,12 +5,18 @@ import {
   BEFORE_QUIT,
   DOWNLOAD_PROGRESS,
   QUIT_READY,
+  SENSE_VOICE_PROGRESS,
   TOP_CONTROLS_VISIBILITY,
   TRANSCRIPTION_PROGRESS,
   UPDATE_PROGRESS,
   WINDOW_CONTROL
 } from '../shared/channels'
-import type { DesktopAPI, TopControlsVisibility, UpdateDownloadProgress } from '../shared/contracts'
+import type {
+  DesktopAPI,
+  SenseVoiceDownloadProgress,
+  TopControlsVisibility,
+  UpdateDownloadProgress
+} from '../shared/contracts'
 import type { DownloadProgress } from '../shared/download'
 import type { TranscriptionProgress } from '../shared/transcription'
 
@@ -57,6 +63,12 @@ const api: DesktopAPI = {
       callback(progress)
     ipcRenderer.on(UPDATE_PROGRESS, listener)
     return () => ipcRenderer.removeListener(UPDATE_PROGRESS, listener)
+  },
+  onSenseVoiceProgress(callback) {
+    const listener = (_event: Electron.IpcRendererEvent, progress: SenseVoiceDownloadProgress) =>
+      callback(progress)
+    ipcRenderer.on(SENSE_VOICE_PROGRESS, listener)
+    return () => ipcRenderer.removeListener(SENSE_VOICE_PROGRESS, listener)
   },
   onBeforeQuit(callback) {
     closingCallbacks.add(callback)

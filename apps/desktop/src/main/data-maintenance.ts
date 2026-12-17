@@ -7,7 +7,7 @@ import { AppError } from './errors'
 import { metadataBytes } from './storage/usage'
 
 export class DataMaintenance {
-  async info(): Promise<DataInfo> {
+  async info(backupFolder: string): Promise<Omit<DataInfo, 'coverCacheBytes' | 'mediaCache'>> {
     const folder = app.getPath('userData')
     const size = async (file: string) => {
       try {
@@ -20,17 +20,18 @@ export class DataMaintenance {
     try {
       let entries: string[] = []
       try {
-        entries = await readdir(join(folder, 'backups'))
+        entries = await readdir(backupFolder)
       } catch (error) {
         if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error
       }
       const backups = entries.filter((file) => file.endsWith('.sqlite'))
       const [metadata, backupsSizes] = await Promise.all([
         metadataBytes(folder),
-        Promise.all(backups.map((file) => size(join(folder, 'backups', file))))
+        Promise.all(backups.map((file) => size(join(backupFolder, file))))
       ])
       return {
         folder,
+        backupsFolder: backupFolder,
         metadataBytes: metadata,
         backupsCount: backups.length,
         backupsBytes: backupsSizes.reduce((a, b) => a + b, 0)
@@ -39,14 +40,13 @@ export class DataMaintenance {
       throw new AppError('DATA_INFO_FAILED', '无法读取数据占用信息，请检查数据目录权限。')
     }
   }
-  async open(target: 'data' | 'backups' | 'logs'): Promise<null> {
-    const folder = target === 'data' ? app.getPath('userData') : join(app.getPath('userData'), target)
+  async open(folder: string): Promise<null> {
     await mkdir(folder, { recursive: true })
     if (await shell.openPath(folder))
       throw new AppError('OPEN_FOLDER_FAILED', '无法打开数据目录，请稍后重试。')
     return null
   }
-  async openLog(name: 'cover-refresh' | 'duration-refresh'): Promise<null> {
+  async openLog(name: 'cover-refresh' | 'duration-refresh' | 'author-id-refresh'): Promise<null> {
     const folder = join(app.getPath('userData'), 'logs')
     await mkdir(folder, { recursive: true })
     const file = join(folder, `${name}.log`)

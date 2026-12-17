@@ -337,7 +337,17 @@ export function Player({
     article = mediaType === 'text',
     gallery = mediaType === 'gallery',
     slide = media?.images[image],
-    source = gallery ? slide?.liveUrl : article ? undefined : media?.videos[candidate],
+    // Playback prefers the local cache (mylike://media) when the work was
+    // pre-cached; remote URLs stay in media.videos/images/music for downloads,
+    // transcription and fallbacks.
+    remoteVideoSource = media?.videos[candidate],
+    source = gallery
+      ? media?.local?.images?.[image]?.liveUrl || slide?.liveUrl
+      : article
+        ? undefined
+        : media?.local?.videos?.[candidate] || remoteVideoSource,
+    slideImageUrl = media?.local?.images?.[image]?.url || slide?.url,
+    musicSource = media?.local?.music || media?.music,
     coverUrl = media?.work.coverUrl || work.coverUrl,
     captionAuthor = media?.work.author || work.author,
     captionAuthorId = media?.work.authorId ?? work.authorId ?? null,
@@ -396,7 +406,7 @@ export function Player({
     []
   )
   const requestTranscription = async () => {
-    if (!source || mediaType !== 'video') return
+    if (!remoteVideoSource || mediaType !== 'video') return
     const request = ++transcriptRequest.current
     setTranscriptStatus('loading')
     setTranscriptProgress({
@@ -419,7 +429,7 @@ export function Player({
         window.mylike.invoke('transcribeVideo', {
           accountId: queue.accountId,
           workId: work.id,
-          url: source
+          url: remoteVideoSource
         })
       )
       if (request !== transcriptRequest.current || !playback.isCurrent(scope)) return
@@ -470,7 +480,7 @@ export function Player({
     // It used to be a second, muted <video> mirroring playback (and, for
     // galleries, the current slide), so the background animated along with
     // playback and decoded the media twice; the cover keeps it static.
-    backdropSrc = coverSrc ?? media?.images[0]?.url ?? null,
+    backdropSrc = coverSrc ?? media?.local?.images?.[0]?.url ?? media?.images[0]?.url ?? null,
     unavailableCover = coverSrc && !coverFailed && (error || mediaError) ? coverSrc : null
   // A retry clears the playback error first, which re-attempts the cover too.
   useEffect(() => setCoverFailed(false), [coverSrc, error, mediaError])
@@ -576,7 +586,7 @@ export function Player({
     const preload = new Image()
     preload.decoding = 'async'
     preload.fetchPriority = 'low'
-    preload.src = next.url
+    preload.src = media?.local?.images?.[image + 1]?.url || next.url
     preloadedImage.current = preload
     return () => {
       if (preloadedImage.current === preload) preloadedImage.current = null
@@ -615,8 +625,8 @@ export function Player({
     // the source. React does not re-apply unchanged DOM props, so restore the
     // address here and restart the track while playback is active — the same
     // guard PreparedVideo keeps for the prepared <video>.
-    if (audio && media?.music && !audio.getAttribute('src')) {
-      audio.src = media.music
+    if (audio && musicSource && !audio.getAttribute('src')) {
+      audio.src = musicSource
       audio.load()
       if (playingRef.current && !queue.completed) void audio.play().catch(() => {})
     }
@@ -628,7 +638,7 @@ export function Player({
         audio.load()
       }
     }
-  }, [media?.music])
+  }, [musicSource])
   useEffect(() => {
     // Music may already have ended when continuous playback is switched off.
     if (!preferences.continuous && music.current?.ended && playingRef.current) {
@@ -832,9 +842,10 @@ export function Player({
           caption: media?.caption ?? '',
           videos:
             mediaType === 'video'
-              ? [source, ...(media?.videos ?? []).filter((url) => url !== source)].filter(
-                  (url): url is string => typeof url === 'string'
-                )
+              ? [
+                  remoteVideoSource,
+                  ...(media?.videos ?? []).filter((url) => url !== remoteVideoSource)
+                ].filter((url): url is string => typeof url === 'string')
               : [],
           images: media?.images ?? []
         })
@@ -1167,10 +1178,10 @@ export function Player({
           )}
           {source && gallery && slide && (
             <img
-              key={slide.url}
+              key={slideImageUrl}
               ref={poster}
               className={`gallery-image live-poster${liveStill ? ' is-visible' : ''}`}
-              src={slide.url}
+              src={slideImageUrl}
               alt={`实况第 ${image + 1} 张静态照片`}
               aria-hidden={!liveStill}
               onClick={() => (playingRef.current ? pause() : play())}
@@ -1195,7 +1206,7 @@ export function Player({
             <img
               key={image}
               className="gallery-image"
-              src={slide.url}
+              src={slideImageUrl}
               alt={`图集第 ${image + 1} 张`}
               onClick={() => (playingRef.current ? pause() : play())}
               onLoad={() => setReady(true)}
@@ -1205,11 +1216,11 @@ export function Player({
               }}
             />
           )}
-          {media?.music && (gallery || article) && (
+          {musicSource && (gallery || article) && (
             <audio
-              key={media.music}
+              key={musicSource}
               ref={music}
-              src={media.music}
+              src={musicSource}
               preload="auto"
               autoPlay={playing && !queue.completed}
               loop={!preferences.continuous}

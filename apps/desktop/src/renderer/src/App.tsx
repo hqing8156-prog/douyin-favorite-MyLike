@@ -5,6 +5,7 @@ import { Copy, Minus, PanelLeftOpen, Square, X } from 'lucide-react'
 import {
   MAX_BATCH_SIZE,
   type Diagnostics,
+  type SenseVoiceDownloadProgress,
   type Snapshot,
   type UpdateDownloadProgress,
   type Work
@@ -36,12 +37,14 @@ export function App() {
   const [windowControlsAvailable, setWindowControlsAvailable] = useState(false)
   const [windowMaximized, setWindowMaximized] = useState(false)
   const [tab, setTab] = useState<Tab>('library')
+  const [settingsSearch, setSettingsSearch] = useState('')
   const [folderId, setFolderId] = useState<string | null>(null)
   const [revision, setRevision] = useState(0)
   const [operation, setOperation] = useState('')
   const [notice, setNotice] = useState('')
   const [error, setError] = useState('')
   const [updateProgress, setUpdateProgress] = useState<UpdateDownloadProgress | null>(null)
+  const [senseVoiceProgress, setSenseVoiceProgress] = useState<SenseVoiceDownloadProgress | null>(null)
   const [classificationSource, setClassificationSource] = useState<AiClassificationSource | null>(null)
   const [adding, setAdding] = useState(false)
   const [queueOpen, setQueueOpen] = useState(false)
@@ -167,6 +170,7 @@ export function App() {
     }
   }, [])
   useEffect(() => window.mylike.onUpdateProgress(setUpdateProgress), [])
+  useEffect(() => window.mylike.onSenseVoiceProgress(setSenseVoiceProgress), [])
   const downloadUpdate = useCallback(() => {
     setError('')
     void call(window.mylike.invoke('downloadUpdate', {})).catch((e) => setError(e.message))
@@ -476,6 +480,8 @@ export function App() {
           perform={perform}
           collapsed={sidebarRail}
           onCollapse={toggleSidebar}
+          onExpand={toggleSidebar}
+          notice={setNotice}
         />
       </div>
       <main
@@ -512,6 +518,17 @@ export function App() {
           </h1>
           {(tab === 'library' || tab === 'favorites') && (
             <LibrarySearch value={library.search} change={library.setSearch} />
+          )}
+          {tab === 'settings' && (
+            <LibrarySearch
+              value={settingsSearch}
+              change={setSettingsSearch}
+              placeholder="搜索设置"
+              ariaLabel="搜索设置"
+              clearLabel="清空设置搜索"
+              type="text"
+              className="settings-search-field"
+            />
           )}
           {(tab === 'library' || tab === 'favorites') && (
             <div className="header-actions">
@@ -740,11 +757,12 @@ export function App() {
             updatePreferences={preferences.update}
             account={account}
             busy={!!operation}
-            login={login}
-            probe={probe}
             notice={setNotice}
             updateProgress={updateProgress}
             downloadUpdate={downloadUpdate}
+            senseVoiceProgress={senseVoiceProgress}
+            search={settingsSearch}
+            setSearch={setSettingsSearch}
           />
         )}
       </main>

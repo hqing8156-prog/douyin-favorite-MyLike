@@ -23,6 +23,7 @@ import { AppError } from '../errors'
 import { PlaybackStore } from './playback'
 import { UnlikeStore } from './unlike'
 import { appPreferencesSchema } from '../../shared/preferences'
+import { resolveBackupDir } from '../backup-dir'
 
 export class Store {
   private readonly db: DatabaseSync
@@ -249,8 +250,19 @@ export class Store {
       throw error
     }
   }
+  private backupDirectory(): string {
+    const userData = dirname(this.file)
+    try {
+      const value = this.db.prepare("SELECT value FROM settings WHERE key='application'").get()?.value
+      if (!value) return resolveBackupDir('', userData)
+      const preferences = appPreferencesSchema.parse(JSON.parse(String(value)))
+      return resolveBackupDir(preferences.backupPath, userData)
+    } catch {
+      return resolveBackupDir('', userData)
+    }
+  }
   private backup(reason: string): string {
-    const backups = join(dirname(this.file), 'backups')
+    const backups = this.backupDirectory()
     mkdirSync(backups, { recursive: true })
     // Includes committed WAL contents, unlike copying only the DB file.
     const fileName = `${reason}-${Date.now()}-${randomUUID()}.sqlite`
@@ -664,6 +676,33 @@ export class Store {
           .all(input.accountId, refreshBefore, input.accountId, input.accountId, input.limit, input.offset)
           .map((row) => ({ ...row, isLive: !!row.isLive })) as unknown as Work[]
       }
+      case 'expiringCoverWorks': {
+        this.account(input.accountId)
+        // Short-lived signed covers (gallery and text images) expire after
+        // about two weeks. Returning the ones that expire soon lets the app
+        // download and keep them while their signature still works.
+        const now = Math.floor(Date.now() / 1000)
+        const before = now + 30 * 24 * 60 * 60
+        return this.db
+          .prepare(
+            `SELECT w.id,w.title,w.author,w.authorId,w.authorUrl,w.publishedAt,w.coverUrl,w.mediaType,w.isLive,w.durationMs,w.awemeType
+            FROM works w
+            WHERE w.coverUrl IS NOT NULL AND trim(w.coverUrl)<>''
+              AND instr(w.coverUrl,'x-expires=')>0
+              AND CAST(substr(w.coverUrl, instr(w.coverUrl,'x-expires=')+10, 10) AS INTEGER) BETWEEN ? AND ?
+              AND (
+                EXISTS(SELECT 1 FROM account_items a WHERE a.accountId=? AND a.workId=w.id)
+                OR EXISTS(SELECT 1 FROM saved_items s WHERE s.accountId=? AND s.workId=w.id)
+              )
+            ORDER BY w.publishedAt DESC,w.id DESC
+            LIMIT ? OFFSET ?`
+          )
+          .all(now, before, input.accountId, input.accountId, input.limit, input.offset)
+          .map((row) => ({
+            ...(row as object),
+            isLive: !!(row as { isLive: number }).isLive
+          })) as unknown as Work[]
+      }
       case 'missingDurationWorks': {
         this.account(input.accountId)
         return this.db
@@ -1040,7 +1079,7 @@ export class Store {
         return { fileName: this.backup(input.reason) }
       case 'removeAccount': {
         this.account(input.accountId)
-        purgeAccountBackups(dirname(this.file), input.accountId)
+        purgeAccountBackups(this.backupDirectory(), input.accountId)
         this.db.exec('PRAGMA secure_delete=ON')
         this.transaction(() => purgeAccountRows(this.db, input.accountId))
         this.db.exec('PRAGMA wal_checkpoint(TRUNCATE)')

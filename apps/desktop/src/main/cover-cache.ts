@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto'
-import { copyFile, mkdir, readdir, rename, unlink } from 'node:fs/promises'
+import { copyFile, mkdir, readdir, rename, stat, unlink } from 'node:fs/promises'
 import { existsSync } from 'node:fs'
 import { isAbsolute, join, resolve } from 'node:path'
 
@@ -47,6 +47,57 @@ export function imageExtension(type: string): string {
 
 /** Every extension a cached cover may have on disk, including the legacy `.img`. */
 export const COVER_CACHE_EXTENSIONS = ['.jpg', '.png', '.gif', '.webp', '.avif', '.svg', '.img']
+
+/** Cache files this app wrote: a sha256 hex name plus one of the known image extensions. */
+const COVER_CACHE_NAME = /^[a-f0-9]{64}\.(?:jpg|png|gif|webp|avif|svg|img)$/
+
+/** Bytes used by cover cache files, ignoring any unrelated files in a custom directory. */
+export async function coverCacheBytes(directory: string): Promise<number> {
+  let names: string[]
+  try {
+    names = await readdir(directory)
+  } catch {
+    return 0
+  }
+  let bytes = 0
+  for (const name of names) {
+    if (!COVER_CACHE_NAME.test(name)) continue
+    try {
+      const info = await stat(join(directory, name))
+      if (info.isFile()) bytes += info.size
+    } catch {
+      // A file removed between readdir and stat simply does not count.
+    }
+  }
+  return bytes
+}
+
+/**
+ * Deletes only cover cache files this app created. Unrelated files in a
+ * user-selected directory are never touched. Returns the removed bytes.
+ */
+export async function clearCoverCacheFiles(directory: string): Promise<number> {
+  let names: string[]
+  try {
+    names = await readdir(directory)
+  } catch {
+    return 0
+  }
+  let bytes = 0
+  for (const name of names) {
+    if (!COVER_CACHE_NAME.test(name)) continue
+    const file = join(directory, name)
+    try {
+      const info = await stat(file)
+      if (!info.isFile()) continue
+      await unlink(file)
+      bytes += info.size
+    } catch {
+      // Files locked by a current cover response are retried on the next clear.
+    }
+  }
+  return bytes
+}
 
 function stableCoverHash(url: string): string {
   return createHash('sha256').update(coverCacheKey(url)).digest('hex')

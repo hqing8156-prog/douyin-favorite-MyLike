@@ -227,7 +227,6 @@ export const commands = {
   stopVideoDurationSync: z.object({ accountId: idSchema }),
   syncMissingAuthorIds: z.object({ accountId: idSchema }),
   stopMissingAuthorIds: z.object({ accountId: idSchema }),
-  resetMissingAuthorIds: z.object({ accountId: idSchema }),
   aiTestConnection: z.object({ provider: z.enum(['deepseek', 'siliconflow']) }),
   collectionControl: z.object({
     accountId: idSchema,
@@ -311,10 +310,18 @@ export const commands = {
   backup: z.object({}),
   dataInfo: z.object({ accountId: idSchema.nullable() }),
   openDataFolder: z.object({ target: z.enum(['data', 'backups', 'logs']) }),
-  openLogFile: z.object({ name: z.enum(['cover-refresh', 'duration-refresh']) }),
+  openCacheFolder: z.object({ kind: z.enum(['cover', 'media']) }),
+  openDownloadFolder: z.object({}),
+  openLogFile: z.object({ name: z.enum(['cover-refresh', 'duration-refresh', 'author-id-refresh']) }),
   pickCoverCacheDirectory: z.object({}),
+  pickMediaCacheDirectory: z.object({}),
+  pickBackupDirectory: z.object({}),
+  clearCoverCache: z.object({}),
+  clearMediaCache: z.object({}),
   pickDownloadDirectory: z.object({}),
   pickSenseVoiceModelDirectory: z.object({}),
+  senseVoiceModelStatus: z.object({}),
+  downloadSenseVoiceModel: z.object({}),
   downloadVideo: z.object({
     accountId: idSchema,
     workId: workIdSchema,
@@ -461,6 +468,12 @@ export interface MediaChapter {
   title: string
   detail: string
 }
+/** Local mylike://media URLs for the files of a work cached on disk. */
+export interface MediaLocal {
+  videos?: (string | null)[]
+  images?: ({ url?: string | null; liveUrl?: string | null } | null)[]
+  music?: string | null
+}
 export interface Media {
   work: Work
   caption?: string
@@ -471,6 +484,8 @@ export interface Media {
   chapterOverview?: string
   /** Present for video works; null when the platform exposes no danmaku data. */
   danmaku?: DanmakuInfo | null
+  /** Local addresses for media files already cached on disk; absent when none are cached. */
+  local?: MediaLocal
 }
 export type CommentMediaSource = { url: string; type: 'image' | 'video' }
 export interface WorkComment {
@@ -683,6 +698,21 @@ export interface UpdateDownloadProgress {
   totalBytes: number | null
   message: string | null
 }
+export interface SenseVoiceModelStatus {
+  /** Effective model directory: the custom path when set, otherwise the managed default. */
+  directory: string
+  installed: boolean
+  missing: string[]
+  /** Approximate download size of the model files in bytes. */
+  sizeBytes: number
+}
+export type SenseVoiceDownloadState = 'downloading' | 'done' | 'failed'
+export interface SenseVoiceDownloadProgress {
+  state: SenseVoiceDownloadState
+  receivedBytes: number
+  totalBytes: number
+  message: string | null
+}
 export interface Snapshot {
   update?: AppUpdateInfo | null
   aiClassification: AiClassificationProgress | null
@@ -736,11 +766,23 @@ export interface Diagnostics {
   packaged: boolean
   processes: { type: string; memoryMB: number }[]
 }
+export interface MediaCacheInfo {
+  bytes: number
+  works: number
+  videos: number
+  galleries: number
+  texts: number
+  folder: string
+  limitBytes: number
+}
 export interface DataInfo {
   folder: string
+  backupsFolder: string
   metadataBytes: number
   backupsBytes: number
   backupsCount: number
+  coverCacheBytes: number
+  mediaCache: MediaCacheInfo
 }
 export interface FavoriteFolder {
   id: string
@@ -922,7 +964,6 @@ export interface Outputs {
     stopped: boolean
   }
   stopMissingAuthorIds: null
-  resetMissingAuthorIds: null
   aiTestConnection: null
   snapshot: Snapshot
   createAccount: Account
@@ -960,10 +1001,18 @@ export interface Outputs {
   backup: { fileName: string }
   dataInfo: DataInfo
   openDataFolder: null
+  openCacheFolder: null
+  openDownloadFolder: null
   openLogFile: null
   pickCoverCacheDirectory: string | null
+  pickMediaCacheDirectory: string | null
+  pickBackupDirectory: string | null
+  clearCoverCache: null
+  clearMediaCache: null
   pickDownloadDirectory: string | null
   pickSenseVoiceModelDirectory: string | null
+  senseVoiceModelStatus: SenseVoiceModelStatus
+  downloadSenseVoiceModel: null
   downloadVideo: { fileName: string }
   downloadWork: { fileNames: string[] }
   clearCache: null
@@ -991,5 +1040,6 @@ export interface DesktopAPI {
   onTranscriptionProgress(callback: (progress: TranscriptionProgress) => void): () => void
   onDownloadProgress(callback: (progress: DownloadProgress) => void): () => void
   onUpdateProgress(callback: (progress: UpdateDownloadProgress) => void): () => void
+  onSenseVoiceProgress(callback: (progress: SenseVoiceDownloadProgress) => void): () => void
   onBeforeQuit(callback: () => Promise<void>): () => void
 }

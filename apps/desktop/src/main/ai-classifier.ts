@@ -144,6 +144,11 @@ const emptyClassification = (): AiClassificationResult => ({
 
 const isLongCaption = (title: string) => [...title.trim()].length > 200
 
+const isLiteratureFolderName = (name: string) => {
+  const normalized = name.trim().toLocaleLowerCase()
+  return normalized === '文学' || normalized === 'ai-文学'
+}
+
 /** Extracts `作品 <id> → <收藏夹>` pairs from a previous classification log. */
 export function parseClassificationLog(text: string): { workId: string; category: string }[] {
   const seen = new Set<string>()
@@ -485,11 +490,6 @@ export class AiClassifier {
             }
           }
         }
-        if (!options.folderIds.length && !aiFolderNames.length && !literaryWorks.length)
-          throw new AppError(
-            'AI_RESPONSE_INVALID',
-            '没有超过200字的文案可自动归档，请至少选择一个已有收藏夹或创建 AI 收藏夹。'
-          )
         phase = '读取抖音收藏夹'
         const folders = await this.remoteFolders(accountId, check)
         const foldersById = new Map(folders.map((folder) => [folder.id, folder]))
@@ -504,8 +504,19 @@ export class AiClassifier {
             selectedFolders.push(existing)
         }
         const pendingAiFolders = aiFolderNames.filter((name) => !foldersByName.has(name.toLocaleLowerCase()))
-        const literatureFolder = foldersByName.get('文学')
-        const literatureCategory = literatureFolder?.title ?? '文学'
+        // Long captions only go to an existing “文学” folder or one explicitly listed
+        // for creation; never create it on our own.
+        const existingLiteratureFolder = folders.find((folder) => isLiteratureFolderName(folder.title))
+        const createdLiteratureName = aiFolderNames.find((name) => isLiteratureFolderName(name))
+        const literatureFolder =
+          existingLiteratureFolder ??
+          (createdLiteratureName ? foldersByName.get(createdLiteratureName.toLocaleLowerCase()) : undefined)
+        const literatureCategory = literatureFolder?.title ?? createdLiteratureName
+        if (!selectedFolders.length && !pendingAiFolders.length && !literatureCategory)
+          throw new AppError(
+            'AI_RESPONSE_INVALID',
+            '请至少选择一个已有收藏夹，或在创建收藏夹列表中填写“文学”收藏夹。'
+          )
         const assignments: Assignment[] = []
         if (aiWorks.length && (selectedFolders.length || pendingAiFolders.length)) {
           if (!preferences.deepseekApiKey) throw missingApiKey('deepseek')
@@ -523,7 +534,10 @@ export class AiClassifier {
             ))
           )
         }
-        assignments.push(...literaryWorks.map((work) => ({ workId: work.id, category: literatureCategory })))
+        if (literaryWorks.length && literatureCategory)
+          assignments.push(
+            ...literaryWorks.map((work) => ({ workId: work.id, category: literatureCategory }))
+          )
         console.info(`[分类] 生成 ${assignments.length} 条分类结果。`)
         // Persist the classification output before applying it. If the app is closed or a
         // local write fails, the same result can be re-applied later without
@@ -561,7 +575,7 @@ export class AiClassifier {
         for (const folder of selectedFolders)
           allowedCategories.set(folder.title.toLocaleLowerCase(), folder.title)
         for (const name of pendingAiFolders) allowedCategories.set(name.toLocaleLowerCase(), name)
-        if (literaryWorks.length)
+        if (literaryWorks.length && literatureCategory)
           allowedCategories.set(literatureCategory.toLocaleLowerCase(), literatureCategory)
         const grouped = new Map<string, string[]>()
         for (const assignment of assignments) {
@@ -601,10 +615,8 @@ export class AiClassifier {
         const folderMap = new Map(folders.map((folder) => [folder.title, folder]))
         let foldersCreated = 0
         const foldersToCreate = pendingAiFolders.filter((name) => grouped.has(name))
-        if (literaryWorks.length && !literatureFolder && grouped.has(literatureCategory))
-          foldersToCreate.push(literatureCategory)
         for (const name of foldersToCreate) {
-          phase = name === literatureCategory ? '创建文学收藏夹' : '创建 AI 收藏夹'
+          phase = '创建 AI 收藏夹'
           const folder = await this.db.call('favoriteLocalFolderCreate', {
             accountId,
             remoteId: account.remoteId,

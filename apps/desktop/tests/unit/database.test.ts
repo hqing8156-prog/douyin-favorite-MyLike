@@ -144,6 +144,50 @@ describe('SQLite transactions and account ownership', () => {
       store.call('missingCoverWorks', { accountId: 'b', offset: 0, limit: 1 }).map((work) => work.id)
     ).toEqual(['3'])
   })
+  it('lists signed covers that expire soon for the requested account', () => {
+    const { store } = setup()
+    const now = Math.floor(Date.now() / 1000)
+    const soon = now + 7 * 24 * 60 * 60
+    const later = now + 60 * 24 * 60 * 60
+    const expired = now - 60
+    const cover = (expires: number | null) =>
+      `https://p3-pc-sign.douyinpic.com/a~noop.jpeg${
+        expires === null ? '' : `?x-expires=${expires}&x-signature=s`
+      }`
+    store.call('savePage', {
+      accountId: 'a',
+      remoteId: 'remote-a',
+      cursor: '0',
+      hasMore: false,
+      items: [
+        { ...item('1'), coverUrl: cover(soon), mediaType: 'gallery' },
+        { ...item('2'), coverUrl: cover(expired), mediaType: 'gallery' },
+        { ...item('3'), coverUrl: cover(later), mediaType: 'gallery' },
+        { ...item('4'), coverUrl: cover(null), mediaType: 'gallery' },
+        { ...item('5'), coverUrl: cover(soon), mediaType: 'gallery' }
+      ]
+    })
+    store.call('createAccount', { id: 'b', name: 'B' })
+    store.call('bindAccount', { accountId: 'b', remoteId: 'remote-b', nickname: 'B', avatarUrl: null })
+    store.call('savePage', {
+      accountId: 'b',
+      remoteId: 'remote-b',
+      cursor: '0',
+      hasMore: false,
+      items: [{ ...item('6'), coverUrl: cover(soon), mediaType: 'gallery' }]
+    })
+
+    expect(
+      store
+        .call('expiringCoverWorks', { accountId: 'a', offset: 0, limit: 10 })
+        .map((work) => work.id)
+        .sort()
+    ).toEqual(['1', '5'])
+    expect(
+      store.call('expiringCoverWorks', { accountId: 'b', offset: 0, limit: 10 }).map((work) => work.id)
+    ).toEqual(['6'])
+    expect(store.call('expiringCoverWorks', { accountId: 'a', offset: 1, limit: 1 })).toHaveLength(1)
+  })
   it('refreshes an expired collection cover but keeps a valid address stable', () => {
     const { store } = setup()
     const expired =

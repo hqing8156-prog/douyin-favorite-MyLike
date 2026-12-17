@@ -1,9 +1,11 @@
-import { useEffect, useState, type Dispatch, type SetStateAction, type ReactNode } from 'react'
+import { useEffect, useRef, useState, type Dispatch, type SetStateAction, type ReactNode } from 'react'
 import {
   Settings2,
+  Sparkles,
+  CloudUpload,
+  Wrench,
   Play,
   Keyboard,
-  User,
   Database,
   Info,
   Search,
@@ -16,6 +18,7 @@ import {
   playbackPreferencesSchema,
   type Account,
   type Diagnostics,
+  type SenseVoiceDownloadProgress,
   type Snapshot,
   type UpdateDownloadProgress,
   type PlaybackPreferences
@@ -34,12 +37,12 @@ import {
   type ShortcutAction
 } from '../../shared/preferences'
 import { call, type Perform } from './api'
-import { AccountPanel } from './AccountPanel'
 import { DataPanel } from './DataPanel'
 import { Select } from './Select'
 import { ConfirmDialog } from './ConfirmDialog'
 import { BrandMark, GitHubMark } from './BrandMark'
 import { UpdateProgressView } from './UpdateProgress'
+import { SenseVoiceModelCard } from './SenseVoiceModel'
 import './settings.css'
 
 type Props = {
@@ -51,11 +54,12 @@ type Props = {
   updatePreferences: (patch: Partial<PlaybackPreferences>) => void
   account: Account | undefined
   busy: boolean
-  login: () => void
-  probe: () => void
   notice: (message: string) => void
   updateProgress: UpdateDownloadProgress | null
   downloadUpdate: () => void
+  senseVoiceProgress: SenseVoiceDownloadProgress | null
+  search: string
+  setSearch: Dispatch<SetStateAction<string>>
 }
 const groups = [
   {
@@ -63,7 +67,19 @@ const groups = [
     title: '通用',
     icon: Settings2,
     keywords:
-      '通用 外观 主题 白天 黑夜 启动 默认 页面 界面 缩放 字体 窗口 记忆 位置 尺寸 动画 AI DeepSeek SiliconFlow 测试 连通 收藏夹 分类 云端 写回 同步 批次 间隔 自动续批 画面 识别 关键帧 风控 视频 转写 语音 SenseVoice Whisper 本地模型 模型目录 路径 FFmpeg'
+      '通用 外观 主题 白天 黑夜 启动 默认 页面 界面 缩放 字体 窗口 记忆 位置 尺寸 动画 视频 转写 语音 SenseVoice Whisper 本地模型 模型目录 路径 FFmpeg'
+  },
+  {
+    id: 'ai',
+    title: 'AI 与分类',
+    icon: Sparkles,
+    keywords: 'AI 分类 DeepSeek SiliconFlow Key 测试 连通 收藏夹 画面 识别 关键帧 风控 视频 自动分析'
+  },
+  {
+    id: 'writeback',
+    title: '收藏夹写回',
+    icon: CloudUpload,
+    keywords: '收藏夹 云端 写回 同步 批次 间隔 自动续批'
   },
   {
     id: 'playback',
@@ -82,12 +98,18 @@ const groups = [
         .map((a) => a.label)
         .join(' ')
   },
-  { id: 'account', title: '账号', icon: User, keywords: '账号 登录 抖音 核验 名称 改名 删除 退出' },
   {
     id: 'storage',
     title: '数据与存储',
     icon: Database,
-    keywords: '数据 存储 备份 元数据 目录 路径 占用 封面 缓存 图片 缓存目录 视频 下载 下载目录'
+    keywords:
+      '数据 存储 元数据 目录 路径 占用 封面 缓存 图片 缓存目录 视频 下载 下载目录 媒体缓存 视频缓存 图集 文字 上限 淘汰 清除 清空'
+  },
+  {
+    id: 'maintenance',
+    title: '备份与维护',
+    icon: Wrench,
+    keywords: '备份 数据 元数据 维护 补齐 缺失 封面 作者 ID 时长 同步 日志 刷新 占用'
   },
   {
     id: 'about',
@@ -107,7 +129,7 @@ function Row({
   description?: string
   wide?: boolean
   keyField?: boolean
-  children: ReactNode
+  children?: ReactNode
 }) {
   return (
     <div className={`setting-row${wide ? ' setting-row-wide' : ''}${keyField ? ' setting-row-key' : ''}`}>
@@ -115,7 +137,7 @@ function Row({
         {label}
         {description && <small>{description}</small>}
       </span>
-      <div className="setting-value">{children}</div>
+      {children != null && <div className="setting-value">{children}</div>}
     </div>
   )
 }
@@ -147,14 +169,14 @@ export function SettingsPanel({
   updatePreferences,
   account,
   busy,
-  login,
-  probe,
   notice,
   updateProgress,
-  downloadUpdate
+  downloadUpdate,
+  senseVoiceProgress,
+  search,
+  setSearch
 }: Props) {
-  const [search, setSearch] = useState(''),
-    [active, setActive] = useState('general'),
+  const [active, setActive] = useState('general'),
     [reset, setReset] = useState<'general' | 'playback' | 'shortcuts' | null>(null)
   const application = snapshot?.appPreferences ?? appPreferencesSchema.parse({})
   const [deepseekApiKey, setDeepseekApiKey] = useState('')
@@ -189,17 +211,6 @@ export function SettingsPanel({
   }, [application.writebackBatchIntervalSec])
   const updateApplication = (patch: Partial<AppPreferences>) =>
     void perform('保存通用设置', () => call(window.mylike.invoke('appPreferences', { preferences: patch })))
-  const chooseSenseVoiceModelDirectory = () =>
-    void perform('选择本地语音模型目录', async () => {
-      const path = await call(window.mylike.invoke('pickSenseVoiceModelDirectory', {}))
-      if (!path) return
-      await call(
-        window.mylike.invoke('appPreferences', {
-          preferences: { senseVoiceModelPath: path }
-        })
-      )
-      notice('本地语音模型目录已保存。')
-    })
   const saveApiKeyOnBlur = (field: 'deepseekApiKey' | 'siliconFlowApiKey', value: string) => {
     if (value === application[field]) return
     updateApplication({ [field]: value })
@@ -242,9 +253,51 @@ export function SettingsPanel({
       .find((g) => g.id === id)!
       .keywords.toLowerCase()
       .includes(search.trim().toLowerCase())
+  const scrollRef = useRef<HTMLDivElement>(null)
+  const scrollSyncLocked = useRef(false)
+  const scrollSyncTimer = useRef<number | null>(null)
+  const syncActiveFromScroll = () => {
+    const container = scrollRef.current
+    if (!container) return
+    const visibleGroups = groups.filter((g) => visible(g.id))
+    if (!visibleGroups.length) return
+    const first = visibleGroups[0]
+    const last = visibleGroups[visibleGroups.length - 1]
+    if (!first || !last) return
+    const atBottom = container.scrollTop + container.clientHeight >= container.scrollHeight - 2
+    let current = first.id
+    if (atBottom) {
+      current = last.id
+    } else {
+      const containerTop = container.getBoundingClientRect().top
+      for (const g of visibleGroups) {
+        const section = document.getElementById(`settings-${g.id}`)
+        if (!section) continue
+        if (section.getBoundingClientRect().top - containerTop <= 80) current = g.id
+        else break
+      }
+    }
+    setActive(current)
+  }
+  const releaseScrollSync = () => {
+    if (scrollSyncTimer.current !== null) window.clearTimeout(scrollSyncTimer.current)
+    scrollSyncTimer.current = window.setTimeout(() => {
+      scrollSyncTimer.current = null
+      scrollSyncLocked.current = false
+      syncActiveFromScroll()
+    }, 120)
+  }
+  useEffect(() => {
+    syncActiveFromScroll()
+    return () => {
+      if (scrollSyncTimer.current !== null) window.clearTimeout(scrollSyncTimer.current)
+    }
+  }, [search])
   const jump = (id: string) => {
     setSearch('')
     setActive(id)
+    scrollSyncLocked.current = true
+    releaseScrollSync()
     requestAnimationFrame(() =>
       document.getElementById(`settings-${id}`)?.scrollIntoView({
         block: 'start',
@@ -255,25 +308,36 @@ export function SettingsPanel({
       })
     )
   }
+  const dataPanelProps = {
+    accountId: account?.id ?? null,
+    perform,
+    notice,
+    coverRefresh: snapshot?.coverRefresh?.accountId === account?.id ? (snapshot?.coverRefresh ?? null) : null,
+    durationRefresh:
+      snapshot?.durationRefresh?.accountId === account?.id ? (snapshot?.durationRefresh ?? null) : null,
+    authorIdRefresh:
+      snapshot?.authorIdRefresh?.accountId === account?.id ? (snapshot?.authorIdRefresh ?? null) : null,
+    coverCachePath: application.coverCachePath,
+    updateCoverCachePath: (coverCachePath: string) => updateApplication({ coverCachePath }),
+    backupPath: application.backupPath,
+    downloadPath: application.downloadPath,
+    updateDownloadPath: (downloadPath: string) => updateApplication({ downloadPath }),
+    mediaCacheEnabled: application.mediaCacheEnabled,
+    updateMediaCacheEnabled: (mediaCacheEnabled: boolean) => updateApplication({ mediaCacheEnabled }),
+    mediaCachePath: application.mediaCachePath,
+    updateMediaCachePath: (mediaCachePath: string) => updateApplication({ mediaCachePath }),
+    mediaCacheLimitMb: application.mediaCacheLimitMb,
+    updateMediaCacheLimitMb: (mediaCacheLimitMb: number) => updateApplication({ mediaCacheLimitMb })
+  }
   return (
-    <div className="panel-scroll settings-scroll">
-      <div className="settings-top">
-        <span>应用偏好</span>
-        <label className="settings-search">
-          <Search size={16} />
-          <input
-            aria-label="搜索设置"
-            placeholder="搜索设置"
-            value={search}
-            onChange={(e) => setSearch(e.target.value)}
-          />
-          {search && (
-            <button aria-label="清空设置搜索" onClick={() => setSearch('')}>
-              ×
-            </button>
-          )}
-        </label>
-      </div>
+    <div
+      ref={scrollRef}
+      className="panel-scroll settings-scroll"
+      onScroll={() => {
+        if (scrollSyncLocked.current) releaseScrollSync()
+        else syncActiveFromScroll()
+      }}
+    >
       <div className="settings-layout">
         <nav className="settings-nav" aria-label="设置分类">
           {groups.map((g) => (
@@ -293,187 +357,200 @@ export function SettingsPanel({
                 恢复默认
               </button>
             </div>
-            <Row label="外观主题" description="外观偏好独立于抖音账号">
-              <Select
-                label="外观主题"
-                value={snapshot?.theme ?? 'dark'}
-                options={[
-                  { value: 'dark', label: '黑夜模式' },
-                  { value: 'light', label: '白天模式' }
-                ]}
-                onChange={(value) =>
-                  void perform('切换主题', () =>
-                    call(window.mylike.invoke('theme', { theme: value as 'dark' | 'light' }))
-                  )
-                }
-              />
-            </Row>
-            <Row label="启动时打开" description="后台任务始终等待手动继续">
-              <Select
-                label="启动时打开"
-                value={application.startupPage}
-                onChange={(value) =>
-                  updateApplication({ startupPage: value as AppPreferences['startupPage'] })
-                }
-                options={[
-                  { value: 'library', label: '喜欢的内容' },
-                  { value: 'dashboard', label: '仪表盘' },
-                  { value: 'favorites', label: '收藏的内容' },
-                  { value: 'tasks', label: '连接与任务' }
-                ]}
-              />
-            </Row>
-            <Row label="界面缩放" description="同时调整文字和控件大小">
-              <Select
-                label="界面缩放"
-                value={String(application.zoom)}
-                onChange={(value) => updateApplication({ zoom: Number(value) as AppPreferences['zoom'] })}
-                options={[0.9, 1, 1.1, 1.25, 1.5].map((v) => ({
-                  value: String(v),
-                  label: `${Math.round(v * 100)}%`
-                }))}
-              />
-            </Row>
-            <Row label="记住窗口位置与大小" description="再次打开时恢复，显示器变化时保持窗口可见">
-              <Toggle
-                label="记住窗口位置与大小"
-                value={application.rememberWindow}
-                change={(rememberWindow) => updateApplication({ rememberWindow })}
-              />
-            </Row>
-            <Row label="界面动画">
-              <Select
-                label="界面动画"
-                value={application.motion}
-                options={[
-                  { value: 'system', label: '跟随系统偏好' },
-                  { value: 'reduce', label: '减少动画' }
-                ]}
-                onChange={(value) => updateApplication({ motion: value as AppPreferences['motion'] })}
-              />
-            </Row>
-            <Row
-              label="允许同步本地收藏夹到抖音"
-              description="开启后可在收藏夹页手动点击“写回云端”，把本机新增的收藏夹、AI 分类结果和新增作品写到抖音；关闭时播放页的“收藏”也只记录在本机。不会自动上传，也不会把云端变化带回本地（云端变化请用“同步收藏夹”）"
-            >
-              <Toggle
-                label="允许同步本地收藏夹到抖音"
-                value={application.syncFavoritesToCloud}
-                change={(syncFavoritesToCloud) => updateApplication({ syncFavoritesToCloud })}
-              />
-            </Row>
-            <Row
-              label="写回批次间隔"
-              description={`一批写回结束到下一批开始的等待时间；建议 ${WRITEBACK_BATCH_INTERVAL_RECOMMENDED_MIN_SEC}–${WRITEBACK_BATCH_INTERVAL_RECOMMENDED_MAX_SEC} 秒，间隔越短越快，但连续写触发平台风控的风险越高`}
-            >
-              <input
-                type="number"
-                aria-label="写回批次间隔"
-                className="setting-seconds"
-                min={WRITEBACK_BATCH_INTERVAL_MIN_SEC}
-                max={WRITEBACK_BATCH_INTERVAL_MAX_SEC}
-                step={10}
-                value={batchIntervalDraft}
-                onChange={(event) => setBatchIntervalDraft(event.target.value)}
-                onBlur={saveBatchInterval}
-                onKeyDown={(event) => {
-                  if (event.key === 'Enter') event.currentTarget.blur()
-                }}
-              />
-              <span className="setting-unit">秒</span>
-            </Row>
-            <Row
-              label="DeepSeek API Key"
-              description="用于自动分析和分类收藏内容，仅保存在本机；离开输入框后自动保存"
-              keyField
-            >
-              <input
-                type="password"
-                aria-label="DeepSeek API Key"
-                value={deepseekApiKey}
-                placeholder="sk-..."
-                onChange={(event) => setDeepseekApiKey(event.target.value)}
-                onBlur={() => saveApiKeyOnBlur('deepseekApiKey', deepseekApiKey)}
-                onKeyDown={(event) => {
-                  if (event.key === 'Enter') event.currentTarget.blur()
-                }}
-              />
-              <button
-                type="button"
-                className="setting-icon-button"
-                aria-label="测试 DeepSeek 连通"
-                title="测试连通"
-                disabled={!deepseekApiKey.trim() || testingConnection !== null}
-                onClick={() => testConnection('deepseek')}
+            <div className="settings-card">
+              <Row label="外观主题">
+                <Select
+                  label="外观主题"
+                  value={snapshot?.theme ?? 'dark'}
+                  options={[
+                    { value: 'dark', label: '黑夜模式' },
+                    { value: 'light', label: '白天模式' }
+                  ]}
+                  onChange={(value) =>
+                    void perform('切换主题', () =>
+                      call(window.mylike.invoke('theme', { theme: value as 'dark' | 'light' }))
+                    )
+                  }
+                />
+              </Row>
+              <Row label="启动时打开">
+                <Select
+                  label="启动时打开"
+                  value={application.startupPage}
+                  onChange={(value) =>
+                    updateApplication({ startupPage: value as AppPreferences['startupPage'] })
+                  }
+                  options={[
+                    { value: 'library', label: '喜欢的内容' },
+                    { value: 'dashboard', label: '仪表盘' },
+                    { value: 'favorites', label: '收藏的内容' },
+                    { value: 'tasks', label: '连接与任务' }
+                  ]}
+                />
+              </Row>
+              <Row label="界面缩放">
+                <Select
+                  label="界面缩放"
+                  value={String(application.zoom)}
+                  onChange={(value) => updateApplication({ zoom: Number(value) as AppPreferences['zoom'] })}
+                  options={[0.9, 1, 1.1, 1.25, 1.5].map((v) => ({
+                    value: String(v),
+                    label: `${Math.round(v * 100)}%`
+                  }))}
+                />
+              </Row>
+              <Row label="记住窗口位置与大小">
+                <Toggle
+                  label="记住窗口位置与大小"
+                  value={application.rememberWindow}
+                  change={(rememberWindow) => updateApplication({ rememberWindow })}
+                />
+              </Row>
+              <Row label="界面动画">
+                <Select
+                  label="界面动画"
+                  value={application.motion}
+                  options={[
+                    { value: 'system', label: '跟随系统偏好' },
+                    { value: 'reduce', label: '减少动画' }
+                  ]}
+                  onChange={(value) => updateApplication({ motion: value as AppPreferences['motion'] })}
+                />
+              </Row>
+              <div className="setting-row setting-row-wide sense-voice-section">
+                <span>
+                  本地视频语音转写模型
+                  <small>
+                    视频转写只在本机运行，不上传视频或音频。首次使用可点击“下载模型”自动获取
+                    SenseVoiceSmall，或选择包含 model.int8.onnx 与 tokens.txt 的模型目录；转写需安装 FFmpeg。
+                  </small>
+                </span>
+                <SenseVoiceModelCard
+                  customPath={application.senseVoiceModelPath}
+                  progress={senseVoiceProgress}
+                  perform={perform}
+                  notice={notice}
+                />
+              </div>
+            </div>
+          </section>
+          <section id="settings-ai" className="panel settings-section" hidden={!visible('ai')}>
+            <div className="settings-section-heading">
+              <Sparkles size={18} />
+              <h2>AI 与分类</h2>
+            </div>
+            <div className="settings-card">
+              <Row
+                label="DeepSeek API Key"
+                description="用于自动分析和分类收藏内容，仅保存在本机；离开输入框后自动保存"
+                keyField
               >
-                {testingConnection === 'deepseek' ? (
-                  <Loader2 size={15} className="spin" />
-                ) : (
-                  <PlugZap size={15} />
-                )}
-              </button>
-            </Row>
-            <Row
-              label="SiliconFlow API Key"
-              description="用于短标题视频的语音识别，以及开启下方“逐条识别视频画面”后的关键帧识别；画面描述和转写文本会发送给 SiliconFlow，本机需安装 FFmpeg，Key 仅保存在本机。连接测试验证 Key，模型权限以实际调用为准"
-              keyField
-            >
-              <input
-                type="password"
-                aria-label="SiliconFlow API Key"
-                value={siliconFlowApiKey}
-                placeholder="请输入 API Key"
-                onChange={(event) => setSiliconFlowApiKey(event.target.value)}
-                onBlur={() => saveApiKeyOnBlur('siliconFlowApiKey', siliconFlowApiKey)}
-                onKeyDown={(event) => {
-                  if (event.key === 'Enter') event.currentTarget.blur()
-                }}
-              />
-              <button
-                type="button"
-                className="setting-icon-button"
-                aria-label="测试 SiliconFlow 连通"
-                title="测试连通"
-                disabled={!siliconFlowApiKey.trim() || testingConnection !== null}
-                onClick={() => testConnection('siliconflow')}
-              >
-                {testingConnection === 'siliconflow' ? (
-                  <Loader2 size={15} className="spin" />
-                ) : (
-                  <PlugZap size={15} />
-                )}
-              </button>
-            </Row>
-            <Row
-              label="自动分类时逐条识别视频画面"
-              description="开启后，每条视频会额外请求一次抖音详情并读取视频片段提取关键帧，发送给 SiliconFlow 生成画面描述；视频多时请求密集，可能提高平台风控风险。关闭后只用标题、作者和文案分类，不读取画面（短标题的语音识别仍按 SiliconFlow Key 单独进行）"
-            >
-              <Toggle
-                label="自动分类时逐条识别视频画面"
-                value={application.aiVideoInspection}
-                change={(aiVideoInspection) => updateApplication({ aiVideoInspection })}
-              />
-            </Row>
-            <Row
-              label="本地视频语音转写模型"
-              description="视频转写只在本机运行，不上传视频或音频。未设置模型目录时无法转写；请选择包含 model.int8.onnx 与 tokens.txt 的 SenseVoice 模型目录，需安装 FFmpeg。"
-              wide
-            >
-              <span className="setting-path" title={application.senseVoiceModelPath || undefined}>
-                {application.senseVoiceModelPath || '未设置'}
-              </span>
-              <button onClick={chooseSenseVoiceModelDirectory}>选择目录</button>
-              {application.senseVoiceModelPath && (
-                <button
-                  onClick={() => {
-                    updateApplication({ senseVoiceModelPath: '' })
-                    notice('已清除模型目录，转写前需要重新选择。')
+                <input
+                  type="password"
+                  aria-label="DeepSeek API Key"
+                  value={deepseekApiKey}
+                  placeholder="sk-..."
+                  onChange={(event) => setDeepseekApiKey(event.target.value)}
+                  onBlur={() => saveApiKeyOnBlur('deepseekApiKey', deepseekApiKey)}
+                  onKeyDown={(event) => {
+                    if (event.key === 'Enter') event.currentTarget.blur()
                   }}
+                />
+                <button
+                  type="button"
+                  className="setting-icon-button"
+                  aria-label="测试 DeepSeek 连通"
+                  title="测试连通"
+                  disabled={!deepseekApiKey.trim() || testingConnection !== null}
+                  onClick={() => testConnection('deepseek')}
                 >
-                  清除
+                  {testingConnection === 'deepseek' ? (
+                    <Loader2 size={15} className="spin" />
+                  ) : (
+                    <PlugZap size={15} />
+                  )}
                 </button>
-              )}
-            </Row>
+              </Row>
+              <Row
+                label="SiliconFlow API Key"
+                description="用于短标题视频的语音识别，以及开启下方“逐条识别视频画面”后的关键帧识别；画面描述和转写文本会发送给 SiliconFlow，本机需安装 FFmpeg，Key 仅保存在本机。连接测试验证 Key，模型权限以实际调用为准"
+                keyField
+              >
+                <input
+                  type="password"
+                  aria-label="SiliconFlow API Key"
+                  value={siliconFlowApiKey}
+                  placeholder="请输入 API Key"
+                  onChange={(event) => setSiliconFlowApiKey(event.target.value)}
+                  onBlur={() => saveApiKeyOnBlur('siliconFlowApiKey', siliconFlowApiKey)}
+                  onKeyDown={(event) => {
+                    if (event.key === 'Enter') event.currentTarget.blur()
+                  }}
+                />
+                <button
+                  type="button"
+                  className="setting-icon-button"
+                  aria-label="测试 SiliconFlow 连通"
+                  title="测试连通"
+                  disabled={!siliconFlowApiKey.trim() || testingConnection !== null}
+                  onClick={() => testConnection('siliconflow')}
+                >
+                  {testingConnection === 'siliconflow' ? (
+                    <Loader2 size={15} className="spin" />
+                  ) : (
+                    <PlugZap size={15} />
+                  )}
+                </button>
+              </Row>
+              <Row
+                label="自动分类时逐条识别视频画面"
+                description="开启后，每条视频会额外请求一次抖音详情并读取视频片段提取关键帧，发送给 SiliconFlow 生成画面描述；视频多时请求密集，可能提高平台风控风险。关闭后只用标题、作者和文案分类，不读取画面（短标题的语音识别仍按 SiliconFlow Key 单独进行）"
+              >
+                <Toggle
+                  label="自动分类时逐条识别视频画面"
+                  value={application.aiVideoInspection}
+                  change={(aiVideoInspection) => updateApplication({ aiVideoInspection })}
+                />
+              </Row>
+            </div>
+          </section>
+          <section id="settings-writeback" className="panel settings-section" hidden={!visible('writeback')}>
+            <div className="settings-section-heading">
+              <CloudUpload size={18} />
+              <h2>收藏夹写回</h2>
+            </div>
+            <div className="settings-card">
+              <Row
+                label="允许同步本地收藏夹到抖音"
+                description="开启后可在收藏夹页手动点击“写回云端”，把本机新增的收藏夹、AI 分类结果和新增作品写到抖音；关闭时播放页的“收藏”也只记录在本机。不会自动上传，也不会把云端变化带回本地（云端变化请用“同步收藏夹”）"
+              >
+                <Toggle
+                  label="允许同步本地收藏夹到抖音"
+                  value={application.syncFavoritesToCloud}
+                  change={(syncFavoritesToCloud) => updateApplication({ syncFavoritesToCloud })}
+                />
+              </Row>
+              <Row
+                label="写回批次间隔"
+                description={`一批写回结束到下一批开始的等待时间；建议 ${WRITEBACK_BATCH_INTERVAL_RECOMMENDED_MIN_SEC}–${WRITEBACK_BATCH_INTERVAL_RECOMMENDED_MAX_SEC} 秒，间隔越短越快，但连续写触发平台风控的风险越高`}
+              >
+                <input
+                  type="number"
+                  aria-label="写回批次间隔"
+                  className="setting-seconds"
+                  min={WRITEBACK_BATCH_INTERVAL_MIN_SEC}
+                  max={WRITEBACK_BATCH_INTERVAL_MAX_SEC}
+                  step={10}
+                  value={batchIntervalDraft}
+                  onChange={(event) => setBatchIntervalDraft(event.target.value)}
+                  onBlur={saveBatchInterval}
+                  onKeyDown={(event) => {
+                    if (event.key === 'Enter') event.currentTarget.blur()
+                  }}
+                />
+                <span className="setting-unit">秒</span>
+              </Row>
+            </div>
           </section>
           <section id="settings-playback" className="panel settings-section" hidden={!visible('playback')}>
             <div className="settings-section-heading">
@@ -484,184 +561,181 @@ export function SettingsPanel({
                 恢复默认
               </button>
             </div>
-            <Row label="进入作品自动播放">
-              <Toggle
-                label="进入作品自动播放"
-                value={preferences.autoplay}
-                change={(autoplay) => updatePreferences({ autoplay })}
-              />
-            </Row>
-            <Row label="自动连播" description="开启后播放下一条，关闭后循环当前作品">
-              <Toggle
-                label="自动连播"
-                value={preferences.continuous}
-                change={(continuous) => updatePreferences({ continuous })}
-              />
-            </Row>
-            <Row label="滚轮切换作品">
-              <Toggle
-                label="滚轮切换作品"
-                value={preferences.wheelNavigation}
-                change={(wheelNavigation) => updatePreferences({ wheelNavigation })}
-              />
-            </Row>
-            <Row label="失焦时暂停" description="切到其他窗口时暂停，回来后手动继续">
-              <Toggle
-                label="失焦时暂停"
-                value={preferences.pauseOnBlur}
-                change={(pauseOnBlur) => updatePreferences({ pauseOnBlur })}
-              />
-            </Row>
-            <Row
-              label="刷视频时保持评论区"
-              description="手动打开或关闭评论区后，切换作品沿用上次状态；关闭此项时，每次切换作品都会收起评论区"
-            >
-              <Toggle
+            <div className="settings-card">
+              <Row label="进入作品自动播放">
+                <Toggle
+                  label="进入作品自动播放"
+                  value={preferences.autoplay}
+                  change={(autoplay) => updatePreferences({ autoplay })}
+                />
+              </Row>
+              <Row label="自动连播" description="开启后播放下一条，关闭后循环当前作品">
+                <Toggle
+                  label="自动连播"
+                  value={preferences.continuous}
+                  change={(continuous) => updatePreferences({ continuous })}
+                />
+              </Row>
+              <Row label="滚轮切换作品">
+                <Toggle
+                  label="滚轮切换作品"
+                  value={preferences.wheelNavigation}
+                  change={(wheelNavigation) => updatePreferences({ wheelNavigation })}
+                />
+              </Row>
+              <Row label="失焦时暂停" description="切到其他窗口时暂停，回来后手动继续">
+                <Toggle
+                  label="失焦时暂停"
+                  value={preferences.pauseOnBlur}
+                  change={(pauseOnBlur) => updatePreferences({ pauseOnBlur })}
+                />
+              </Row>
+              <Row
                 label="刷视频时保持评论区"
-                value={preferences.keepCommentsPanel}
-                change={(keepCommentsPanel) => updatePreferences({ keepCommentsPanel })}
-              />
-            </Row>
-            <Row
-              label="刷视频时保持收藏夹栏"
-              description="进入播放器时自动展开，切换作品时保持并跟随新作品，保存后也不关闭；栏打开时仍可正常操作播放器。点 × 或按 Esc 关闭后，下一条作品也保持收起。关闭此项时恢复默认：手动打开，切换作品或保存后自动关闭"
-            >
-              <Toggle
+                description="手动打开或关闭评论区后，切换作品沿用上次状态；关闭此项时，每次切换作品都会收起评论区"
+              >
+                <Toggle
+                  label="刷视频时保持评论区"
+                  value={preferences.keepCommentsPanel}
+                  change={(keepCommentsPanel) => updatePreferences({ keepCommentsPanel })}
+                />
+              </Row>
+              <Row
                 label="刷视频时保持收藏夹栏"
-                value={preferences.keepFavoritePanel}
-                change={(keepFavoritePanel) => updatePreferences({ keepFavoritePanel })}
-              />
-            </Row>
-            <Row
-              label="长文案展开方式"
-              description="选择点“展开”后的阅读布局；侧栏宽度随窗口适配，也可拖动分隔线调整"
-            >
-              <Select
+                description="进入播放器时自动展开，切换作品时保持并跟随新作品，保存后也不关闭；栏打开时仍可正常操作播放器。点 × 或按 Esc 关闭后，下一条作品也保持收起。关闭此项时恢复默认：手动打开，切换作品或保存后自动关闭"
+              >
+                <Toggle
+                  label="刷视频时保持收藏夹栏"
+                  value={preferences.keepFavoritePanel}
+                  change={(keepFavoritePanel) => updatePreferences({ keepFavoritePanel })}
+                />
+              </Row>
+              <Row
                 label="长文案展开方式"
-                value={preferences.captionExpansionMode}
-                onChange={(value) =>
-                  updatePreferences({ captionExpansionMode: value === 'side' ? 'side' : 'overlay' })
-                }
-                options={[
-                  { value: 'overlay', label: '原位覆盖全屏' },
-                  { value: 'side', label: '侧栏阅读' }
-                ]}
+                description="选择点“展开”后的阅读布局；侧栏宽度随窗口适配，也可拖动分隔线调整"
+              >
+                <Select
+                  label="长文案展开方式"
+                  value={preferences.captionExpansionMode}
+                  onChange={(value) =>
+                    updatePreferences({ captionExpansionMode: value === 'side' ? 'side' : 'overlay' })
+                  }
+                  options={[
+                    { value: 'overlay', label: '原位覆盖全屏' },
+                    { value: 'side', label: '侧栏阅读' }
+                  ]}
+                />
+              </Row>
+              <Row label="播放列表展开方向">
+                <Select
+                  label="播放列表展开方向"
+                  value={preferences.queuePanelSide}
+                  onChange={(value) =>
+                    updatePreferences({ queuePanelSide: value === 'left' ? 'left' : 'right' })
+                  }
+                  options={[
+                    { value: 'right', label: '右侧' },
+                    { value: 'left', label: '左侧' }
+                  ]}
+                />
+              </Row>
+              <Row label="快进 / 后退步长">
+                <Select
+                  label="快进后退步长"
+                  value={String(preferences.seekStep)}
+                  onChange={(value) => updatePreferences({ seekStep: Number(value) })}
+                  options={[1, 2, 3, 5, 10, 15, 30, 60].map((v) => ({ value: String(v), label: `${v} 秒` }))}
+                />
+              </Row>
+              <Row label="播放倍速">
+                <Select
+                  label="默认播放倍速"
+                  value={String(preferences.speed)}
+                  onChange={(value) => updatePreferences({ speed: Number(value) })}
+                  options={[...new Set([...playbackRates, preferences.speed])]
+                    .sort((a, b) => a - b)
+                    .map((v) => ({ value: String(v), label: `${v}x` }))}
+                />
+              </Row>
+              <Row label="播放音量">
+                <input
+                  aria-label="默认音量"
+                  type="range"
+                  min="0"
+                  max="1"
+                  step=".05"
+                  value={preferences.volume}
+                  onChange={(e) => updatePreferences({ volume: Number(e.target.value) })}
+                />
+                <span className="setting-number">{Math.round(preferences.volume * 100)}%</span>
+              </Row>
+              <Row label="弹幕" description="播放器底部栏的「弹」也可以随时开关">
+                <Toggle
+                  label="显示弹幕"
+                  value={preferences.danmaku}
+                  change={(danmaku) => updatePreferences({ danmaku })}
+                />
+              </Row>
+              <Row label="弹幕不透明度">
+                <input
+                  aria-label="弹幕不透明度"
+                  type="range"
+                  min="0.2"
+                  max="1"
+                  step=".05"
+                  value={preferences.danmakuOpacity}
+                  onChange={(e) => updatePreferences({ danmakuOpacity: Number(e.target.value) })}
+                />
+                <span className="setting-number">{Math.round(preferences.danmakuOpacity * 100)}%</span>
+              </Row>
+              <Row label="弹幕字号">
+                <Select
+                  label="弹幕字号"
+                  value={preferences.danmakuSize}
+                  onChange={(value) =>
+                    updatePreferences({
+                      danmakuSize: value === 'small' ? 'small' : value === 'large' ? 'large' : 'medium'
+                    })
+                  }
+                  options={[
+                    { value: 'small', label: '小' },
+                    { value: 'medium', label: '中' },
+                    { value: 'large', label: '大' }
+                  ]}
+                />
+              </Row>
+              <Row label="弹幕速度">
+                <Select
+                  label="弹幕速度"
+                  value={String(preferences.danmakuSpeed)}
+                  onChange={(value) => updatePreferences({ danmakuSpeed: Number(value) })}
+                  options={[0.75, 1, 1.25, 1.5, 2].map((value) => ({
+                    value: String(value),
+                    label: `${value}x`
+                  }))}
+                />
+              </Row>
+              <Row label="弹幕显示区域">
+                <Select
+                  label="弹幕显示区域"
+                  value={preferences.danmakuRegion}
+                  onChange={(value) =>
+                    updatePreferences({
+                      danmakuRegion: value === 'quarter' ? 'quarter' : value === 'full' ? 'full' : 'half'
+                    })
+                  }
+                  options={[
+                    { value: 'quarter', label: '顶部 1/4' },
+                    { value: 'half', label: '顶部 1/2' },
+                    { value: 'full', label: '全屏' }
+                  ]}
+                />
+              </Row>
+              <Row
+                label="图集轮播"
+                description="静态图 3 秒，实况播完显示照片 2 秒；手动翻图后停留，可恢复轮播；自动保存播放进度"
               />
-            </Row>
-            <Row
-              label="播放列表展开方向"
-              description="播放队列贴在播放器左侧还是右侧；右侧可能与收藏夹栏重叠"
-            >
-              <Select
-                label="播放列表展开方向"
-                value={preferences.queuePanelSide}
-                onChange={(value) =>
-                  updatePreferences({ queuePanelSide: value === 'left' ? 'left' : 'right' })
-                }
-                options={[
-                  { value: 'right', label: '右侧' },
-                  { value: 'left', label: '左侧' }
-                ]}
-              />
-            </Row>
-            <Row label="快进 / 后退步长">
-              <Select
-                label="快进后退步长"
-                value={String(preferences.seekStep)}
-                onChange={(value) => updatePreferences({ seekStep: Number(value) })}
-                options={[1, 2, 3, 5, 10, 15, 30, 60].map((v) => ({ value: String(v), label: `${v} 秒` }))}
-              />
-            </Row>
-            <Row label="播放倍速">
-              <Select
-                label="默认播放倍速"
-                value={String(preferences.speed)}
-                onChange={(value) => updatePreferences({ speed: Number(value) })}
-                options={[...new Set([...playbackRates, preferences.speed])]
-                  .sort((a, b) => a - b)
-                  .map((v) => ({ value: String(v), label: `${v}x` }))}
-              />
-            </Row>
-            <Row label="播放音量">
-              <input
-                aria-label="默认音量"
-                type="range"
-                min="0"
-                max="1"
-                step=".05"
-                value={preferences.volume}
-                onChange={(e) => updatePreferences({ volume: Number(e.target.value) })}
-              />
-              <span className="setting-number">{Math.round(preferences.volume * 100)}%</span>
-            </Row>
-            <Row label="弹幕" description="播放器底部栏的「弹」也可以随时开关">
-              <Toggle
-                label="显示弹幕"
-                value={preferences.danmaku}
-                change={(danmaku) => updatePreferences({ danmaku })}
-              />
-            </Row>
-            <Row label="弹幕不透明度">
-              <input
-                aria-label="弹幕不透明度"
-                type="range"
-                min="0.2"
-                max="1"
-                step=".05"
-                value={preferences.danmakuOpacity}
-                onChange={(e) => updatePreferences({ danmakuOpacity: Number(e.target.value) })}
-              />
-              <span className="setting-number">{Math.round(preferences.danmakuOpacity * 100)}%</span>
-            </Row>
-            <Row label="弹幕字号">
-              <Select
-                label="弹幕字号"
-                value={preferences.danmakuSize}
-                onChange={(value) =>
-                  updatePreferences({
-                    danmakuSize: value === 'small' ? 'small' : value === 'large' ? 'large' : 'medium'
-                  })
-                }
-                options={[
-                  { value: 'small', label: '小' },
-                  { value: 'medium', label: '中' },
-                  { value: 'large', label: '大' }
-                ]}
-              />
-            </Row>
-            <Row label="弹幕速度">
-              <Select
-                label="弹幕速度"
-                value={String(preferences.danmakuSpeed)}
-                onChange={(value) => updatePreferences({ danmakuSpeed: Number(value) })}
-                options={[0.75, 1, 1.25, 1.5, 2].map((value) => ({
-                  value: String(value),
-                  label: `${value}x`
-                }))}
-              />
-            </Row>
-            <Row label="弹幕显示区域">
-              <Select
-                label="弹幕显示区域"
-                value={preferences.danmakuRegion}
-                onChange={(value) =>
-                  updatePreferences({
-                    danmakuRegion: value === 'quarter' ? 'quarter' : value === 'full' ? 'full' : 'half'
-                  })
-                }
-                options={[
-                  { value: 'quarter', label: '顶部 1/4' },
-                  { value: 'half', label: '顶部 1/2' },
-                  { value: 'full', label: '全屏' }
-                ]}
-              />
-            </Row>
-            <Row
-              label="图集轮播"
-              description="静态图 3 秒，实况播完显示照片 2 秒；手动翻图后停留，可恢复轮播"
-            >
-              <span className="setting-tag">自动保存播放进度</span>
-            </Row>
+            </div>
           </section>
           <section id="settings-shortcuts" className="panel settings-section" hidden={!visible('shortcuts')}>
             <div className="settings-section-heading">
@@ -672,16 +746,14 @@ export function SettingsPanel({
                 恢复默认
               </button>
             </div>
-            <p className="settings-description">
-              仅播放器中生效。PageUp / PageDown 也可切换作品，左右键在图集中翻页。 Esc
-              依次退出清屏、全屏或返回；清屏不显示退出按钮，可用 Esc
-              或绑定的清屏按键退出。输入框、菜单和弹窗优先，取消点赞及收藏均需确认。
-            </p>
-            {(
-              Object.entries(shortcutActions) as [ShortcutAction, (typeof shortcutActions)[ShortcutAction]][]
-            ).map(([id, action]) => (
-              <div key={id}>
-                <Row label={action.label}>
+            <div className="settings-card">
+              {(
+                Object.entries(shortcutActions) as [
+                  ShortcutAction,
+                  (typeof shortcutActions)[ShortcutAction]
+                ][]
+              ).map(([id, action]) => (
+                <Row key={id} label={action.label}>
                   <Select
                     label={`${action.label}快捷键`}
                     value={preferences.shortcuts[id]}
@@ -703,42 +775,19 @@ export function SettingsPanel({
                     }))}
                   />
                 </Row>
-              </div>
-            ))}
+              ))}
+            </div>
           </section>
-          <div id="settings-account" className="settings-section" hidden={!visible('account')}>
-            <AccountPanel
-              account={account}
-              busy={busy}
-              perform={perform}
-              login={login}
-              probe={probe}
-              notice={notice}
-            />
-          </div>
-          <div id="settings-storage" className="settings-section" hidden={!visible('storage')}>
-            <DataPanel
-              accountId={account?.id ?? null}
-              perform={perform}
-              coverRefresh={
-                snapshot?.coverRefresh?.accountId === account?.id ? (snapshot?.coverRefresh ?? null) : null
-              }
-              durationRefresh={
-                snapshot?.durationRefresh?.accountId === account?.id
-                  ? (snapshot?.durationRefresh ?? null)
-                  : null
-              }
-              authorIdRefresh={
-                snapshot?.authorIdRefresh?.accountId === account?.id
-                  ? (snapshot?.authorIdRefresh ?? null)
-                  : null
-              }
-              coverCachePath={application.coverCachePath}
-              updateCoverCachePath={(coverCachePath) => updateApplication({ coverCachePath })}
-              downloadPath={application.downloadPath}
-              updateDownloadPath={(downloadPath) => updateApplication({ downloadPath })}
-            />
-          </div>
+          <section id="settings-storage" className="panel settings-section" hidden={!visible('storage')}>
+            <DataPanel part="storage" {...dataPanelProps} />
+          </section>
+          <section
+            id="settings-maintenance"
+            className="panel settings-section"
+            hidden={!visible('maintenance')}
+          >
+            <DataPanel part="maintenance" {...dataPanelProps} />
+          </section>
           <section id="settings-about" className="panel settings-section" hidden={!visible('about')}>
             <div className="settings-about-brand">
               <BrandMark size={70} />
@@ -750,90 +799,92 @@ export function SettingsPanel({
             <p className="settings-description">
               喜欢与收藏的本地整理工具。内容和会话保存在本机，播放依赖网络；应用不收集遥测数据。
             </p>
-            <Row label="项目与版本">
-              <button
-                onClick={() =>
-                  void perform('打开项目地址', () => call(window.mylike.invoke('openProject', {})))
-                }
-              >
-                <GitHubMark size={15} />
-                项目地址
-              </button>
-              <button
-                disabled={checkingUpdate}
-                onClick={() => {
-                  setCheckingUpdate(true)
-                  void perform('检查更新', () => call(window.mylike.invoke('checkUpdate', {}))).finally(() =>
-                    setCheckingUpdate(false)
-                  )
-                }}
-              >
-                <RotateCcw size={14} className={checkingUpdate ? 'spin' : undefined} />
-                {checkingUpdate ? '检查中…' : '检查更新'}
-              </button>
-            </Row>
-            {update && (update.error || update.available || upToDateVisible) && (
-              <p className="settings-description update-status" role="status">
-                {update.error ? (
-                  update.error
-                ) : update.available ? (
-                  updateProgress ? (
-                    <UpdateProgressView progress={updateProgress} onRetry={downloadUpdate} />
-                  ) : update.assetUrl ? (
-                    <>
-                      {`发现新版本 v${update.latest}（当前 v${update.current}）。`}
-                      <button className="text-action" onClick={downloadUpdate}>
-                        下载并更新
-                      </button>
-                    </>
+            <div className="settings-card">
+              <Row label="项目与版本">
+                <button
+                  onClick={() =>
+                    void perform('打开项目地址', () => call(window.mylike.invoke('openProject', {})))
+                  }
+                >
+                  <GitHubMark size={15} />
+                  项目地址
+                </button>
+                <button
+                  disabled={checkingUpdate}
+                  onClick={() => {
+                    setCheckingUpdate(true)
+                    void perform('检查更新', () => call(window.mylike.invoke('checkUpdate', {}))).finally(
+                      () => setCheckingUpdate(false)
+                    )
+                  }}
+                >
+                  <RotateCcw size={14} className={checkingUpdate ? 'spin' : undefined} />
+                  {checkingUpdate ? '检查中…' : '检查更新'}
+                </button>
+              </Row>
+              {update && (update.error || update.available || upToDateVisible) && (
+                <p className="settings-description update-status" role="status">
+                  {update.error ? (
+                    update.error
+                  ) : update.available ? (
+                    updateProgress ? (
+                      <UpdateProgressView progress={updateProgress} onRetry={downloadUpdate} />
+                    ) : update.assetUrl ? (
+                      <>
+                        {`发现新版本 v${update.latest}（当前 v${update.current}）。`}
+                        <button className="text-action" onClick={downloadUpdate}>
+                          下载并更新
+                        </button>
+                      </>
+                    ) : (
+                      `发现新版本 v${update.latest}，但该版本未提供对应安装包。`
+                    )
                   ) : (
-                    `发现新版本 v${update.latest}，但该版本未提供对应安装包。`
-                  )
-                ) : (
-                  `当前已是最新版本（v${update.current}）。`
-                )}
-              </p>
-            )}
-            <Row label="运行环境" description="诊断仅含版本与进程占用，不含账号、登录凭据或媒体地址">
-              <button
-                onClick={() =>
-                  void perform('读取诊断', async () =>
-                    setDiagnostics(await call(window.mylike.invoke('diagnostics', {})))
-                  )
-                }
-              >
-                查看诊断
-              </button>
-              <button
-                onClick={() =>
-                  void perform('复制脱敏诊断', async () => {
-                    await call(window.mylike.invoke('copyDiagnostics', {}))
-                    notice('脱敏诊断已复制。')
-                  })
-                }
-              >
-                <Copy size={14} />
-                复制诊断信息
-              </button>
-            </Row>
-            {diagnostics && (
-              <dl className="diagnostics">
-                <dt>Electron / Chromium</dt>
-                <dd>
-                  {diagnostics.electron} / {diagnostics.chromium}
-                </dd>
-                <dt>Node / SQLite</dt>
-                <dd>
-                  {diagnostics.node} / {diagnostics.sqlite}
-                </dd>
-                <dt>运行方式</dt>
-                <dd>{diagnostics.packaged ? '生产包' : '开发构建'}</dd>
-                <dt>进程工作集之和</dt>
-                <dd>
-                  {diagnostics.processes.reduce((sum, p) => sum + p.memoryMB, 0)} MB（共享页可能重复计入）
-                </dd>
-              </dl>
-            )}
+                    `当前已是最新版本（v${update.current}）。`
+                  )}
+                </p>
+              )}
+              <Row label="运行环境" description="诊断仅含版本与进程占用，不含账号、登录凭据或媒体地址">
+                <button
+                  onClick={() =>
+                    void perform('读取诊断', async () =>
+                      setDiagnostics(await call(window.mylike.invoke('diagnostics', {})))
+                    )
+                  }
+                >
+                  查看诊断
+                </button>
+                <button
+                  onClick={() =>
+                    void perform('复制脱敏诊断', async () => {
+                      await call(window.mylike.invoke('copyDiagnostics', {}))
+                      notice('脱敏诊断已复制。')
+                    })
+                  }
+                >
+                  <Copy size={14} />
+                  复制诊断信息
+                </button>
+              </Row>
+              {diagnostics && (
+                <dl className="diagnostics">
+                  <dt>Electron / Chromium</dt>
+                  <dd>
+                    {diagnostics.electron} / {diagnostics.chromium}
+                  </dd>
+                  <dt>Node / SQLite</dt>
+                  <dd>
+                    {diagnostics.node} / {diagnostics.sqlite}
+                  </dd>
+                  <dt>运行方式</dt>
+                  <dd>{diagnostics.packaged ? '生产包' : '开发构建'}</dd>
+                  <dt>进程工作集之和</dt>
+                  <dd>
+                    {diagnostics.processes.reduce((sum, p) => sum + p.memoryMB, 0)} MB（共享页可能重复计入）
+                  </dd>
+                </dl>
+              )}
+            </div>
           </section>
           {search && !groups.some((g) => visible(g.id)) && (
             <div className="settings-no-results">

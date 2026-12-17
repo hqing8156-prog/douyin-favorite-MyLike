@@ -178,16 +178,31 @@ button:disabled {
 .danger-button {
   color: #e77979;
 }
-.account-name-editor {
-  display: flex;
-  gap: 8px;
-  align-items: center;
-}
-.account-name-editor input {
-  max-width: 220px;
-}
 .data-path {
   overflow-wrap: anywhere;
+}
+.data-path-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+.data-path-row .data-path {
+  flex: 1;
+  min-width: 0;
+}
+.data-path-row .icon-button {
+  flex-shrink: 0;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  padding: 2px 4px;
+  border-radius: 4px;
+  color: var(--muted);
+}
+.data-path-row .icon-button:hover:not(:disabled) {
+  color: var(--text);
+  background: var(--surface2);
 }
 .write-results {
   padding-left: 24px;
@@ -435,9 +450,81 @@ html[data-window-controls='visible'] .window-controls {
   margin: 12px 0 18px;
 }
 .sidebar-rail .brand > span,
-.sidebar-rail .sidebar-toggle,
-.sidebar-rail .sidebar-account-area {
+.sidebar-rail .sidebar-toggle {
   display: none;
+}
+/* Keep theme/help/guide/project links plus the account avatar and add button on the rail. */
+.sidebar-rail .sidebar-account-area {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 3px;
+  padding-top: 12px;
+}
+.sidebar-rail .sidebar-utility {
+  justify-content: center;
+  gap: 0;
+  width: 36px;
+  height: 36px;
+  min-height: 36px;
+  padding: 0;
+  margin: 0;
+  font-size: 0;
+}
+.sidebar-rail .sidebar-utility-text {
+  display: none;
+}
+.sidebar-rail .account-section {
+  width: 100%;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 6px;
+  margin-top: 6px;
+  padding-top: 12px;
+}
+.sidebar-rail .account-section .section-label {
+  order: 2;
+  justify-content: center;
+  padding: 0;
+  margin: 0;
+}
+.sidebar-rail .section-label-text,
+.sidebar-rail .account-actions button:not(:last-child) {
+  display: none;
+}
+.sidebar-rail .account-actions {
+  gap: 0;
+}
+.sidebar-rail .account-actions button {
+  padding: 6px;
+  border: 0;
+  background: transparent;
+  color: var(--muted);
+}
+.sidebar-rail .account-actions button:hover:not(:disabled) {
+  color: var(--text);
+  background: var(--soft);
+}
+.sidebar-rail .account-avatar {
+  position: static;
+  width: 34px;
+  height: 34px;
+  padding: 0;
+  border: 0;
+  font-size: 13px;
+}
+.sidebar-rail .account-section .select-trigger,
+.sidebar-rail .account-empty-text {
+  display: none;
+}
+.sidebar-rail .account-empty {
+  width: 36px;
+  height: 36px;
+  padding: 0;
+  gap: 0;
+  justify-content: center;
+  font-size: 0;
 }
 .sidebar-rail .brand-mark {
   width: 36px;

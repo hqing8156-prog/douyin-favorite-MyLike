@@ -1,6 +1,6 @@
 import { DatabaseSync } from 'node:sqlite'
-import { existsSync, lstatSync, readdirSync, realpathSync, renameSync, unlinkSync } from 'node:fs'
-import { join, relative, isAbsolute, sep } from 'node:path'
+import { existsSync, lstatSync, readdirSync, renameSync, unlinkSync } from 'node:fs'
+import { join } from 'node:path'
 import { randomUUID } from 'node:crypto'
 import { AppError } from '../errors'
 
@@ -48,12 +48,8 @@ export function purgeAccountRows(db: DatabaseSync, accountId: string): void {
 }
 
 /** Stage all redactions before replacing any backup; never create a pre-deletion backup. */
-export function purgeAccountBackups(root: string, accountId: string): void {
-  const folder = join(root, 'backups')
+export function purgeAccountBackups(folder: string, accountId: string): void {
   if (!existsSync(folder)) return
-  const path = relative(realpathSync(root), realpathSync(folder))
-  if (isAbsolute(path) || path.startsWith('..' + sep) || path === '..')
-    throw new AppError('ACCOUNT_PURGE_FAILED', '备份目录指向应用目录之外，无法安全清理账号数据。')
   const staged: { original: string; temporary: string }[] = []
   try {
     for (const name of readdirSync(folder).filter((file) => file.endsWith('.sqlite'))) {

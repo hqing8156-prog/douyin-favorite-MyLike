@@ -125,6 +125,7 @@ it('creates private AI folders and records the same work in each assigned folder
   let onlyMatchTravel = false
   let assignOnlyFirstFolder = false
   let assignNoCategories = false
+  let literatureFolderExists = false
   const classificationRules: string[] = []
   vi.stubGlobal(
     'fetch',
@@ -180,6 +181,9 @@ it('creates private AI folders and records the same work in each assigned folder
           status_code: 0,
           collects_list: [
             { collects_id_str: '5', collects_name: '旅行', aweme_count: 2, status: 1 },
+            ...(literatureFolderExists
+              ? [{ collects_id_str: '6', collects_name: '文学', aweme_count: 0, status: 0 }]
+              : []),
             ...createdFolders
           ],
           has_more: 0,
@@ -436,10 +440,44 @@ it('creates private AI folders and records the same work in each assigned folder
       createAiFolders: false,
       aiFolderNames: []
     })
+  ).rejects.toMatchObject({
+    code: 'AI_RESPONSE_INVALID',
+    message: expect.stringContaining('请至少选择一个已有收藏夹')
+  })
+  expect(store.call('favoriteFolders', { accountId: 'a' }).some((folder) => folder.title === '文学')).toBe(
+    false
+  )
+  assignNoCategories = true
+  await expect(
+    classifier.runClassification('a', {
+      folderIds: ['5'],
+      createAiFolders: false,
+      aiFolderNames: []
+    })
+  ).resolves.toMatchObject({
+    classified: 0,
+    failed: 0,
+    foldersCreated: 0,
+    foldersUsed: 0,
+    unmatched: 5,
+    folderCounts: []
+  })
+  assignNoCategories = false
+  expect(store.call('favoriteFolders', { accountId: 'a' }).some((folder) => folder.title === '文学')).toBe(
+    false
+  )
+
+  literatureFolderExists = true
+  await expect(
+    classifier.runClassification('a', {
+      folderIds: [],
+      createAiFolders: false,
+      aiFolderNames: []
+    })
   ).resolves.toMatchObject({
     classified: 1,
     failed: 0,
-    foldersCreated: 1,
+    foldersCreated: 0,
     foldersUsed: 1,
     unmatched: 4,
     folderCounts: [{ title: '文学', count: 1 }]
@@ -447,8 +485,7 @@ it('creates private AI folders and records the same work in each assigned folder
   const literatureFolder = store
     .call('favoriteFolders', { accountId: 'a' })
     .find((folder) => folder.title === '文学')
-  if (!literatureFolder) throw new Error('自动归档未创建文学收藏夹。')
-  expect(literatureFolder).toMatchObject({ localOnly: true, localCount: 1 })
+  if (!literatureFolder) throw new Error('未归入已有文学收藏夹。')
   expect(
     store
       .call('query', {
@@ -465,6 +502,24 @@ it('creates private AI folders and records the same work in each assigned folder
       })
       .items.map((item) => item.id)
   ).toEqual([longCaption.id])
+
+  literatureFolderExists = false
+  assignNoCategories = true
+  await expect(
+    classifier.runClassification('a', {
+      folderIds: [],
+      createAiFolders: true,
+      aiFolderNames: ['文学']
+    })
+  ).resolves.toMatchObject({
+    classified: 1,
+    failed: 0,
+    foldersCreated: 1,
+    foldersUsed: 1,
+    unmatched: 4,
+    folderCounts: [{ title: 'AI-文学', count: 1 }]
+  })
+  assignNoCategories = false
 })
 
 it('records the AI phase when the identity request fails, even though standalone self failures are filtered', async () => {

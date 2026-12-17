@@ -4048,9 +4048,10 @@ test('persists general and playback settings, restores a visible window, and pro
   await page.getByLabel('滚轮切换作品', { exact: true }).uncheck()
   await page.getByLabel('失焦时暂停', { exact: true }).check()
   await chooseOption('快进后退步长', '30 秒')
-  await page.getByRole('button', { name: '数据与存储', exact: true }).click()
+  await page.getByRole('button', { name: '备份与维护', exact: true }).click()
   await expect(page.getByRole('heading', { name: '数据与备份', exact: true })).toBeVisible()
-  for (const name of ['立即备份数据库', '检查数据库完整性', '清理页面缓存'])
+  await expect(page.getByRole('button', { name: '立即备份数据库', exact: true })).toBeVisible()
+  for (const name of ['检查数据库完整性', '清理页面缓存'])
     await expect(page.getByRole('button', { name, exact: true })).toHaveCount(0)
   await expect(page.getByText('当前页面缓存', { exact: true })).toHaveCount(0)
   await expect(page.getByRole('button', { name: '导入元数据', exact: true })).toHaveCount(0)
@@ -4265,11 +4266,13 @@ test('caches missing work thumbnails from settings', async () => {
     { id: ids[0]!, url: coverUrl }
   )
   await page.getByRole('button', { name: '设置', exact: true }).click()
-  await page.getByRole('button', { name: '数据与存储', exact: true }).click()
-  const storage = page.locator('#settings-storage')
-  await expect(storage.getByRole('button', { name: '用记事本打开封面获取日志', exact: true })).toBeVisible()
-  await storage.getByRole('button', { name: '获取缺失封面', exact: true }).click()
-  await expect(storage.getByRole('status')).toContainText('没有尚未补齐封面的成功采集作品。')
+  await page.getByRole('button', { name: '备份与维护', exact: true }).click()
+  const maintenance = page.locator('#settings-maintenance')
+  await expect(
+    maintenance.getByRole('button', { name: '用记事本打开封面获取日志', exact: true })
+  ).toBeVisible()
+  await maintenance.getByRole('button', { name: '获取缺失封面', exact: true }).click()
+  await expect(maintenance.getByRole('status')).toContainText('没有尚未补齐封面的成功采集作品。')
   const library = await invoke('query', { accountId, source: 'all' })
   expect(library.data.items.find((work: { id: string }) => work.id === ids[0])?.coverUrl).toBe(coverUrl)
   await expect.poll(() => coverCached(coverUrl)).toBe(true)
@@ -4289,10 +4292,10 @@ test('caches gallery and live thumbnails without replacing their stored address'
     { id: ids[0]!, url: coverUrl }
   )
   await page.getByRole('button', { name: '设置', exact: true }).click()
-  await page.getByRole('button', { name: '数据与存储', exact: true }).click()
-  const storage = page.locator('#settings-storage')
-  await storage.getByRole('button', { name: '获取缺失封面', exact: true }).click()
-  await expect(storage.getByRole('status')).toContainText('没有尚未补齐封面的成功采集作品。')
+  await page.getByRole('button', { name: '备份与维护', exact: true }).click()
+  const maintenance = page.locator('#settings-maintenance')
+  await maintenance.getByRole('button', { name: '获取缺失封面', exact: true }).click()
+  await expect(maintenance.getByRole('status')).toContainText('没有尚未补齐封面的成功采集作品。')
   const library = await invoke('query', { accountId, source: 'all' })
   expect(library.data.items.find((work: { id: string }) => work.id === ids[0])?.coverUrl).toBe(coverUrl)
   await expect.poll(() => coverCached(coverUrl)).toBe(true)
@@ -4313,10 +4316,10 @@ test('falls back to the detail cover when the stored address has expired', async
     { id: ids[0]!, url: expiredUrl }
   )
   await page.getByRole('button', { name: '设置', exact: true }).click()
-  await page.getByRole('button', { name: '数据与存储', exact: true }).click()
-  const storage = page.locator('#settings-storage')
-  await storage.getByRole('button', { name: '获取缺失封面', exact: true }).click()
-  await expect(storage.getByRole('status')).toContainText('没有尚未补齐封面的成功采集作品。')
+  await page.getByRole('button', { name: '备份与维护', exact: true }).click()
+  const maintenance = page.locator('#settings-maintenance')
+  await maintenance.getByRole('button', { name: '获取缺失封面', exact: true }).click()
+  await expect(maintenance.getByRole('status')).toContainText('没有尚未补齐封面的成功采集作品。')
   const library = await invoke('query', { accountId, source: 'all' })
   expect(library.data.items.find((work: { id: string }) => work.id === ids[0])?.coverUrl).toBe(detailCover)
   await expect.poll(() => coverCached(detailCover)).toBe(true)
@@ -4340,11 +4343,11 @@ test('stops thumbnail fetching after the in-flight work finishes and keeps the r
     { ids, covers }
   )
   await page.getByRole('button', { name: '设置', exact: true }).click()
-  await page.getByRole('button', { name: '数据与存储', exact: true }).click()
-  const storage = page.locator('#settings-storage')
-  await storage.getByRole('button', { name: '获取缺失封面', exact: true }).click()
+  await page.getByRole('button', { name: '备份与维护', exact: true }).click()
+  const maintenance = page.locator('#settings-maintenance')
+  await maintenance.getByRole('button', { name: '获取缺失封面', exact: true }).click()
   await expect.poll(() => app.evaluate(() => typeof (globalThis as any).__releaseHeldMedia)).toBe('function')
-  await storage.getByRole('button', { name: '停止获取', exact: true }).click()
+  await maintenance.getByRole('button', { name: '停止获取', exact: true }).click()
   await app.evaluate(() => {
     ;(globalThis as any).__releaseHeldMedia?.()
   })
@@ -4356,8 +4359,8 @@ test('stops thumbnail fetching after the in-flight work finishes and keeps the r
       status: 'paused',
       pauseReason: 'manual'
     })
-  await expect(storage.getByRole('status')).toContainText('已手动停止')
-  await expect(storage.getByRole('button', { name: '继续获取缺失封面', exact: true })).toBeEnabled()
+  await expect(maintenance.getByRole('status')).toContainText('已手动停止')
+  await expect(maintenance.getByRole('button', { name: '继续获取缺失封面', exact: true })).toBeEnabled()
 
   await app.close()
   await launch()
@@ -4375,12 +4378,12 @@ test('stops thumbnail fetching after the in-flight work finishes and keeps the r
     pauseReason: 'manual'
   })
   await page.getByRole('button', { name: '设置', exact: true }).click()
-  await page.getByRole('button', { name: '数据与存储', exact: true }).click()
+  await page.getByRole('button', { name: '备份与维护', exact: true }).click()
   await page
-    .locator('#settings-storage')
+    .locator('#settings-maintenance')
     .getByRole('button', { name: '继续获取缺失封面', exact: true })
     .click()
-  await expect(page.locator('#settings-storage').getByRole('status')).toContainText(
+  await expect(page.locator('#settings-maintenance').getByRole('status')).toContainText(
     '没有尚未补齐封面的成功采集作品。'
   )
   const resumedCovers = await app.evaluate(() => ((globalThis as any).__mediaRequests ?? []) as string[])
@@ -4410,9 +4413,9 @@ test('allows playback while the missing-thumbnail task is running', async () => 
   )
 
   await page.getByRole('button', { name: '设置', exact: true }).click()
-  await page.getByRole('button', { name: '数据与存储', exact: true }).click()
-  const storage = page.locator('#settings-storage')
-  await storage.getByRole('button', { name: '获取缺失封面', exact: true }).click()
+  await page.getByRole('button', { name: '备份与维护', exact: true }).click()
+  const maintenance = page.locator('#settings-maintenance')
+  await maintenance.getByRole('button', { name: '获取缺失封面', exact: true }).click()
   await expect.poll(() => app.evaluate(() => typeof (globalThis as any).__releaseHeldMedia)).toBe('function')
   expect((await invoke('snapshot')).data.coverRefresh).toMatchObject({ status: 'running' })
 

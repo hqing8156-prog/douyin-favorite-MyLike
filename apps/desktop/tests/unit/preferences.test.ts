@@ -170,7 +170,11 @@ it('persists application and playback preferences across restart without changin
     autoContinueWriteback: false,
     writebackBatchIntervalSec: 60,
     coverCachePath: '',
-    downloadPath: 'D:\\videos'
+    backupPath: '',
+    downloadPath: 'D:\\videos',
+    mediaCacheEnabled: false,
+    mediaCachePath: '',
+    mediaCacheLimitMb: 5120
   })
   expect(next.call('playbackPreferences', {})).toMatchObject({
     autoplay: false,

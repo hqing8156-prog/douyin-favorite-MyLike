@@ -109,7 +109,7 @@ test('removes import and export controls and rejects the retired IPC commands wi
   for (const name of ['导出所选', '导出当前范围'])
     await expect(page.getByRole('button', { name, exact: true })).toHaveCount(0)
   await page.getByRole('button', { name: '设置', exact: true }).click()
-  await page.getByRole('button', { name: '数据与存储', exact: true }).click()
+  await page.getByRole('button', { name: '备份与维护', exact: true }).click()
   for (const name of ['导入元数据', '导出全部本地内容'])
     await expect(page.getByRole('button', { name, exact: true })).toHaveCount(0)
   for (const command of ['importLibrary', 'importCommit', 'importCancel', 'exportLibrary'])
@@ -137,10 +137,11 @@ test('renames, clears cache without login loss, logs out only one session, and p
     { a, b }
   )
   expect((await invoke('switchAccount', { accountId: a })).ok).toBe(true)
-  await page.getByRole('button', { name: '设置', exact: true }).click()
-  await page.getByRole('textbox', { name: '本地账号名称' }).fill('新的本地名称')
-  await page.getByRole('button', { name: '保存名称', exact: true }).click()
-  await expect(page.getByLabel('当前账号')).toContainText('新的本地名称')
+  await page.getByRole('button', { name: '修改账号名称', exact: true }).click()
+  const renameDialog = page.getByRole('dialog', { name: '修改账号名称', exact: true })
+  await renameDialog.getByRole('textbox', { name: '本地账号名称', exact: true }).fill('新的本地名称')
+  await renameDialog.getByRole('button', { name: '保存名称', exact: true }).click()
+  await expect(page.getByRole('combobox', { name: '当前账号', exact: true })).toContainText('新的本地名称')
   expect((await invoke('clearCache', { accountId: a })).ok).toBe(true)
   expect(
     await app.evaluate(
@@ -168,7 +169,7 @@ test('renames, clears cache without login loss, logs out only one session, and p
   expect((await invoke('query', { accountId: a })).data.total).toBe(2)
   expect((await invoke('snapshot')).data.accounts.find((x: any) => x.id === a).lastVerifiedAt).toBeNull()
   expect((await invoke('backup')).ok).toBe(true)
-  await page.getByRole('button', { name: '删除当前账号', exact: true }).click()
+  await page.getByRole('button', { name: '删除账号及本地数据', exact: true }).click()
   await page.getByRole('button', { name: '确认删除账号', exact: true }).click()
   await expect(page.getByRole('dialog')).not.toBeVisible()
   const state = (await invoke('snapshot')).data

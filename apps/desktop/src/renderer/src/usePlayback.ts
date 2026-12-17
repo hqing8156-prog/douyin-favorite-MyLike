@@ -144,17 +144,17 @@ export function usePlayback(
         }
       }
       if (seq !== intent.current || !media) return
+      const preparedSource = media.local?.videos?.[0] || media.videos[0]
       const prepared =
-        media.work.mediaType === 'video' && media.videos[0]
-          ? warmup.current!.take(media.videos[0])
-          : undefined
+        media.work.mediaType === 'video' && preparedSource ? warmup.current!.take(preparedSource) : undefined
       if (media.work.mediaType !== 'video') warmup.current!.clear()
       set({ queue, media, error: '', prepared })
       if (queue.next && !queue.completed)
         void getMedia(queue, queue.next.id)
           .then((next) => {
-            if (seq === intent.current && next.work.mediaType === 'video' && next.videos[0])
-              warmup.current!.prepare(next.videos[0])
+            const nextSource = next.local?.videos?.[0] || next.videos[0]
+            if (seq === intent.current && next.work.mediaType === 'video' && nextSource)
+              warmup.current!.prepare(nextSource)
           })
           .catch(() => {})
     } catch (error) {

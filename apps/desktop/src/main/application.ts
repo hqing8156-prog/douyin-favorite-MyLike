@@ -4,6 +4,7 @@ import { FavoritesService } from './favorites'
 import { FavoriteActions } from './favorite-actions'
 import { app, dialog, shell, clipboard, type BrowserWindow } from 'electron'
 import { join, resolve } from 'node:path'
+import { mkdir } from 'node:fs/promises'
 import { randomUUID } from 'node:crypto'
 import { WRITEBACK_BATCH_LIMIT } from '../shared/contracts'
 import type {
@@ -17,6 +18,8 @@ import type {
   Diagnostics,
   DurationRefreshCheckpoint,
   Query,
+  SenseVoiceDownloadProgress,
+  SenseVoiceModelStatus,
   Snapshot,
   UpdateDownloadProgress,
   Work
@@ -48,9 +51,17 @@ import { metadataBytes } from './storage/usage'
 import { runtimeEventCategory, type RuntimeEventInput } from '../shared/runtime-events'
 import { AiClassifier } from './ai-classifier'
 import { LogFile } from './log-file'
-import { migrateCoverCache, resolveCoverCacheDir } from './cover-cache'
+import { clearCoverCacheFiles, coverCacheBytes, migrateCoverCache, resolveCoverCacheDir } from './cover-cache'
+import { MediaCache, migrateMediaCache, resolveMediaCacheDir } from './media-cache'
+import { migrateBackups, resolveBackupDir } from './backup-dir'
 import { checkLatestRelease, PROJECT_RELEASES_URL } from './update-check'
 import { downloadUpdateAsset, installUpdateFile } from './update-install'
+import {
+  downloadSenseVoiceModel,
+  inspectSenseVoiceModel,
+  resolveSenseVoiceModelDirectory,
+  SENSE_VOICE_MODEL_SIZE_BYTES
+} from './sense-voice-model'
 import { VideoTranscriber } from './video-transcription'
 import type { TranscriptionProgress } from '../shared/transcription'
 
@@ -124,6 +135,11 @@ export class Application {
   private coverRefreshRunning = false
   private coverRefreshAccountId: string | null = null
   private coverRefreshStopRequested = false
+  private coverPrecacheTimer: ReturnType<typeof setTimeout> | null = null
+  private coverPrecacheQueuedAccount: string | null = null
+  private coverPrecachePendingAccount: string | null = null
+  private coverPrecacheRunning = false
+  private coverPrecacheAnnounced = false
   private durationRefreshProgress: Snapshot['durationRefresh'] = null
   private durationRefreshRunning = false
   private durationRefreshStopRequested = false
@@ -158,6 +174,7 @@ export class Application {
   private updateInfo: AppUpdateInfo | null = null
   private updateCheck: Promise<AppUpdateInfo> | null = null
   private updateDownloadTask: Promise<void> | null = null
+  private senseVoiceDownloadTask: Promise<void> | null = null
   private accountAction: Promise<unknown> | null = null
   private readonly accounts: AccountService
   private readonly maintenance: DataMaintenance
@@ -178,7 +195,9 @@ export class Application {
       ((remote: string, accountId: string | null) => Promise<unknown>) | null = null,
     private readonly cachedCover: ((remote: string) => Promise<boolean>) | null = null,
     private readonly onTranscriptionProgress: (progress: TranscriptionProgress) => void = () => {},
-    private readonly onUpdateProgress: (progress: UpdateDownloadProgress) => void = () => {}
+    private readonly onUpdateProgress: (progress: UpdateDownloadProgress) => void = () => {},
+    private readonly onSenseVoiceProgress: (progress: SenseVoiceDownloadProgress) => void = () => {},
+    private readonly mediaCache: MediaCache | null = null
   ) {
     // Touch the AI log at startup so the folder is never empty when users go
     // looking for a recovery file.
@@ -224,7 +243,10 @@ export class Application {
       this.run.bind(this),
       this.identity.bind(this),
       (committed) => {
-        if (committed) this.libraryRevision++
+        if (committed) {
+          this.libraryRevision++
+          this.scheduleCoverPrecacheForActive()
+        }
         changed()
       },
       undefined,
@@ -236,7 +258,10 @@ export class Application {
       this.run.bind(this),
       this.identity.bind(this),
       (committed) => {
-        if (committed) this.libraryRevision++
+        if (committed) {
+          this.libraryRevision++
+          this.scheduleCoverPrecacheForActive()
+        }
         changed()
       },
       undefined,
@@ -260,6 +285,7 @@ export class Application {
       () => {
         this.libraryRevision++
         changed()
+        this.scheduleCoverPrecacheForActive()
       },
       // Writeback is background work: playback and other interactive requests
       // keep priority between queued platform writes.
@@ -294,6 +320,12 @@ export class Application {
       changed
     )
     this.maintenance = new DataMaintenance()
+    if (this.cacheCover) {
+      // Existing short-lived covers are copied to the local cache while their
+      // signed URLs still work, so later expiry no longer blanks the library.
+      const timer = setTimeout(() => this.scheduleCoverPrecacheForActive(0), 10_000)
+      timer.unref?.()
+    }
   }
   private record(accountId: string, event: RuntimeEventInput) {
     if (!this.closing && event.operation) {
@@ -436,6 +468,52 @@ export class Application {
       }
     })()
     this.updateDownloadTask = task
+    return null
+  }
+  /** Describes the effective SenseVoice model directory and whether its files are present. */
+  private async senseVoiceStatus(): Promise<SenseVoiceModelStatus> {
+    const preferences = await this.database.call('appPreferences', {})
+    const directory = resolveSenseVoiceModelDirectory(
+      preferences.senseVoiceModelPath,
+      app.getPath('userData')
+    )
+    const { installed, missing } = await inspectSenseVoiceModel(directory)
+    return { directory, installed, missing, sizeBytes: SENSE_VOICE_MODEL_SIZE_BYTES }
+  }
+  /** Downloads the SenseVoice model files into the effective directory in the background. */
+  private async startSenseVoiceDownload(): Promise<null> {
+    if (this.senseVoiceDownloadTask) return null
+    const status = await this.senseVoiceStatus()
+    if (status.installed) return null
+    const report = (
+      state: SenseVoiceDownloadProgress['state'],
+      receivedBytes: number,
+      totalBytes: number,
+      message: string | null = null
+    ) => this.onSenseVoiceProgress({ state, receivedBytes, totalBytes, message })
+    report('downloading', 0, status.sizeBytes)
+    const task = (async () => {
+      try {
+        await downloadSenseVoiceModel({
+          directory: status.directory,
+          onProgress: (receivedBytes, totalBytes) => report('downloading', receivedBytes, totalBytes)
+        })
+        const installed = await inspectSenseVoiceModel(status.directory)
+        if (!installed.installed) throw new Error(`模型文件不完整：缺少 ${installed.missing.join('、')}`)
+        report('done', status.sizeBytes, status.sizeBytes)
+        this.changed()
+      } catch (error) {
+        report(
+          'failed',
+          0,
+          status.sizeBytes,
+          `模型下载失败：${error instanceof Error ? error.message : String(error)}`
+        )
+      } finally {
+        this.senseVoiceDownloadTask = null
+      }
+    })()
+    this.senseVoiceDownloadTask = task
     return null
   }
   /** Resolves when the current writeback stops, finishes or is cancelled. */
@@ -729,6 +807,94 @@ export class Application {
       pauseReason: task.pauseReason
     }
     await this.database.call('saveCoverRefreshCheckpoint', { checkpoint })
+  }
+  private scheduleCoverPrecacheForActive(delayMs = 5_000): void {
+    if (!this.cacheCover || this.closing) return
+    void this.database
+      .call('setting', { key: 'activeAccount' })
+      .then((accountId) => {
+        if (typeof accountId === 'string' && accountId) this.scheduleCoverPrecache(accountId, delayMs)
+      })
+      .catch(() => {})
+  }
+  private scheduleCoverPrecache(accountId: string, delayMs = 5_000): void {
+    if (!this.cacheCover || !accountId || this.closing) return
+    this.coverPrecacheQueuedAccount = accountId
+    if (this.coverPrecacheTimer) return
+    this.coverPrecacheTimer = setTimeout(() => {
+      this.coverPrecacheTimer = null
+      const queued = this.coverPrecacheQueuedAccount
+      this.coverPrecacheQueuedAccount = null
+      if (queued) void this.precacheExpiringCovers(queued)
+    }, delayMs)
+    this.coverPrecacheTimer.unref?.()
+  }
+  /**
+   * Downloads covers whose signed URL is still valid but expires soon (gallery
+   * and text covers last about two weeks). Cache files are named from the
+   * URL with signature parameters ignored, so the existing database address
+   * keeps resolving to the local copy after the remote link expires. This
+   * never calls the detail endpoint, so it cannot trigger verification.
+   */
+  private async precacheExpiringCovers(accountId: string): Promise<void> {
+    const cacheCover = this.cacheCover
+    if (!cacheCover || this.closing) return
+    if (this.coverPrecacheRunning || this.coverRefreshRunning) {
+      this.coverPrecachePendingAccount = accountId
+      return
+    }
+    this.coverPrecacheRunning = true
+    let cached = 0
+    let skipped = 0
+    let failed = 0
+    try {
+      for (let offset = 0; ; offset += 120) {
+        if (this.closing || this.coverRefreshRunning) return
+        const page = await this.database.call('expiringCoverWorks', { accountId, offset, limit: 120 })
+        if (!Array.isArray(page) || !page.length) break
+        for (const work of page) {
+          if (this.closing) return
+          // The manual cover task downloads the same images while it runs.
+          if (this.coverRefreshRunning) return
+          const url = work.coverUrl?.trim()
+          if (!url || mediaUrlExpired(url)) continue
+          if (await this.cachedCover?.(url)) {
+            skipped++
+            continue
+          }
+          try {
+            await cacheCover(url, accountId)
+            cached++
+          } catch (error) {
+            failed++
+            await this.logs.append(
+              'cover-refresh.log',
+              `${new Date().toISOString()} 自动预缓存失败，作品 ${work.id}：${maintenanceFailureReason(error)}`
+            )
+          }
+          if (COVER_DOWNLOAD_INTERVAL_MS > 0)
+            await new Promise<void>((resolve) => setTimeout(resolve, COVER_DOWNLOAD_INTERVAL_MS))
+        }
+        if (page.length < 120) break
+      }
+      if (cached || failed || (!this.coverPrecacheAnnounced && skipped > 0)) {
+        this.coverPrecacheAnnounced = true
+        await this.logs.append(
+          'cover-refresh.log',
+          `${new Date().toISOString()} 自动预缓存结束：下载 ${cached} 张，已有缓存 ${skipped} 张，失败 ${failed} 条。`
+        )
+      }
+    } catch (error) {
+      await this.logs.append(
+        'cover-refresh.log',
+        `${new Date().toISOString()} 自动预缓存中断：${error instanceof Error ? error.message : String(error)}`
+      )
+    } finally {
+      this.coverPrecacheRunning = false
+      const pending = this.coverPrecachePendingAccount
+      this.coverPrecachePendingAccount = null
+      if (pending && !this.closing) this.scheduleCoverPrecache(pending, 1_000)
+    }
   }
   private async fetchMissingCovers(accountId: string) {
     if (this.coverRefreshRunning || this.durationRefreshRunning || this.authorIdRefreshRunning)
@@ -1408,15 +1574,6 @@ export class Application {
     }
     return null
   }
-  private async resetMissingAuthorIds(accountId: string): Promise<null> {
-    if (this.authorIdRefreshRunning)
-      throw new AppError('BUSY', '作者 ID 补全正在运行，请先停止后再清除断点。')
-    await this.active(accountId)
-    await this.database.call('deleteAuthorIdRefreshCheckpoint', { accountId })
-    this.authorIdRefreshProgress = null
-    this.changed()
-    return null
-  }
   private async runBackground<T>(
     accountId: string,
     operation: (check: () => void) => Promise<T>
@@ -1930,6 +2087,48 @@ export class Application {
             .catch((error) =>
               console.warn(
                 `[cover] migration failed: ${error instanceof Error ? error.message : String(error)}`
+              )
+            )
+        }
+        if (value.mediaCachePath !== previous.mediaCachePath) {
+          const userData = app.getPath('userData')
+          const source = resolveMediaCacheDir(previous.mediaCachePath, userData)
+          const destination = resolveMediaCacheDir(value.mediaCachePath, userData)
+          void migrateMediaCache(source, destination)
+            .then((moved) => {
+              if (moved) console.info(`[media-cache] migrated ${moved} works to ${destination}`)
+            })
+            .catch((error) =>
+              console.warn(
+                `[media-cache] migration failed: ${error instanceof Error ? error.message : String(error)}`
+              )
+            )
+        }
+        if (value.backupPath !== previous.backupPath) {
+          const userData = app.getPath('userData')
+          const source = resolveBackupDir(previous.backupPath, userData)
+          const destination = resolveBackupDir(value.backupPath, userData)
+          void migrateBackups(source, destination)
+            .then((moved) => {
+              if (moved) console.info(`[backup] migrated ${moved} backups to ${destination}`)
+            })
+            .catch((error) =>
+              console.warn(
+                `[backup] migration failed: ${error instanceof Error ? error.message : String(error)}`
+              )
+            )
+        }
+        this.mediaCache?.updatePreferences(value)
+        if (
+          this.mediaCache &&
+          value.mediaCacheEnabled &&
+          (value.mediaCacheLimitMb !== previous.mediaCacheLimitMb || !previous.mediaCacheEnabled)
+        ) {
+          void this.mediaCache
+            .trim(value)
+            .catch((error) =>
+              console.warn(
+                `[media-cache] trim failed: ${error instanceof Error ? error.message : String(error)}`
               )
             )
         }
@@ -2470,8 +2669,6 @@ export class Application {
         return this.syncMissingAuthorIds(input.accountId)
       case 'stopMissingAuthorIds':
         return this.stopMissingAuthorIds(input.accountId)
-      case 'resetMissingAuthorIds':
-        return this.resetMissingAuthorIds(input.accountId)
       case 'aiTestConnection':
         return this.aiClassifier.testConnection(input.provider)
       case 'favoritesStart':
@@ -2671,11 +2868,51 @@ export class Application {
       }
       case 'backup':
         return this.database.call('backup', { reason: 'manual' })
-      case 'dataInfo':
+      case 'dataInfo': {
         if (input.accountId) await this.active(input.accountId)
-        return this.maintenance.info()
-      case 'openDataFolder':
-        return this.maintenance.open(input.target)
+        const preferences = await this.database.call('appPreferences', {})
+        const userData = app.getPath('userData')
+        const info = await this.maintenance.info(resolveBackupDir(preferences.backupPath, userData))
+        const stats = this.mediaCache
+          ? await this.mediaCache.stats()
+          : { bytes: 0, works: 0, videos: 0, galleries: 0, texts: 0 }
+        return {
+          ...info,
+          coverCacheBytes: await coverCacheBytes(resolveCoverCacheDir(preferences.coverCachePath, userData)),
+          mediaCache: {
+            ...stats,
+            folder: resolveMediaCacheDir(preferences.mediaCachePath, userData),
+            limitBytes: preferences.mediaCacheLimitMb * 1024 * 1024
+          }
+        }
+      }
+      case 'openDataFolder': {
+        const userData = app.getPath('userData')
+        if (input.target === 'data') return this.maintenance.open(userData)
+        if (input.target === 'logs') return this.maintenance.open(join(userData, 'logs'))
+        const preferences = await this.database.call('appPreferences', {})
+        return this.maintenance.open(resolveBackupDir(preferences.backupPath, userData))
+      }
+      case 'openCacheFolder': {
+        const preferences = await this.database.call('appPreferences', {})
+        const userData = app.getPath('userData')
+        const folder =
+          input.kind === 'cover'
+            ? resolveCoverCacheDir(preferences.coverCachePath, userData)
+            : resolveMediaCacheDir(preferences.mediaCachePath, userData)
+        await mkdir(folder, { recursive: true })
+        if (await shell.openPath(folder))
+          throw new AppError('OPEN_FOLDER_FAILED', '无法打开缓存目录，请稍后重试。')
+        return null
+      }
+      case 'openDownloadFolder': {
+        const preferences = await this.database.call('appPreferences', {})
+        const folder = resolve(preferences.downloadPath || join(app.getPath('downloads'), 'MyLike'))
+        await mkdir(folder, { recursive: true })
+        if (await shell.openPath(folder))
+          throw new AppError('OPEN_FOLDER_FAILED', '无法打开视频下载目录，请稍后重试。')
+        return null
+      }
       case 'openLogFile':
         return this.maintenance.openLog(input.name)
       case 'pickCoverCacheDirectory': {
@@ -2687,6 +2924,37 @@ export class Application {
         const win = this.parent()
         const result = win ? await dialog.showOpenDialog(win, options) : await dialog.showOpenDialog(options)
         return result.canceled ? null : (result.filePaths[0] ?? null)
+      }
+      case 'pickMediaCacheDirectory': {
+        const options = {
+          title: '选择媒体缓存目录',
+          buttonLabel: '使用此目录',
+          properties: ['openDirectory' as const, 'createDirectory' as const]
+        }
+        const win = this.parent()
+        const result = win ? await dialog.showOpenDialog(win, options) : await dialog.showOpenDialog(options)
+        return result.canceled ? null : (result.filePaths[0] ?? null)
+      }
+      case 'pickBackupDirectory': {
+        const options = {
+          title: '选择备份目录',
+          buttonLabel: '使用此目录',
+          properties: ['openDirectory' as const, 'createDirectory' as const]
+        }
+        const win = this.parent()
+        const result = win ? await dialog.showOpenDialog(win, options) : await dialog.showOpenDialog(options)
+        return result.canceled ? null : (result.filePaths[0] ?? null)
+      }
+      case 'clearCoverCache': {
+        const preferences = await this.database.call('appPreferences', {})
+        await clearCoverCacheFiles(resolveCoverCacheDir(preferences.coverCachePath, app.getPath('userData')))
+        this.changed()
+        return null
+      }
+      case 'clearMediaCache': {
+        await this.mediaCache?.clear()
+        this.changed()
+        return null
       }
       case 'pickDownloadDirectory': {
         const options = {
@@ -2708,6 +2976,10 @@ export class Application {
         const result = win ? await dialog.showOpenDialog(win, options) : await dialog.showOpenDialog(options)
         return result.canceled ? null : (result.filePaths[0] ?? null)
       }
+      case 'senseVoiceModelStatus':
+        return this.senseVoiceStatus()
+      case 'downloadSenseVoiceModel':
+        return this.startSenseVoiceDownload()
       case 'clearCache':
         await this.active(input.accountId)
         await this.quiesce()
@@ -2769,6 +3041,13 @@ export class Application {
             this.changed()
             await validateQueue()
             guard()
+            if (this.mediaCache) {
+              const local = await this.mediaCache.localUrls(media)
+              if (local) media.local = local
+              // Cache the current work and the queue's next work (the renderer
+              // requests both): next time they play, local files are used.
+              void this.mediaCache.cacheWork(input.accountId, media)
+            }
             return media
           } finally {
             this.activeMedia = null
@@ -2786,7 +3065,7 @@ export class Application {
             input.accountId,
             input.workId,
             url,
-            preferences.senseVoiceModelPath
+            resolveSenseVoiceModelDirectory(preferences.senseVoiceModelPath, app.getPath('userData'))
           )
           void this.logs.append(
             'video-transcription.log',

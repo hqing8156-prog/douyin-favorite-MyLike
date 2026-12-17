@@ -127,6 +127,9 @@ export const WRITEBACK_BATCH_INTERVAL_MAX_SEC = 600
 export const WRITEBACK_BATCH_INTERVAL_DEFAULT_SEC = 60
 export const WRITEBACK_BATCH_INTERVAL_RECOMMENDED_MIN_SEC = 60
 export const WRITEBACK_BATCH_INTERVAL_RECOMMENDED_MAX_SEC = 120
+/** Selectable media cache limits in MB. The default is 5 GB. */
+export const MEDIA_CACHE_LIMIT_OPTIONS_MB = [1024, 2048, 5120, 10240, 20480, 51200] as const
+export const MEDIA_CACHE_LIMIT_DEFAULT_MB = 5120
 export const appPreferencesSchema = z.object({
   startupPage: z.enum(['library', 'dashboard', 'favorites', 'tasks']).default('library'),
   zoom: z.union([z.literal(0.9), z.literal(1), z.literal(1.1), z.literal(1.25), z.literal(1.5)]).default(1),
@@ -152,8 +155,21 @@ export const appPreferencesSchema = z.object({
     .default(WRITEBACK_BATCH_INTERVAL_DEFAULT_SEC),
   /** Empty means <userData>/covers. Covers are cached on demand. */
   coverCachePath: z.string().trim().max(500).default(''),
+  /** Empty means <userData>/backups. */
+  backupPath: z.string().trim().max(500).default(''),
   /** Empty means the user's Downloads/MyLike directory. */
-  downloadPath: z.string().trim().max(500).default('')
+  downloadPath: z.string().trim().max(500).default(''),
+  /** Cache the current and next work's media on disk while playback runs. */
+  mediaCacheEnabled: z.boolean().default(false),
+  /** Empty means <userData>/media-cache. */
+  mediaCachePath: z.string().trim().max(500).default(''),
+  /** Oldest-cached works are evicted once the cache exceeds this size. */
+  mediaCacheLimitMb: z
+    .number()
+    .int()
+    .min(MEDIA_CACHE_LIMIT_OPTIONS_MB[0])
+    .max(MEDIA_CACHE_LIMIT_OPTIONS_MB.at(-1)!)
+    .default(MEDIA_CACHE_LIMIT_DEFAULT_MB)
 })
 export type AppPreferences = z.infer<typeof appPreferencesSchema>
 export const appPreferencesPatchSchema = z.object({
@@ -170,7 +186,11 @@ export const appPreferencesPatchSchema = z.object({
   autoContinueWriteback: appPreferencesSchema.shape.autoContinueWriteback.removeDefault().optional(),
   writebackBatchIntervalSec: appPreferencesSchema.shape.writebackBatchIntervalSec.removeDefault().optional(),
   coverCachePath: appPreferencesSchema.shape.coverCachePath.removeDefault().optional(),
-  downloadPath: appPreferencesSchema.shape.downloadPath.removeDefault().optional()
+  backupPath: appPreferencesSchema.shape.backupPath.removeDefault().optional(),
+  downloadPath: appPreferencesSchema.shape.downloadPath.removeDefault().optional(),
+  mediaCacheEnabled: appPreferencesSchema.shape.mediaCacheEnabled.removeDefault().optional(),
+  mediaCachePath: appPreferencesSchema.shape.mediaCachePath.removeDefault().optional(),
+  mediaCacheLimitMb: appPreferencesSchema.shape.mediaCacheLimitMb.removeDefault().optional()
 })
 export interface WindowState {
   x: number

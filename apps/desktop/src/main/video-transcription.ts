@@ -281,7 +281,10 @@ export class VideoTranscriber {
     report('loading-model')
     const modelDirectory = configuredModelDirectory.trim()
     if (!modelDirectory)
-      throw new AppError('TRANSCRIPTION_MODEL_PATH_REQUIRED', '请在设置中选择 SenseVoice 模型目录。')
+      throw new AppError(
+        'TRANSCRIPTION_MODEL_PATH_REQUIRED',
+        '请在设置中下载 SenseVoice 模型或选择模型目录。'
+      )
     const model = join(modelDirectory, 'model.int8.onnx')
     const tokens = join(modelDirectory, 'tokens.txt')
     const requiredFiles: [string, string][] = [
@@ -294,7 +297,7 @@ export class VideoTranscriber {
       } catch {
         throw new AppError(
           'TRANSCRIPTION_MODEL_NOT_FOUND',
-          `SenseVoice 模型目录缺少 ${name}，请在设置中选择包含模型文件的目录。`
+          `SenseVoice 模型目录缺少 ${name}，请在设置中下载模型或选择包含模型文件的目录。`
         )
       }
       throwIfAborted(signal)
@@ -367,7 +370,7 @@ export class VideoTranscriber {
       const detail = error instanceof Error ? ` ${error.message}` : ''
       throw new AppError(
         'TRANSCRIPTION_MODEL_LOAD_FAILED',
-        `无法加载 SenseVoice 模型，请检查模型目录。${detail}`
+        `无法加载 SenseVoice 模型，请检查模型目录或重新下载。${detail}`
       )
     })
   }

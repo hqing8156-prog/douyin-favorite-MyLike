@@ -145,6 +145,7 @@ export interface Inputs {
   unclassifiedWorkIds: { accountId: string; source: 'likes' | 'favorites' }
   worksByIds: { workIds: string[] }
   missingCoverWorks: { accountId: string; offset: number; limit: number }
+  expiringCoverWorks: { accountId: string; offset: number; limit: number }
   missingDurationWorks: { accountId: string; offset: number; limit: number }
   missingAuthorIdWorks: { accountId: string; offset: number; limit: number }
   durationRefreshCheckpoint: { accountId: string }
@@ -313,6 +314,7 @@ export interface Replies {
   unclassifiedWorkIds: string[]
   worksByIds: Work[]
   missingCoverWorks: Work[]
+  expiringCoverWorks: Work[]
   missingDurationWorks: Work[]
   missingAuthorIdWorks: Work[]
   durationRefreshCheckpoint: DurationRefreshCheckpoint | null

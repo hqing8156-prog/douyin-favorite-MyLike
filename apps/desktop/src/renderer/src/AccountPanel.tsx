@@ -9,14 +9,12 @@ export function AccountPanel({
   busy,
   perform,
   login,
-  probe,
   notice
 }: {
   account: Account | undefined
   busy: boolean
   perform: Perform
   login: () => void
-  probe: () => void
   notice: (message: string) => void
 }) {
   const [name, setName] = useState(account?.name ?? ''),
@@ -68,9 +66,6 @@ export function AccountPanel({
       <div className="panel-actions">
         <button disabled={busy} onClick={login}>
           打开抖音登录
-        </button>
-        <button className="primary verify-login" disabled={busy} onClick={probe}>
-          核验状态
         </button>
         <button
           disabled={busy}

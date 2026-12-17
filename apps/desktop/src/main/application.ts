@@ -2,7 +2,7 @@ import { HealthMonitor } from './health'
 import type { HealthSnapshot } from '../shared/health'
 import { FavoritesService } from './favorites'
 import { FavoriteActions } from './favorite-actions'
-import { app, dialog, shell, clipboard, type BrowserWindow } from 'electron'
+import { app, dialog, net, shell, clipboard, type BrowserWindow } from 'electron'
 import { join, resolve } from 'node:path'
 import { mkdir } from 'node:fs/promises'
 import { randomUUID } from 'node:crypto'
@@ -64,6 +64,12 @@ import {
 } from './sense-voice-model'
 import { VideoTranscriber } from './video-transcription'
 import type { TranscriptionProgress } from '../shared/transcription'
+
+// Electron's net.fetch runs on Chromium's network stack, which honours the
+// system proxy; Node's fetch connects directly and fails where GitHub is
+// unreachable without a proxy.
+const systemProxyFetch: typeof fetch = (input, init) =>
+  net.fetch(input instanceof URL ? input.toString() : input, init)
 
 type WritebackProgress = {
   phase: 'checking' | 'writing' | 'waiting'
@@ -396,7 +402,7 @@ export class Application {
   /** Checks the newest GitHub release. Silent checks keep network errors quiet. */
   async checkUpdate(silent = false): Promise<AppUpdateInfo> {
     if (this.updateCheck) return this.updateCheck
-    const run = checkLatestRelease(version)
+    const run = checkLatestRelease(version, systemProxyFetch)
       .then((result) => {
         if (result.error && silent) return result
         this.updateInfo = result
@@ -448,6 +454,7 @@ export class Application {
           targetDirectory,
           size: update.assetSize,
           userAgent: `MyLike/${version}`,
+          fetcher: systemProxyFetch,
           onProgress: (receivedBytes, totalBytes) => report('downloading', receivedBytes, totalBytes)
         })
         report('installing', file.size, file.size)

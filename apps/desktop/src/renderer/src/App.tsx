@@ -30,7 +30,6 @@ import { HelpPage } from './HelpPage'
 import { AiClassifyDialog, type AiClassificationSource } from './AiClassifyDialog'
 import { MoveToFolderDialog } from './MoveToFolderDialog'
 import { QueuePanel } from './QueuePanel'
-import { UpdateProgressView } from './UpdateProgress'
 
 export function App() {
   const [snapshot, setSnapshot] = useState<Snapshot | null>(null)
@@ -554,24 +553,6 @@ export function App() {
             >
               <X size={15} />
             </button>
-          </div>
-        )}
-        {snapshot?.update?.available && snapshot.update.latest && (
-          <div className="notice update" role="status">
-            {updateProgress ? (
-              <UpdateProgressView progress={updateProgress} onRetry={downloadUpdate} />
-            ) : (
-              <>
-                <span>
-                  发现新版本 v{snapshot.update.latest}（当前 v{snapshot.update.current}）
-                </span>
-                {snapshot.update.assetUrl ? (
-                  <button onClick={downloadUpdate}>下载并更新</button>
-                ) : (
-                  <span>该版本未提供对应安装包</span>
-                )}
-              </>
-            )}
           </div>
         )}
         <AiClassifyDialog

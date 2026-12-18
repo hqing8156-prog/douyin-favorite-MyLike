@@ -130,9 +130,19 @@ export const WRITEBACK_BATCH_INTERVAL_RECOMMENDED_MAX_SEC = 120
 /** Selectable media cache limits in MB. The default is 5 GB. */
 export const MEDIA_CACHE_LIMIT_OPTIONS_MB = [1024, 2048, 5120, 10240, 20480, 51200] as const
 export const MEDIA_CACHE_LIMIT_DEFAULT_MB = 5120
+export const appZoomLevels = [0.9, 1, 1.1, 1.25, 1.5] as const
+export type AppZoom = (typeof appZoomLevels)[number]
+/** Steps the UI zoom to the next configured level from the current factor. */
+export function stepAppZoom(current: number, direction: 'in' | 'out' | 'reset'): AppZoom {
+  if (direction === 'reset') return 1
+  // Zoom factors read back from Chromium can drift slightly from the stored level.
+  const epsilon = 0.001
+  if (direction === 'in') return appZoomLevels.find((level) => level > current + epsilon) ?? 1.5
+  return [...appZoomLevels].reverse().find((level) => level < current - epsilon) ?? 0.9
+}
 export const appPreferencesSchema = z.object({
   startupPage: z.enum(['library', 'dashboard', 'favorites', 'tasks']).default('library'),
-  zoom: z.union([z.literal(0.9), z.literal(1), z.literal(1.1), z.literal(1.25), z.literal(1.5)]).default(1),
+  zoom: z.literal(appZoomLevels).default(1),
   rememberWindow: z.boolean().default(true),
   /** Hide the left navigation to give the library more width. */
   sidebarCollapsed: z.boolean().default(false),

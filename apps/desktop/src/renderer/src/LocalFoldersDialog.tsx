@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState, type FormEvent } from 'react'
-import { FolderHeart, LockKeyhole, Pencil, PlusCircle, Trash2, X } from 'lucide-react'
+import { Cloud, CloudOff, FolderHeart, LockKeyhole, Pencil, PlusCircle, Trash2, X } from 'lucide-react'
 import type { FavoriteFolder } from '../../shared/contracts'
 import { ConfirmDialog } from './ConfirmDialog'
 import { call, type Perform } from './api'
@@ -160,9 +160,11 @@ export function LocalFoldersDialog({
                 <span className="favorite-folder-name" title={folder.title}>
                   <span>{folder.title}</span>
                   {folder.private && <LockKeyhole size={12} aria-label="私密收藏夹" />}
-                  <small>
-                    {folder.localCount} 条{folder.localOnly ? ' · 仅本地' : ' · 已关联云端'}
-                  </small>
+                  {folder.localOnly ? (
+                    <CloudOff className="favorite-folder-cloud" size={13} aria-label="仅本机收藏夹" />
+                  ) : (
+                    <Cloud className="favorite-folder-cloud" size={13} aria-label="云端收藏夹" />
+                  )}
                 </span>
                 <button
                   type="button"

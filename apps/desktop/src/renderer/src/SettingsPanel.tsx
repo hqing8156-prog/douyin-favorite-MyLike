@@ -25,6 +25,7 @@ import {
 } from '../../shared/contracts'
 import {
   appPreferencesSchema,
+  appZoomLevels,
   shortcutKeys,
   shortcutActions,
   keyLabel,
@@ -393,7 +394,7 @@ export function SettingsPanel({
                   label="界面缩放"
                   value={String(application.zoom)}
                   onChange={(value) => updateApplication({ zoom: Number(value) as AppPreferences['zoom'] })}
-                  options={[0.9, 1, 1.1, 1.25, 1.5].map((v) => ({
+                  options={appZoomLevels.map((v) => ({
                     value: String(v),
                     label: `${Math.round(v * 100)}%`
                   }))}

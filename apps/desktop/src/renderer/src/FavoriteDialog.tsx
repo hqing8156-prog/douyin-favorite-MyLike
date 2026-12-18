@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
-import { LoaderCircle, PlusCircle, Search, Star, X } from 'lucide-react'
+import { Cloud, LoaderCircle, PlusCircle, Search, Star, X } from 'lucide-react'
 import type { FavoriteEditor, PlaybackScope } from '../../shared/contracts'
 import { call, CommandError } from './api'
 import { favoriteWriteMessage } from './favorite-feedback'
@@ -114,6 +114,23 @@ export function FavoriteDialog({
       sequence.current++
     }
   }, [])
+  useEffect(() => {
+    if (!keepOpen) return
+    // The queue panel is rendered beside the keyed Player, so publish the bar's
+    // height on the shell: a right-side queue keeps its bottom edge above the bar.
+    const element = dialog.current,
+      shell = element?.closest<HTMLElement>('.player-shell')
+    if (!element || !shell) return
+    const apply = () =>
+      shell.style.setProperty('--favorite-bar-height', `${Math.ceil(element.offsetHeight) + 8}px`)
+    apply()
+    const observer = new ResizeObserver(apply)
+    observer.observe(element)
+    return () => {
+      observer.disconnect()
+      shell.style.removeProperty('--favorite-bar-height')
+    }
+  }, [keepOpen])
   const closeRef = useRef(close)
   closeRef.current = close
   useEffect(() => {
@@ -229,7 +246,7 @@ export function FavoriteDialog({
   return (
     <dialog
       ref={dialog}
-      className="favorite-dialog"
+      className={`favorite-dialog${keepOpen ? ' favorite-dialog-bar' : ''}`}
       aria-labelledby="favorite-dialog-title"
       onCancel={(event) => {
         event.preventDefault()
@@ -339,7 +356,7 @@ export function FavoriteDialog({
                   <Star size={24} fill="currentColor" />
                 </span>
                 <span className="favorite-folder-name">
-                  默认收藏列表 <small>{editor.localCount}</small>
+                  默认收藏列表 <Cloud className="favorite-folder-cloud" size={13} aria-label="云端收藏夹" />
                 </span>
                 <input
                   type="checkbox"

@@ -1,13 +1,15 @@
 import { useEffect, useState } from 'react'
-import { FolderPlus, Play, Sparkles, Square } from 'lucide-react'
+import { FolderPlus, Pause, Play, RotateCw, Sparkles, Square } from 'lucide-react'
 import './tasks.css'
 import type { FavoriteFolder, FavoritesTask, Snapshot } from '../../shared/contracts'
+import type { ExportTaskState } from './export-task'
 import { CollectionActions } from './CollectionActions'
 import { HealthPanel } from './HealthPanel'
 import { UnlikePanel } from './UnlikePanel'
 import { RuntimeHistory } from './RuntimeHistory'
 import { FavoriteIssues } from './FavoritesPanel'
 import { Select } from './Select'
+import { formatBytes } from './format'
 import { call, type Perform } from './api'
 
 const activityText: Record<
@@ -32,7 +34,11 @@ export function ConnectionPanel({
   perform,
   openClassification,
   folders = [],
-  foldersLoaded = true
+  foldersLoaded = true,
+  exportTask,
+  toggleExportPause,
+  cancelExport,
+  retryExport
 }: {
   snapshot: Snapshot | null
   accountId: string | null
@@ -44,7 +50,29 @@ export function ConnectionPanel({
   openClassification: (source: 'likes' | 'favorites') => void
   folders?: FavoriteFolder[]
   foldersLoaded?: boolean
+  exportTask?: ExportTaskState | null
+  toggleExportPause?: () => void
+  cancelExport?: () => void
+  retryExport?: () => void
 }) {
+  const exportRunning = exportTask?.status === 'running'
+  const exportPaused = exportTask?.status === 'paused'
+  const exportFailed =
+    !!exportTask &&
+    !exportRunning &&
+    !exportPaused &&
+    exportTask.failed.length > 0 &&
+    (exportTask.status === 'failed' || exportTask.status === 'partial')
+  const exportItemFraction =
+    exportRunning && exportTask && exportTask.totalBytes && exportTask.totalBytes > 0
+      ? Math.min(1, exportTask.receivedBytes / exportTask.totalBytes)
+      : 0
+  const exportPercent = exportTask
+    ? Math.min(
+        100,
+        Math.round(((exportTask.done + exportItemFraction) / Math.max(1, exportTask.total)) * 100)
+      )
+    : 0
   const aiProgress = snapshot?.aiClassification
   const aiRunning = aiProgress?.status === 'running'
   const aiPercent =
@@ -57,8 +85,10 @@ export function ConnectionPanel({
   const lastSync = snapshot?.favoriteSyncLast ?? null
   const pendingWrites = snapshot?.favoriteWritePending ?? 0
   const autoContinue = snapshot?.appPreferences.autoContinueWriteback ?? false
-  // Keep the card out of the way unless it has pending work, is running, or last failed.
-  const showWriteback = !!sync || pendingWrites > 0 || autoContinue || lastSync?.status === 'failed'
+  const syncToCloudEnabled = snapshot?.appPreferences.syncFavoritesToCloud ?? false
+  // Keep the card out of the way unless sync is enabled, has pending work, is running, or last failed.
+  const showWriteback =
+    syncToCloudEnabled && (!!sync || pendingWrites > 0 || autoContinue || lastSync?.status === 'failed')
   const changedFolders = folders.filter(
     (folder) =>
       folder.localOnly || folder.localCount !== folder.remoteCount || (folder.pendingWrites ?? 0) > 0
@@ -367,6 +397,94 @@ export function ConnectionPanel({
               <div className="task-working" role="progressbar" aria-label="AI 自动分类进度" />
             ) : null}
           </section>
+          {exportTask && (
+            <section className="simple-task" aria-label="下载导出">
+              <div className="simple-task-heading">
+                <h2>下载导出</h2>
+                <span
+                  className={`task-badge${exportRunning || exportPaused ? ' running' : exportTask.status === 'failed' || exportTask.status === 'partial' ? ' attention' : ''}`}
+                >
+                  {exportTask.status === 'running'
+                    ? '进行中'
+                    : exportTask.status === 'paused'
+                      ? '已暂停'
+                      : exportTask.status === 'completed'
+                        ? '已完成'
+                        : exportTask.status === 'partial'
+                          ? '部分完成'
+                          : exportTask.status === 'cancelled'
+                            ? '已终止'
+                            : '失败'}
+                </span>
+              </div>
+              <div className="simple-task-body">
+                <div className="simple-task-copy">
+                  <p>
+                    {exportTask.title}
+                    {exportRunning || exportPaused
+                      ? ` · 已完成 ${exportTask.done}/${exportTask.total} 条`
+                      : ` · 成功 ${exportTask.succeeded}/${exportTask.total} 条`}
+                    {(exportRunning || exportPaused) && exportTask.retryRound > 0
+                      ? ` · 正在自动重试失败项（${exportTask.retryRound}/${exportTask.retryTotal}）`
+                      : ''}
+                  </p>
+                  {(exportRunning || exportPaused) && exportTask.currentTitle && (
+                    <span className="task-activity">
+                      当前：{exportTask.currentTitle}
+                      {exportTask.totalBytes
+                        ? `（${formatBytes(exportTask.receivedBytes)} / ${formatBytes(exportTask.totalBytes)}）`
+                        : ''}
+                    </span>
+                  )}
+                  {exportTask.failed.length > 0 && (
+                    <details className="favorite-sync-issues">
+                      <summary>{exportTask.failed.length} 条失败</summary>
+                      <ul>
+                        {exportTask.failed.map((item) => (
+                          <li key={item.workId}>
+                            <small>
+                              {item.workId}：{item.message}
+                            </small>
+                          </li>
+                        ))}
+                      </ul>
+                    </details>
+                  )}
+                </div>
+                {(exportRunning || exportPaused || (exportFailed && retryExport)) && (
+                  <div className="simple-task-actions">
+                    {exportRunning || exportPaused ? (
+                      <>
+                        <button type="button" onClick={toggleExportPause}>
+                          {exportPaused ? <Play size={15} /> : <Pause size={15} />}
+                          {exportPaused ? '继续' : '暂停'}
+                        </button>
+                        <button type="button" onClick={cancelExport}>
+                          <Square size={15} />
+                          终止
+                        </button>
+                      </>
+                    ) : (
+                      <button type="button" onClick={retryExport}>
+                        <RotateCw size={15} />
+                        重试失败项
+                      </button>
+                    )}
+                  </div>
+                )}
+              </div>
+              <div
+                className={`task-progress${exportTask.status === 'failed' ? ' failed' : ''}`}
+                role="progressbar"
+                aria-label="下载导出进度"
+                aria-valuemin={0}
+                aria-valuemax={100}
+                aria-valuenow={exportPercent}
+              >
+                <span style={{ width: `${exportPercent}%` }} />
+              </div>
+            </section>
+          )}
         </div>
         <UnlikePanel
           key={accountId ?? 'no-account'}

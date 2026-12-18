@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState, type RefObject } from 'react'
 import type { DanmakuItem } from '../../shared/contracts'
 
-type Box = { left: number; top: number; width: number; height: number }
+type Box = { left: number; top: number; width: number; height: number; baseWidth: number }
 type Placed = {
   text: string
   color: string | null
@@ -38,8 +38,14 @@ export function DanmakuLayer({ video, items, opacity, size, speed, region, rotat
     const node = video.current
     if (!stage || !node) return
     const measure = () => {
-      const box = node.getBoundingClientRect()
       const stageBox = stage.getBoundingClientRect()
+      // The media layer can be zoomed with a CSS transform (pinch / Ctrl+wheel).
+      // Measure the stage box instead of the video rect so the danmaku overlay
+      // keeps its own size and position while the picture scales.
+      const box = { width: stageBox.width, height: stageBox.height }
+      // Side panels (comments, transcript) shrink the stage. Base the font size
+      // on the full player-body width so opening a panel does not change it.
+      const baseWidth = stage.parentElement?.clientWidth || stageBox.width
       const width = node.videoWidth,
         height = node.videoHeight
       if (!width || !height || !box.width || !box.height) {
@@ -48,10 +54,11 @@ export function DanmakuLayer({ video, items, opacity, size, speed, region, rotat
       }
       const scale = Math.min(box.width / width, box.height / height)
       const content: Box = {
-        left: box.left - stageBox.left + (box.width - width * scale) / 2,
-        top: box.top - stageBox.top + (box.height - height * scale) / 2,
+        left: (box.width - width * scale) / 2,
+        top: (box.height - height * scale) / 2,
         width: width * scale,
-        height: height * scale
+        height: height * scale,
+        baseWidth
       }
       // Portrait videos leave wide side bars. The web player runs danmaku across
       // the whole player width there instead of squeezing them into the video
@@ -63,7 +70,8 @@ export function DanmakuLayer({ video, items, opacity, size, speed, region, rotat
         Math.abs(current.left - next.left) < 0.5 &&
         Math.abs(current.top - next.top) < 0.5 &&
         Math.abs(current.width - next.width) < 0.5 &&
-        Math.abs(current.height - next.height) < 0.5
+        Math.abs(current.height - next.height) < 0.5 &&
+        Math.abs(current.baseWidth - next.baseWidth) < 0.5
           ? current
           : next
       )
@@ -105,10 +113,11 @@ export function DanmakuLayer({ video, items, opacity, size, speed, region, rotat
     }
     const context = node.getContext('2d')
     if (!context) return
-    // Scale from the layer width, not its height: a tall portrait video would
-    // otherwise produce oversized text once it fills the stage vertically.
+    // Scale from the full player width, not the (possibly narrowed) stage width
+    // or its height: opening a side panel must not shrink the text, and a tall
+    // portrait video would otherwise produce oversized text vertically.
     const factor = size === 'small' ? 0.013 : size === 'large' ? 0.021 : 0.0165
-    const fontSize = Math.max(12, Math.min(28, Math.round(rect.width * factor)))
+    const fontSize = Math.max(12, Math.min(28, Math.round(rect.baseWidth * factor)))
     const lineHeight = Math.round(fontSize * 1.35)
     const regionFactor = region === 'quarter' ? 0.28 : region === 'full' ? 0.92 : 0.54
     const laneLimit = region === 'quarter' ? 3 : region === 'half' ? 4 : 16

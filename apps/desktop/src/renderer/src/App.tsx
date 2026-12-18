@@ -12,7 +12,8 @@ import {
 } from '../../shared/contracts'
 import { Player } from './Player'
 
-import { call, type Tab } from './api'
+import { call, CommandError, type Tab } from './api'
+import type { ExportTaskState } from './export-task'
 import { Sidebar } from './Sidebar'
 import { LibraryView } from './LibraryView'
 import { LibrarySearch } from './LibrarySearch'
@@ -31,6 +32,9 @@ import { AiClassifyDialog, type AiClassificationSource } from './AiClassifyDialo
 import { MoveToFolderDialog } from './MoveToFolderDialog'
 import { QueuePanel } from './QueuePanel'
 
+const EXPORT_AUTO_RETRY_ROUNDS = 2
+const EXPORT_RETRY_DELAY_MS = 3_000
+
 export function App() {
   const [snapshot, setSnapshot] = useState<Snapshot | null>(null)
   const [windowControlsAvailable, setWindowControlsAvailable] = useState(false)
@@ -48,6 +52,28 @@ export function App() {
   const [adding, setAdding] = useState(false)
   const [queueOpen, setQueueOpen] = useState(false)
   const [sidebarCollapsed, setSidebarCollapsed] = useState(false)
+  const [exportTask, setExportTask] = useState<ExportTaskState | null>(null)
+  const exportTaskRef = useRef<ExportTaskState | null>(null)
+  const exportControl = useRef<{
+    id: string
+    paused: boolean
+    cancelled: boolean
+    wake?: () => void
+  } | null>(null)
+  const exportRetryRef = useRef<{
+    title: string
+    folder?: string
+    galleryLayout?: 'folder' | 'flat'
+  } | null>(null)
+  const exportActive = exportTask?.status === 'running' || exportTask?.status === 'paused'
+  const setExportTaskState = (next: ExportTaskState | null) => {
+    exportTaskRef.current = next
+    setExportTask(next)
+  }
+  const patchExportTask = (patch: Partial<ExportTaskState>) => {
+    const current = exportTaskRef.current
+    if (current) setExportTaskState({ ...current, ...patch })
+  }
   // The queue panel lives beside the keyed Player so its list never remounts on a work switch.
   const queueJump = useRef<(index: number) => void>(() => {})
   const [commentsOpen, setCommentsOpen] = useState(false)
@@ -170,6 +196,30 @@ export function App() {
   }, [])
   useEffect(() => window.mylike.onUpdateProgress(setUpdateProgress), [])
   useEffect(() => window.mylike.onSenseVoiceProgress(setSenseVoiceProgress), [])
+  useEffect(
+    () =>
+      window.mylike.onDownloadProgress((progress) => {
+        const task = exportTaskRef.current
+        if (!task || task.currentWorkId !== progress.workId) return
+        if (task.status !== 'running' && task.status !== 'paused') return
+        setExportTaskState({
+          ...task,
+          receivedBytes: progress.receivedBytes,
+          totalBytes: progress.totalBytes
+        })
+      }),
+    []
+  )
+  // Completed or cancelled exports dismiss their task card after a short delay.
+  // Paused tasks stay until resumed or cancelled; failed tasks stay for retry.
+  useEffect(() => {
+    if (!exportTask || (exportTask.status !== 'completed' && exportTask.status !== 'cancelled')) return
+    const id = exportTask.id
+    const timer = setTimeout(() => {
+      if (exportTaskRef.current?.id === id) setExportTaskState(null)
+    }, 8_000)
+    return () => clearTimeout(timer)
+  }, [exportTask?.id, exportTask?.status])
   const downloadUpdate = useCallback(() => {
     setError('')
     void call(window.mylike.invoke('downloadUpdate', {})).catch((e) => setError(e.message))
@@ -331,68 +381,244 @@ export function App() {
       )
     )
   }
-  const exportWorkIds = async (ids: string[]) => {
+  const startExport = async (options: {
+    title: string
+    ids: string[]
+    folder?: string
+    galleryLayout?: 'folder' | 'flat'
+  }) => {
     const targetAccountId = accountId
     if (!targetAccountId) throw new Error('请先选择账号。')
-    let downloaded = 0
-    let fileCount = 0
-    const failed: string[] = []
-    for (const [index, workId] of ids.entries()) {
-      setOperation(`导出所选作品（${index + 1}/${ids.length}）`)
-      setNotice(`正在导出所选作品（${index + 1}/${ids.length}）…`)
-      try {
-        const media = await call(window.mylike.invoke('media', { accountId: targetAccountId, workId }))
-        const result = await call(
-          window.mylike.invoke('downloadWork', {
-            accountId: targetAccountId,
-            workId,
-            mediaType: media.work.mediaType,
-            title: media.work.title,
-            author: media.work.author,
-            publishedAt: media.work.publishedAt,
-            caption: media.caption ?? '',
-            videos: media.videos,
-            images: media.images
-          })
-        )
-        downloaded++
-        fileCount += result.fileNames.length
-      } catch (error) {
-        failed.push(`${workId}：${error instanceof Error ? error.message : String(error)}`)
-      }
+    if (exportControl.current) return
+    const id = crypto.randomUUID()
+    const control: { id: string; paused: boolean; cancelled: boolean; wake?: () => void } = {
+      id,
+      paused: false,
+      cancelled: false
     }
-    setNotice(`批量导出完成：成功 ${downloaded}/${ids.length} 条作品，共保存 ${fileCount} 个文件或文件夹。`)
+    exportControl.current = control
+    exportRetryRef.current = {
+      title: options.title,
+      folder: options.folder,
+      galleryLayout: options.galleryLayout
+    }
+    const succeededIds = new Set<string>()
+    const failures = new Map<string, string>()
+    let fileCount = 0
+    const failureList = () => [...failures].map(([workId, message]) => ({ workId, message }))
+    setError('')
+    setNotice('')
+    setExportTaskState({
+      id,
+      title: options.title,
+      status: 'running',
+      total: options.ids.length,
+      done: 0,
+      currentWorkId: null,
+      currentTitle: '',
+      receivedBytes: 0,
+      totalBytes: null,
+      succeeded: 0,
+      failed: [],
+      retryRound: 0,
+      retryTotal: EXPORT_AUTO_RETRY_ROUNDS
+    })
+    try {
+      const waitIfPaused = async () => {
+        if (!control.paused || control.cancelled) return
+        patchExportTask({ status: 'paused' })
+        await new Promise<void>((resolve) => {
+          control.wake = resolve
+        })
+        control.wake = undefined
+        if (!control.cancelled) patchExportTask({ status: 'running' })
+      }
+      const waitCancellable = async (ms: number) => {
+        const endsAt = Date.now() + ms
+        while (!control.cancelled) {
+          await waitIfPaused()
+          if (control.cancelled) return
+          const remaining = endsAt - Date.now()
+          if (remaining <= 0) return
+          await new Promise<void>((resolve) => setTimeout(resolve, Math.min(remaining, 200)))
+        }
+      }
+      const runBatch = async (workIds: string[], retryRound: number) => {
+        for (const [index, workId] of workIds.entries()) {
+          if (control.cancelled) return
+          await waitIfPaused()
+          if (control.cancelled) return
+          patchExportTask({
+            currentWorkId: workId,
+            currentTitle: '',
+            receivedBytes: 0,
+            totalBytes: null
+          })
+          try {
+            const media = await call(window.mylike.invoke('media', { accountId: targetAccountId, workId }))
+            if (control.cancelled) return
+            patchExportTask({ currentTitle: media.work.title || '未命名作品' })
+            await waitIfPaused()
+            if (control.cancelled) return
+            const result = await call(
+              window.mylike.invoke('downloadWork', {
+                accountId: targetAccountId,
+                workId,
+                mediaType: media.work.mediaType,
+                title: media.work.title,
+                author: media.work.author,
+                publishedAt: media.work.publishedAt,
+                caption: media.caption ?? '',
+                videos: media.videos,
+                images: media.images,
+                ...(options.folder ? { folder: options.folder } : {}),
+                ...(options.galleryLayout ? { galleryLayout: options.galleryLayout } : {}),
+                taskId: id
+              })
+            )
+            succeededIds.add(workId)
+            failures.delete(workId)
+            fileCount += result.fileNames.length
+          } catch (error) {
+            if (control.cancelled || (error instanceof CommandError && error.code === 'DOWNLOAD_CANCELLED')) {
+              control.cancelled = true
+              return
+            }
+            failures.set(workId, error instanceof Error ? error.message : String(error))
+          }
+          patchExportTask({
+            done: retryRound === 0 ? index + 1 : options.ids.length,
+            succeeded: succeededIds.size,
+            failed: failureList(),
+            currentWorkId: null,
+            receivedBytes: 0,
+            totalBytes: null
+          })
+        }
+      }
+      await runBatch(options.ids, 0)
+      for (let round = 1; round <= EXPORT_AUTO_RETRY_ROUNDS; round++) {
+        if (control.cancelled || !failures.size) break
+        patchExportTask({
+          retryRound: round,
+          failed: failureList(),
+          currentWorkId: null,
+          receivedBytes: 0,
+          totalBytes: null
+        })
+        await waitCancellable(EXPORT_RETRY_DELAY_MS)
+        if (control.cancelled) break
+        await runBatch([...failures.keys()], round)
+      }
+    } finally {
+      if (exportControl.current === control) exportControl.current = null
+    }
+    const failed = failureList()
+    const succeeded = succeededIds.size
+    if (control.cancelled) {
+      patchExportTask({
+        status: 'cancelled',
+        retryRound: 0,
+        currentWorkId: null,
+        receivedBytes: 0,
+        totalBytes: null
+      })
+      setNotice(`下载已终止：已完成 ${succeeded}/${options.ids.length} 条作品。`)
+      return
+    }
+    patchExportTask({
+      status: failed.length ? (succeeded ? 'partial' : 'failed') : 'completed',
+      done: options.ids.length,
+      succeeded,
+      failed,
+      retryRound: 0,
+      currentWorkId: null,
+      currentTitle: '',
+      receivedBytes: 0,
+      totalBytes: null
+    })
+    setNotice(
+      `批量导出完成：成功 ${succeeded}/${options.ids.length} 条作品，共保存 ${fileCount} 个文件或文件夹。`
+    )
     if (failed.length)
       setError(
-        `${failed.length} 条下载失败：${failed.slice(0, 3).join('；')}${failed.length > 3 ? '……' : ''}。`
+        `${failed.length} 条下载失败：${failed
+          .slice(0, 3)
+          .map((item) => `${item.workId}：${item.message}`)
+          .join('；')}${failed.length > 3 ? '……' : ''}。`
       )
+  }
+  const retryFailedExport = () => {
+    const task = exportTaskRef.current
+    const retry = exportRetryRef.current
+    if (!task || !retry || exportControl.current) return
+    const ids = task.failed.map((item) => item.workId)
+    if (!ids.length) return
+    void startExport({ ...retry, ids }).catch((e) => setError(e instanceof Error ? e.message : '导出失败。'))
+  }
+  const toggleExportPause = () => {
+    const control = exportControl.current
+    if (!control) return
+    const paused = !control.paused
+    control.paused = paused
+    if (!paused) control.wake?.()
+    void call(window.mylike.invoke('setDownloadTaskPaused', { taskId: control.id, paused })).catch(() => {})
+    patchExportTask({ status: paused ? 'paused' : 'running' })
+  }
+  const cancelExport = () => {
+    const control = exportControl.current
+    if (!control) return
+    control.cancelled = true
+    control.paused = false
+    control.wake?.()
+    void call(window.mylike.invoke('cancelDownloadTask', { taskId: control.id })).catch(() => {})
+    patchExportTask({
+      status: 'cancelled',
+      retryRound: 0,
+      currentWorkId: null,
+      receivedBytes: 0,
+      totalBytes: null
+    })
   }
   const downloadSelectedWorks = () => {
-    if (!accountId || !library.selection.ids.size) return
+    if (!accountId || !library.selection.ids.size || exportActive) return
     const ids = [...library.selection.ids]
-    void perform('批量导出所选作品', () => exportWorkIds(ids))
+    void startExport({ title: '导出所选内容', ids }).catch((e) =>
+      setError(e instanceof Error ? e.message : '导出失败。')
+    )
   }
   const downloadFavoriteFolder = () => {
-    if (!accountId || !folderId) return
-    void perform('导出所选收藏夹', async () => {
-      const ids = await call(
-        window.mylike.invoke('matchingIds', {
-          ...favoritesLibrary.filter,
-          search: '',
-          mediaType: 'all',
-          durationGreaterThanMs: null,
-          year: null,
-          month: null
+    if (!accountId || !folderId || exportActive) return
+    const folderTitle = favoriteFolders.folders.find((folder) => folder.id === folderId)?.title ?? '收藏夹'
+    void (async () => {
+      setError('')
+      try {
+        const ids = await call(
+          window.mylike.invoke('matchingIds', {
+            ...favoritesLibrary.filter,
+            search: '',
+            mediaType: 'all',
+            durationGreaterThanMs: null,
+            year: null,
+            month: null
+          })
+        )
+        if (!ids.length) {
+          setNotice('该收藏夹中没有可导出的作品。')
+          return
+        }
+        if (ids.length > MAX_BATCH_SIZE)
+          throw new Error(`收藏夹有 ${ids.length} 条作品，单次最多导出 ${MAX_BATCH_SIZE} 条。`)
+        await startExport({
+          title: `下载收藏夹「${folderTitle}」`,
+          ids,
+          folder: folderTitle,
+          galleryLayout: 'flat'
         })
-      )
-      if (!ids.length) {
-        setNotice('该收藏夹中没有可导出的作品。')
-        return
+      } catch (e) {
+        setError(e instanceof Error ? e.message : '导出失败。')
       }
-      if (ids.length > MAX_BATCH_SIZE)
-        throw new Error(`收藏夹有 ${ids.length} 条作品，单次最多导出 ${MAX_BATCH_SIZE} 条。`)
-      await exportWorkIds(ids)
-    })
+    })()
   }
   const startFromDashboard = (work?: Work) => {
     presentation.rememberFocus()
@@ -614,7 +840,6 @@ export function App() {
             openClassification={openClassification}
             folderId={folderId}
             setFolderId={setFolderId}
-            downloadFolder={downloadFavoriteFolder}
             error={error}
             notice={setNotice}
           />
@@ -655,6 +880,24 @@ export function App() {
             setAdding={setAdding}
             selectAll={() => void perform('选择筛选结果', library.selection.all)}
             downloadSelected={downloadSelectedWorks}
+            downloadFolder={(() => {
+              if (tab !== 'favorites' || !folderId) return undefined
+              const folder = favoriteFolders.folders.find((entry) => entry.id === folderId)
+              if (!folder) return undefined
+              return {
+                run: downloadFavoriteFolder,
+                disabled:
+                  busy ||
+                  exportActive ||
+                  !favoriteFolders.loaded ||
+                  !folder.localCount ||
+                  folder.localCount > MAX_BATCH_SIZE,
+                hint:
+                  folder.localCount > MAX_BATCH_SIZE
+                    ? `单次最多导出 ${MAX_BATCH_SIZE} 条作品`
+                    : `导出“${folder.title}”中的全部作品`
+              }
+            })()}
             copyAuthor={copyAuthor}
             openAuthor={openAuthor}
             unlike={() => {
@@ -726,6 +969,10 @@ export function App() {
             openClassification={openClassification}
             folders={favoriteFolders.folders}
             foldersLoaded={favoriteFolders.loaded}
+            exportTask={exportTask}
+            toggleExportPause={toggleExportPause}
+            cancelExport={cancelExport}
+            retryExport={retryFailedExport}
           />
         )}
         {tab === 'settings' && (

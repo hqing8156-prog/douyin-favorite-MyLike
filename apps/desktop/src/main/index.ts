@@ -20,6 +20,7 @@ import { resolve, join, sep, isAbsolute } from 'node:path'
 import { tmpdir } from 'node:os'
 import { pathToFileURL } from 'node:url'
 import { commands, type Command, type TopControlsVisibility } from '../shared/contracts'
+import { stepAppZoom } from '../shared/preferences'
 import {
   CHANNEL,
   CHANGED,
@@ -313,31 +314,72 @@ async function bootstrap(): Promise<void> {
     cacheImage: (remote, accountId) => downloadCover(remote, accountId)
   })
   mediaCache.updatePreferences(preferences)
+  type DownloadTaskControl = {
+    controller: AbortController
+    paused: boolean
+    waiters: Array<() => void>
+  }
+  // Tasks are keyed by the renderer's taskId so a running transfer can be
+  // paused between chunks or aborted with cleanup.
+  const downloadTasks = new Map<string, DownloadTaskControl>()
+  const downloadCancelled = () => new AppError('DOWNLOAD_CANCELLED', '下载已终止。')
+  const waitForDownload = async (control: DownloadTaskControl | null) => {
+    if (!control) return
+    while (control.paused && !control.controller.signal.aborted) {
+      await new Promise<void>((resolve) => control.waiters.push(resolve))
+    }
+    if (control.controller.signal.aborted) throw downloadCancelled()
+  }
+  const sanitizePathSegment = (value: string) =>
+    value
+      .normalize('NFKC')
+      .replace(/[<>:"/\\|?*\u0000-\u001f]/g, '_')
+      .replace(/[. ]+$/g, '')
+      .trim()
+      .slice(0, 100)
+      .replace(/[. ]+$/g, '')
+  const downloadDirectory = async (folder?: string) => {
+    const preferences = await db.call('appPreferences', {})
+    const base = resolve(preferences.downloadPath || join(app.getPath('downloads'), 'MyLike'))
+    if (!folder) {
+      await mkdir(base, { recursive: true })
+      return base
+    }
+    const name = sanitizePathSegment(folder)
+    if (!name || name === '.' || name === '..')
+      throw new AppError('INVALID_INPUT', '收藏夹名称无法用作文件夹名。')
+    const directory = join(base, name)
+    if (!directory.startsWith(base + sep)) throw new AppError('INVALID_INPUT', '收藏夹名称无法用作文件夹名。')
+    await mkdir(directory, { recursive: true })
+    return directory
+  }
   const downloadVideo = async (
     input: {
       accountId: string
       workId: string
       title: string
       url: string
+      folder?: string
     },
-    report?: (receivedBytes: number, totalBytes: number | null) => void
+    report?: (receivedBytes: number, totalBytes: number | null) => void,
+    control: DownloadTaskControl | null = null
   ): Promise<{ fileName: string }> => {
     const remote = safeMediaUrl(input.url)
     if (!remote) throw new AppError('INVALID_MEDIA_URL', '视频地址无效。')
     if (mediaUrlExpired(remote))
       throw new AppError('MEDIA_URL_EXPIRED', '视频地址已过期，请重新打开作品后再试。')
-    const preferences = await db.call('appPreferences', {})
-    const directory = resolve(preferences.downloadPath || join(app.getPath('downloads'), 'MyLike'))
-    await mkdir(directory, { recursive: true })
+    const directory = await downloadDirectory(input.folder)
     const accountSession = coverSession(input.accountId)
     const fetchers = accountSession ? [accountSession, uiSession] : [uiSession]
     let response: Response | null = null
     let failure = '无法从抖音 CDN 获取视频。'
     for (const fetcher of fetchers) {
       for (const referer of ['https://www.douyin.com/', '']) {
+        if (control?.controller.signal.aborted) throw downloadCancelled()
         try {
           const current = await fetcher.fetch(remote, {
-            headers: referer ? { Referer: referer } : {}
+            headers: referer ? { Referer: referer } : {},
+            ...(control ? { signal: control.controller.signal } : {})
           })
           if (!current.ok) {
             failure = `视频下载失败：HTTP ${current.status}。`
@@ -357,6 +399,7 @@ async function bootstrap(): Promise<void> {
           response = current
           break
         } catch (error) {
+          if (control?.controller.signal.aborted) throw downloadCancelled()
           failure = `视频下载失败：${error instanceof Error ? error.message : String(error)}`
         }
       }
@@ -370,6 +413,7 @@ async function bootstrap(): Promise<void> {
     let lastReport = 0
     const tracked = (async function* () {
       for await (const chunk of body as AsyncIterable<Uint8Array>) {
+        await waitForDownload(control)
         receivedBytes += chunk.byteLength
         const now = Date.now()
         if (now - lastReport >= 100 || (totalBytes !== null && receivedBytes >= totalBytes)) {
@@ -400,11 +444,14 @@ async function bootstrap(): Promise<void> {
       try {
         await handle.close()
         await pipeline(Readable.from(tracked), createWriteStream(file, { flags: 'w' }))
+        if (control?.controller.signal.aborted) throw downloadCancelled()
         report?.(receivedBytes, totalBytes ?? receivedBytes)
         if ((await stat(file)).size === 0) throw new Error('下载到的视频文件为空。')
         return { fileName }
       } catch (error) {
         await unlink(file).catch(() => {})
+        if (error instanceof AppError && error.code === 'DOWNLOAD_CANCELLED') throw error
+        if (control?.controller.signal.aborted) throw downloadCancelled()
         throw new AppError(
           'MEDIA_DOWNLOAD_FAILED',
           `视频保存失败：${error instanceof Error ? error.message : String(error)}`
@@ -424,8 +471,11 @@ async function bootstrap(): Promise<void> {
       caption: string
       videos: string[]
       images: { url: string; liveUrl: string | null }[]
+      folder?: string
+      galleryLayout?: 'folder' | 'flat'
     },
-    onProgress?: (progress: DownloadProgress) => void
+    onProgress?: (progress: DownloadProgress) => void,
+    control: DownloadTaskControl | null = null
   ): Promise<{ fileNames: string[] }> => {
     const emit = (update: Omit<DownloadProgress, 'accountId' | 'workId'>) =>
       onProgress?.({ accountId: input.accountId, workId: input.workId, ...update })
@@ -447,16 +497,16 @@ async function bootstrap(): Promise<void> {
           accountId: input.accountId,
           workId: input.workId,
           title: input.title,
-          url
+          url,
+          folder: input.folder
         },
-        (receivedBytes, totalBytes) => emit({ current: 1, total: 1, receivedBytes, totalBytes })
+        (receivedBytes, totalBytes) => emit({ current: 1, total: 1, receivedBytes, totalBytes }),
+        control
       )
       return { fileNames: [result.fileName] }
     }
 
-    const preferences = await db.call('appPreferences', {})
-    const directory = resolve(preferences.downloadPath || join(app.getPath('downloads'), 'MyLike'))
-    await mkdir(directory, { recursive: true })
+    const directory = await downloadDirectory(input.folder)
     const accountSession = coverSession(input.accountId)
     const fetchers = accountSession ? [accountSession, uiSession] : [uiSession]
     const getImage = async (
@@ -470,10 +520,12 @@ async function bootstrap(): Promise<void> {
       let failure = '无法从抖音 CDN 获取图片。'
       for (const fetcher of fetchers) {
         for (const referer of ['https://www.douyin.com/', '']) {
+          if (control?.controller.signal.aborted) throw downloadCancelled()
           let response: Response | undefined
           try {
             response = await fetcher.fetch(remote, {
-              headers: referer ? { Referer: referer } : {}
+              headers: referer ? { Referer: referer } : {},
+              ...(control ? { signal: control.controller.signal } : {})
             })
             if (!response.ok) {
               failure = `图片下载失败：HTTP ${response.status}。`
@@ -497,6 +549,7 @@ async function bootstrap(): Promise<void> {
             let size = 0
             let lastReport = 0
             while (true) {
+              await waitForDownload(control)
               const { done, value } = await reader.read()
               if (done) break
               size += value.byteLength
@@ -521,7 +574,113 @@ async function bootstrap(): Promise<void> {
             return { bytes, type }
           } catch (error) {
             if (error instanceof AppError) throw error
+            if (control?.controller.signal.aborted) throw downloadCancelled()
             failure = `图片下载失败：${error instanceof Error ? error.message : String(error)}`
+            await response?.body?.cancel().catch(() => {})
+          }
+        }
+      }
+      throw new AppError('MEDIA_DOWNLOAD_FAILED', failure)
+    }
+    const saveLiveVideo = async (
+      remoteValue: string,
+      targetDirectory: string,
+      baseName: (extension: string) => string,
+      report?: (receivedBytes: number, totalBytes: number | null) => void
+    ): Promise<{ file: string; fileName: string }> => {
+      const remote = safeMediaUrl(remoteValue)
+      if (!remote) throw new AppError('INVALID_MEDIA_URL', '实况视频地址无效。')
+      if (mediaUrlExpired(remote))
+        throw new AppError('MEDIA_URL_EXPIRED', '实况视频地址已过期，请重新打开作品后再试。')
+      let failure = '无法从抖音 CDN 获取实况视频。'
+      for (const fetcher of fetchers) {
+        for (const referer of ['https://www.douyin.com/', '']) {
+          if (control?.controller.signal.aborted) throw downloadCancelled()
+          let response: Response | undefined
+          try {
+            response = await fetcher.fetch(remote, {
+              headers: referer ? { Referer: referer } : {},
+              ...(control ? { signal: control.controller.signal } : {})
+            })
+            if (!response.ok) {
+              failure = `实况视频下载失败：HTTP ${response.status}。`
+              await response.body?.cancel()
+              continue
+            }
+            const contentType = response.headers.get('content-type')?.toLowerCase() ?? ''
+            if (
+              contentType &&
+              !contentType.startsWith('video/') &&
+              !contentType.startsWith('application/octet-stream')
+            ) {
+              failure = '抖音返回的内容不是实况视频，请刷新作品后重试。'
+              await response.body?.cancel()
+              continue
+            }
+            const body = response.body
+            if (!body) {
+              failure = '抖音返回了空实况视频。'
+              continue
+            }
+            const extension = contentType.includes('webm')
+              ? 'webm'
+              : contentType.includes('quicktime')
+                ? 'mov'
+                : 'mp4'
+            const base = baseName(extension)
+            let file: string | null = null
+            let fileName: string | null = null
+            for (let attempt = 0; attempt < 10_000 && !file; attempt++) {
+              const candidate = `${base}${attempt ? ` (${attempt})` : ''}.${extension}`
+              const path = join(targetDirectory, candidate)
+              let handle
+              try {
+                handle = await open(path, 'wx')
+              } catch (error) {
+                if (error && typeof error === 'object' && 'code' in error && error.code === 'EEXIST') continue
+                throw error
+              }
+              await handle.close()
+              file = path
+              fileName = candidate
+            }
+            if (!file || !fileName)
+              throw new AppError('MEDIA_DOWNLOAD_FAILED', '同名下载文件过多，请整理下载目录后重试。')
+            const contentLength = Number(response.headers.get('content-length'))
+            const totalBytes = Number.isFinite(contentLength) && contentLength > 0 ? contentLength : null
+            let receivedBytes = 0
+            let lastReport = 0
+            try {
+              const tracked = (async function* () {
+                for await (const chunk of body as AsyncIterable<Uint8Array>) {
+                  await waitForDownload(control)
+                  receivedBytes += chunk.byteLength
+                  const now = Date.now()
+                  if (now - lastReport >= 100 || (totalBytes !== null && receivedBytes >= totalBytes)) {
+                    lastReport = now
+                    report?.(receivedBytes, totalBytes)
+                  }
+                  yield chunk
+                }
+              })()
+              await pipeline(Readable.from(tracked), createWriteStream(file, { flags: 'w' }))
+              if (control?.controller.signal.aborted) throw downloadCancelled()
+              report?.(receivedBytes, totalBytes ?? receivedBytes)
+              if ((await stat(file)).size === 0) throw new Error('下载到的实况视频为空。')
+              return { file, fileName }
+            } catch (error) {
+              await unlink(file).catch(() => {})
+              if (error instanceof AppError && error.code === 'DOWNLOAD_CANCELLED') throw error
+              if (control?.controller.signal.aborted) throw downloadCancelled()
+              throw new AppError(
+                'MEDIA_DOWNLOAD_FAILED',
+                `实况视频保存失败：${error instanceof Error ? error.message : String(error)}`
+              )
+            }
+          } catch (error) {
+            if (error instanceof AppError) throw error
+            if (control?.controller.signal.aborted) throw downloadCancelled()
+            failure = `实况视频下载失败：${error instanceof Error ? error.message : String(error)}`
             await response?.body?.cancel().catch(() => {})
           }
         }
@@ -553,19 +712,78 @@ async function bootstrap(): Promise<void> {
 
     if (input.mediaType === 'gallery') {
       if (!input.images.length) throw new AppError('MEDIA_DOWNLOAD_FAILED', '图集中没有可下载的图片。')
+      if (input.galleryLayout === 'flat') {
+        const single = input.images.length === 1
+        const created: string[] = []
+        try {
+          for (const [index, image] of input.images.entries()) {
+            const report = (receivedBytes: number, totalBytes: number | null) =>
+              emit({
+                current: index + 1,
+                total: input.images.length,
+                receivedBytes,
+                totalBytes
+              })
+            const suffix = single ? '' : `_${String(index + 1).padStart(2, '0')}`
+            // Live photos are exported as their original clip only; the still
+            // image would duplicate what the clip already shows.
+            if (image.liveUrl) {
+              const saved = await saveLiveVideo(image.liveUrl, directory, () => `${stem}${suffix}`, report)
+              created.push(saved.file)
+              continue
+            }
+            const { bytes, type } = await getImage(image.url, report)
+            if (control?.controller.signal.aborted) throw downloadCancelled()
+            let saved: string | null = null
+            for (let attempt = 0; attempt < 10_000 && !saved; attempt++) {
+              const fileName = `${stem}${suffix}${attempt ? ` (${attempt})` : ''}.${extension(type)}`
+              const file = join(directory, fileName)
+              let handle
+              try {
+                handle = await open(file, 'wx')
+              } catch (error) {
+                if (error && typeof error === 'object' && 'code' in error && error.code === 'EEXIST') continue
+                throw error
+              }
+              try {
+                await handle.writeFile(bytes)
+                await handle.close()
+                created.push(file)
+                saved = fileName
+              } catch (error) {
+                await handle.close().catch(() => {})
+                await unlink(file).catch(() => {})
+                throw error
+              }
+            }
+            if (!saved)
+              throw new AppError('MEDIA_DOWNLOAD_FAILED', '同名下载文件过多，请整理下载目录后重试。')
+          }
+          return { fileNames: created.map((file) => file.slice(directory.length + 1)) }
+        } catch (error) {
+          await Promise.all(created.map((file) => unlink(file).catch(() => {})))
+          throw error
+        }
+      }
       const folderName = await createUniqueDirectory(stem)
       const created: string[] = []
       try {
         for (const [index, image] of input.images.entries()) {
-          const { bytes, type } = await getImage(image.url, (receivedBytes, totalBytes) =>
+          const report = (receivedBytes: number, totalBytes: number | null) =>
             emit({
               current: index + 1,
               total: input.images.length,
               receivedBytes,
               totalBytes
             })
-          )
-          const fileName = `${String(index + 1).padStart(2, '0')}.${extension(type)}`
+          const base = String(index + 1).padStart(2, '0')
+          if (image.liveUrl) {
+            const saved = await saveLiveVideo(image.liveUrl, join(directory, folderName), () => base, report)
+            created.push(saved.file)
+            continue
+          }
+          const { bytes, type } = await getImage(image.url, report)
+          const fileName = `${base}.${extension(type)}`
           const file = join(directory, folderName, fileName)
           await writeFile(file, bytes, { flag: 'wx' })
           created.push(file)
@@ -682,6 +900,7 @@ async function bootstrap(): Promise<void> {
       if (pdfWindow && !pdfWindow.isDestroyed()) pdfWindow.close()
       await rm(temporaryDirectory, { recursive: true, force: true })
     }
+    if (control?.controller.signal.aborted) throw downloadCancelled()
     for (let suffix = 0; suffix < 10_000; suffix++) {
       const fileName = `${stem}${suffix ? ` (${suffix})` : ''}.pdf`
       const file = join(directory, fileName)
@@ -835,6 +1054,41 @@ async function bootstrap(): Promise<void> {
   let titleBarTimer: ReturnType<typeof setInterval> | null = null
   let topControlsVisibility: TopControlsVisibility | null = null
   win.webContents.setZoomFactor(preferences.zoom)
+  // Electron's default menu only matches Zoom In on the numpad plus key; the
+  // main keyboard's Ctrl+= (Ctrl++) does nothing. Handle all zoom keys here
+  // instead, stepping through the same persisted levels as the settings page.
+  let pendingZoom: number | null = null
+  let zoomStep = Promise.resolve()
+  const changeZoom = (direction: 'in' | 'out' | 'reset') => {
+    const next = stepAppZoom(pendingZoom ?? win.webContents.getZoomFactor(), direction)
+    pendingZoom = next
+    zoomStep = zoomStep
+      .then(async () => {
+        if (service) await service.execute('appPreferences', { preferences: { zoom: next } })
+      })
+      .catch((error) =>
+        console.warn('[zoom] failed to apply zoom:', error instanceof Error ? error.message : String(error))
+      )
+      .finally(() => {
+        if (pendingZoom === next) pendingZoom = null
+      })
+  }
+  win.webContents.on('before-input-event', (event, input) => {
+    if (input.type !== 'keyDown' || input.isAutoRepeat) return
+    const modifier = process.platform === 'darwin' ? input.meta : input.control
+    if (!modifier || input.alt) return
+    const direction =
+      input.code === 'Equal' || input.code === 'NumpadAdd' || input.key === '+' || input.key === '='
+        ? 'in'
+        : input.code === 'Minus' || input.code === 'NumpadSubtract' || input.key === '-' || input.key === '_'
+          ? 'out'
+          : (input.code === 'Digit0' || input.code === 'Numpad0' || input.key === '0') && !input.shift
+            ? 'reset'
+            : null
+    if (!direction) return
+    event.preventDefault()
+    changeZoom(direction)
+  })
   if (remembered?.maximized) win.maximize()
   win.on('close', (event) => {
     if (quitting) return
@@ -900,11 +1154,47 @@ async function bootstrap(): Promise<void> {
           )
         }
       }
-      if (command === 'downloadWork')
-        return {
-          ok: true,
-          data: await downloadWork(commands.downloadWork.parse(parsed.data), sendDownloadProgress)
+      if (command === 'downloadWork') {
+        const download = commands.downloadWork.parse(parsed.data)
+        let task: DownloadTaskControl | null = null
+        if (download.taskId) {
+          task = downloadTasks.get(download.taskId) ?? null
+          if (!task) {
+            task = { controller: new AbortController(), paused: false, waiters: [] }
+            downloadTasks.set(download.taskId, task)
+          }
+          if (task.controller.signal.aborted) throw downloadCancelled()
         }
+        try {
+          return {
+            ok: true,
+            data: await downloadWork(download, sendDownloadProgress, task)
+          }
+        } finally {
+          if (download.taskId && downloadTasks.get(download.taskId) === task)
+            downloadTasks.delete(download.taskId)
+        }
+      }
+      if (command === 'setDownloadTaskPaused') {
+        const input = commands.setDownloadTaskPaused.parse(parsed.data)
+        const task = downloadTasks.get(input.taskId)
+        if (task) {
+          task.paused = input.paused
+          if (!input.paused) task.waiters.splice(0).forEach((resolve) => resolve())
+        }
+        return { ok: true, data: null }
+      }
+      if (command === 'cancelDownloadTask') {
+        const input = commands.cancelDownloadTask.parse(parsed.data)
+        const task = downloadTasks.get(input.taskId)
+        if (task) {
+          downloadTasks.delete(input.taskId)
+          task.paused = false
+          task.waiters.splice(0).forEach((resolve) => resolve())
+          task.controller.abort()
+        }
+        return { ok: true, data: null }
+      }
       const result = await service!.execute(command as Command, parsed.data)
       // Saving preferences may move the cover cache; drop the cached path so the
       // next cover request resolves the new directory.

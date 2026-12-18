@@ -7,7 +7,8 @@ import { Store } from '../../src/main/storage/database'
 import {
   readPlaybackPreferences,
   playbackPreferencesSchema,
-  appPreferencesSchema
+  appPreferencesSchema,
+  stepAppZoom
 } from '../../src/shared/preferences'
 import { restoreWindowState } from '../../src/main/window-state'
 
@@ -199,6 +200,18 @@ it('reports foreign-key corruption and refuses corrupt settings instead of repor
   stores.push(next)
   expect(next.call('checkDatabase', {})).toMatchObject({ ok: false, issues: 2 })
   expect(() => next.call('appPreferences', {})).toThrow(/原设置已保留/)
+})
+it('steps zoom shortcuts through the persisted app zoom levels', () => {
+  expect(stepAppZoom(1, 'in')).toBe(1.1)
+  expect(stepAppZoom(1, 'out')).toBe(0.9)
+  expect(stepAppZoom(1.5, 'in')).toBe(1.5)
+  expect(stepAppZoom(0.9, 'out')).toBe(0.9)
+  expect(stepAppZoom(1.1, 'in')).toBe(1.25)
+  // Chromium reports the applied factor with float drift.
+  expect(stepAppZoom(1.100000023841858, 'out')).toBe(1)
+  expect(stepAppZoom(1.2, 'in')).toBe(1.25)
+  expect(stepAppZoom(1.2, 'out')).toBe(1.1)
+  expect(stepAppZoom(1.1, 'reset')).toBe(1)
 })
 it('keeps remembered windows reachable after monitor removal and rejects non-finite coordinates', () => {
   const area = [{ x: 0, y: 0, width: 1920, height: 1040 }]

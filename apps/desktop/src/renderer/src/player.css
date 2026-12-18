@@ -90,6 +90,14 @@ html[data-player-controls='hidden'] .player-heading {
   width: 16px;
   height: 16px;
 }
+/* In light mode the heading button sits over dark video content; give it an
+   opaque surface so the dark label stays readable. */
+:root[data-theme='light'] .player-heading .quiet {
+  background: var(--player-surface);
+}
+:root[data-theme='light'] .player-heading .quiet:hover:not(:disabled) {
+  background: var(--player-surface2);
+}
 .player-body {
   position: relative;
   display: flex;
@@ -247,6 +255,14 @@ html[data-player-controls='hidden'] .player-heading {
   transform: translateZ(0);
   transition: opacity 0.1s ease;
 }
+/* Pinch / Ctrl+wheel zoom scales and pans the media layer only; the backdrop,
+   danmaku, captions and controls keep their own size. */
+.stage > .video-surface,
+.stage > video,
+.stage > .gallery-image {
+  transform: translate(var(--stage-pan-x, 0px), var(--stage-pan-y, 0px)) scale(var(--stage-zoom, 1));
+  touch-action: none;
+}
 .stage[data-rotation='90'] > video,
 .stage[data-rotation='270'] > video,
 .stage[data-rotation='90'] > .video-surface > video,
@@ -270,26 +286,44 @@ html[data-player-controls='hidden'] .player-heading {
   bottom: auto;
   left: 50%;
 }
-.stage[data-rotation='90'] > video,
-.stage[data-rotation='90'] > .video-surface > video,
-.stage[data-rotation='90'] > .gallery-image {
+.stage[data-rotation='90'] > .video-surface > video {
   transform: translate(-50%, -50%) rotate(90deg) translateZ(0);
   transition:
     opacity 0.1s ease,
     transform 0.18s ease;
 }
-.stage[data-rotation='180'] > video,
-.stage[data-rotation='180'] > .video-surface > video,
-.stage[data-rotation='180'] > .gallery-image {
+.stage[data-rotation='90'] > video,
+.stage[data-rotation='90'] > .gallery-image {
+  transform: translate(var(--stage-pan-x, 0px), var(--stage-pan-y, 0px)) translate(-50%, -50%) rotate(90deg)
+    translateZ(0) scale(var(--stage-zoom, 1));
+  transition:
+    opacity 0.1s ease,
+    transform 0.18s ease;
+}
+.stage[data-rotation='180'] > .video-surface > video {
   transform: translate(-50%, -50%) rotate(180deg) translateZ(0);
   transition:
     opacity 0.1s ease,
     transform 0.18s ease;
 }
-.stage[data-rotation='270'] > video,
-.stage[data-rotation='270'] > .video-surface > video,
-.stage[data-rotation='270'] > .gallery-image {
+.stage[data-rotation='180'] > video,
+.stage[data-rotation='180'] > .gallery-image {
+  transform: translate(var(--stage-pan-x, 0px), var(--stage-pan-y, 0px)) translate(-50%, -50%) rotate(180deg)
+    translateZ(0) scale(var(--stage-zoom, 1));
+  transition:
+    opacity 0.1s ease,
+    transform 0.18s ease;
+}
+.stage[data-rotation='270'] > .video-surface > video {
   transform: translate(-50%, -50%) rotate(270deg) translateZ(0);
+  transition:
+    opacity 0.1s ease,
+    transform 0.18s ease;
+}
+.stage[data-rotation='270'] > video,
+.stage[data-rotation='270'] > .gallery-image {
+  transform: translate(var(--stage-pan-x, 0px), var(--stage-pan-y, 0px)) translate(-50%, -50%) rotate(270deg)
+    translateZ(0) scale(var(--stage-zoom, 1));
   transition:
     opacity 0.1s ease,
     transform 0.18s ease;
@@ -476,6 +510,26 @@ html[data-player-controls='hidden'] .player-heading {
   padding: 5px 10px;
 }
 .gallery-status button:hover:not(:disabled) {
+  background: var(--player-hover);
+}
+/* Shown only while the stage is zoomed; click restores 1x. Sits below the
+   30px floating heading (返回 button) so the two never overlap. */
+.stage-zoom-reset {
+  position: absolute;
+  top: 44px;
+  left: 12px;
+  z-index: 5;
+  padding: 4px 10px;
+  border: 1px solid var(--player-line);
+  border-radius: 999px;
+  background: var(--player-surface);
+  color: var(--player-text);
+  box-shadow: var(--player-shadow);
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+  cursor: pointer;
+}
+.stage-zoom-reset:hover:not(:disabled) {
   background: var(--player-hover);
 }
 .player-footer {
@@ -1522,6 +1576,12 @@ button.transcript-jump:active {
 .queue-panel[data-side='left'] {
   left: 12px;
   right: auto;
+}
+/* The persistent favorite bar shares the right column with the queue: lift the
+   queue's bottom edge above the bar instead of letting the bar cover the list.
+   --favorite-bar-height is published only while the bar is open (plus its gap). */
+.queue-panel[data-side='right'] {
+  bottom: calc(var(--player-footer-height, 0px) + 12px + var(--favorite-bar-height, 0px));
 }
 /* The left queue panel floats over the stage, so keep the caption text clear of it. */
 .player-shell:has(.queue-panel[data-side='left']) .media-caption {

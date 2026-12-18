@@ -25,10 +25,54 @@
 }
 /* The docked comments column owns the bottom-right corner too; move the bar to
    its left instead of covering it, mirroring the right-side queue panel. The
-   column is sized clamp(240px, 36%, 380px) of the player, so the same formula
-   uses player container units while `right` itself stays viewport-relative. */
+   column is sized clamp(300px, 32%, 420px) of the player, so the same formula
+   uses player container units while `right` is relative to the player view. */
 .player-shell:has(.comments-panel) .favorite-dialog {
-  right: calc(clamp(240px, 36cqi, 380px) + 24px);
+  right: calc(clamp(300px, 32cqi, 420px) + 24px);
+}
+/* Persistent favorite bar inside the player: stays in the bottom-right corner
+   just above the progress bar. Its width follows the longest folder title with
+   the queue panel's width as the minimum. The queue panel is rendered beside
+   the keyed Player; FavoriteDialog publishes --favorite-bar-height on the shell
+   so a right-side queue ends above the bar instead of being covered. */
+.favorite-dialog.favorite-dialog-bar {
+  position: absolute;
+  inset: auto 12px calc(var(--player-footer-height, 0px) + 12px) auto;
+  display: flex;
+  flex-direction: column;
+  width: fit-content;
+  min-width: 320px;
+  max-width: min(480px, calc(100% - 24px));
+  max-height: min(48dvh, calc(100dvh - 200px));
+  padding: 12px;
+  overflow: hidden;
+}
+.favorite-dialog.favorite-dialog-bar .favorite-dialog-heading {
+  flex: 0 0 auto;
+  margin-bottom: 10px;
+}
+.favorite-dialog.favorite-dialog-bar .favorite-search-field,
+.favorite-dialog.favorite-dialog-bar .favorite-create-form {
+  flex: 0 0 auto;
+  margin-bottom: 8px;
+}
+.favorite-dialog.favorite-dialog-bar .favorite-folder-list {
+  flex: 1 1 auto;
+  min-height: 0;
+  gap: 6px;
+  max-height: none;
+  overflow-y: auto;
+}
+.favorite-dialog.favorite-dialog-bar .favorite-folder-row {
+  min-height: 56px;
+  padding: 8px 10px;
+}
+.favorite-dialog.favorite-dialog-bar .favorite-folder-name {
+  flex: 1 1 auto;
+}
+.favorite-dialog.favorite-dialog-bar .favorite-save {
+  flex: 0 0 auto;
+  margin-top: 10px;
 }
 .favorite-dialog-heading {
   display: flex;

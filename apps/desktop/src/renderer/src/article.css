@@ -13,6 +13,8 @@
 .article-sheet {
   width: min(760px, 100%);
   margin: 0 auto;
+  /* Pinch / Ctrl+wheel zoom enlarges the article text; the view keeps scrolling. */
+  zoom: var(--stage-zoom, 1);
 }
 .article-head h1 {
   margin: 0 0 16px;

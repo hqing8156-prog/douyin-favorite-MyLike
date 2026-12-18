@@ -37,6 +37,7 @@ type Props = {
   setAdding: Dispatch<SetStateAction<boolean>>
   selectAll: () => void
   downloadSelected: () => void
+  downloadFolder?: { run: () => void; disabled: boolean; hint: string }
   remove: () => void
   unlike: () => void
   folderId?: string | null
@@ -68,6 +69,7 @@ export function LibraryView({
   setAdding,
   selectAll,
   downloadSelected,
+  downloadFolder,
   remove,
   unlike,
   folderId,
@@ -148,6 +150,16 @@ export function LibraryView({
           })}
         </div>
         <div className="range-play-actions">
+          {downloadFolder && (
+            <button
+              disabled={downloadFolder.disabled}
+              onClick={downloadFolder.run}
+              title={downloadFolder.hint}
+            >
+              <Download size={14} />
+              下载此收藏夹
+            </button>
+          )}
           <button disabled={!page.total || querying || busy} onClick={() => playRange('sequence')}>
             <Play size={14} />
             {selection.ids.size ? '播放所选' : '顺序播放'}

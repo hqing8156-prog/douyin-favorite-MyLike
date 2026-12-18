@@ -534,7 +534,13 @@ async function installPlatform(accountId: string, slow?: 'identity' | 'page') {
                                   : 'https://fixture.douyinpic.com/1.svg'
                               ],
                               video: {
-                                play_addr: { url_list: ['https://fixture.douyinvod.com/live.mp4'] }
+                                play_addr: {
+                                  url_list: [
+                                    (globalThis as any).__mylikeMissingPhoto
+                                      ? 'https://fixture.douyinvod.com/missing.mp4'
+                                      : 'https://fixture.douyinvod.com/live.mp4'
+                                  ]
+                                }
                               }
                             }
                           : { url_list: [`https://fixture.douyinpic.com/${(index % 2) + 1}.svg`] }
@@ -624,7 +630,8 @@ async function installMedia(portrait = false) {
         ;((globalThis as any).__mediaRequests ??= []).push(request.url)
         const delay = (globalThis as any).__mediaResponseDelayMs ?? 0
         if (delay) await new Promise((resolve) => setTimeout(resolve, delay))
-        if (request.url.endsWith('/missing.svg')) return new Response('', { status: 404 })
+        if (request.url.endsWith('/missing.svg') || request.url.endsWith('/missing.mp4'))
+          return new Response('', { status: 404 })
         if ((globalThis as any).__mylikeHoldMediaOnce === request.url) {
           ;(globalThis as any).__mylikeHoldMediaOnce = null
           await new Promise<void>((resolve) => {
@@ -716,7 +723,7 @@ test('downloads selected liked videos to the configured directory', async () => 
   })
   expect(readdirSync(directory).sort()).toEqual(expectedFiles.sort())
 })
-test('exports selected gallery works as original images', async () => {
+test('exports selected gallery works with live photos as videos', async () => {
   const { ids } = await prepareQueue(1, true)
   const directory = join(profile, 'gallery-downloads')
   expect((await invoke('appPreferences', { preferences: { downloadPath: directory } })).ok).toBe(true)
@@ -727,7 +734,25 @@ test('exports selected gallery works as original images', async () => {
   const folders = readdirSync(directory)
   expect(folders).toEqual([`队列作品 1-${ids[0]}`])
   const images = readdirSync(join(directory, folders[0]!)).sort()
-  expect(images).toEqual(['01.svg', '02.svg'])
+  expect(images).toEqual(['01.mp4', '02.svg'])
+})
+test('downloads a live photo work from the player as its live video', async () => {
+  test.setTimeout(testTimeout(60_000))
+  const { ids } = await prepareQueue(1, true)
+  const directory = join(profile, 'player-live-downloads')
+  expect((await invoke('appPreferences', { preferences: { downloadPath: directory } })).ok).toBe(true)
+  await page.getByRole('button', { name: '顺序播放', exact: true }).click()
+  await page.getByRole('button', { name: '导出当前作品', exact: true }).click()
+  await expect(page.getByRole('button', { name: /^已导出：/ })).toBeVisible()
+  const folders = readdirSync(directory)
+  expect(folders).toEqual([`队列作品 1-${ids[0]}`])
+  const saved = readdirSync(join(directory, folders[0]!)).sort()
+  expect(saved).toEqual(['01.mp4', '02.svg'])
+  expect(
+    readFileSync(join(directory, folders[0]!, '01.mp4'))
+      .subarray(4, 8)
+      .toString()
+  ).toBe('ftyp')
 })
 test('exports selected text works as a PDF with embedded article images', async () => {
   const { ids } = await prepareQueue(1)
@@ -767,9 +792,189 @@ test('exports every work in the selected favorite folder without selecting indiv
   await expect(page.locator('.work-select')).toHaveCount(0)
   await page.getByRole('button', { name: '下载此收藏夹', exact: true }).click()
   await expect(page.locator('.notice[role="status"]')).toContainText('批量导出完成：成功 3/3 条作品')
-  expect(readdirSync(directory).sort()).toEqual(
+  const folderDirectory = join(directory, '待下载')
+  expect(readdirSync(directory)).toEqual(['待下载'])
+  expect(readdirSync(folderDirectory).sort()).toEqual(
     items.map((item: any) => `${item.title}-${item.id}.mp4`).sort()
   )
+})
+test('downloads a favorite folder into a named folder with flat gallery images', async () => {
+  test.setTimeout(testTimeout(60_000))
+  const { accountId, ids } = await prepareQueue(1, true)
+  const folder = (
+    await invoke('favoriteFolderCreateLocal', {
+      accountId,
+      title: '考公',
+      private: false
+    })
+  ).data
+  await invoke('favoriteFolderAddWorks', { accountId, addFolderIds: [folder.id], workIds: ids })
+  const directory = join(profile, 'favorite-gallery-downloads')
+  expect((await invoke('appPreferences', { preferences: { downloadPath: directory } })).ok).toBe(true)
+  await page.getByRole('button', { name: '收藏的内容', exact: true }).click()
+  await expect(page.locator('.list-caption')).toContainText('1 条内容')
+  await chooseOption('收藏夹筛选', '考公 · 1')
+  await page.getByRole('button', { name: '下载此收藏夹', exact: true }).click()
+  await page.getByRole('button', { name: '连接与任务', exact: true }).click()
+  await expect(page.getByRole('region', { name: '下载导出' })).toContainText('下载收藏夹「考公」')
+  await expect(page.locator('.notice[role="status"]')).toContainText('批量导出完成：成功 1/1 条作品')
+  const folderDirectory = join(directory, '考公')
+  expect(readdirSync(directory)).toEqual(['考公'])
+  expect(readdirSync(folderDirectory).sort()).toEqual([
+    `队列作品 1-${ids[0]}_01.mp4`,
+    `队列作品 1-${ids[0]}_02.svg`
+  ])
+})
+test('omits the sequence suffix when a favorite folder gallery has one image', async () => {
+  test.setTimeout(testTimeout(60_000))
+  await app.evaluate(() => {
+    ;(globalThis as any).__mylikeGalleryImageCount = 1
+  })
+  try {
+    const { accountId, ids } = await prepareQueue(1, true)
+    const folder = (
+      await invoke('favoriteFolderCreateLocal', {
+        accountId,
+        title: '考公',
+        private: false
+      })
+    ).data
+    await invoke('favoriteFolderAddWorks', { accountId, addFolderIds: [folder.id], workIds: ids })
+    const directory = join(profile, 'favorite-single-gallery-downloads')
+    expect((await invoke('appPreferences', { preferences: { downloadPath: directory } })).ok).toBe(true)
+    await page.getByRole('button', { name: '收藏的内容', exact: true }).click()
+    await expect(page.locator('.list-caption')).toContainText('1 条内容')
+    await chooseOption('收藏夹筛选', '考公 · 1')
+    await page.getByRole('button', { name: '下载此收藏夹', exact: true }).click()
+    await expect(page.locator('.notice[role="status"]')).toContainText('批量导出完成：成功 1/1 条作品')
+    const folderDirectory = join(directory, '考公')
+    expect(readdirSync(directory)).toEqual(['考公'])
+    expect(readdirSync(folderDirectory)).toEqual([`队列作品 1-${ids[0]}.mp4`])
+  } finally {
+    await app.evaluate(() => {
+      ;(globalThis as any).__mylikeGalleryImageCount = undefined
+    })
+  }
+})
+test('pauses and resumes a favorite folder export from the task center', async () => {
+  test.setTimeout(testTimeout(90_000))
+  const { accountId, ids } = await prepareQueue(3)
+  await app.evaluate((_electron, url) => {
+    ;(globalThis as any).__mylikeHoldMediaOnce = url
+  }, `https://fixture.douyinvod.com/video-${ids[0]}.mp4`)
+  try {
+    const folder = (
+      await invoke('favoriteFolderCreateLocal', { accountId, title: '暂停测试', private: false })
+    ).data
+    await invoke('favoriteFolderAddWorks', { accountId, addFolderIds: [folder.id], workIds: ids })
+    const directory = join(profile, 'favorite-pause-downloads')
+    expect((await invoke('appPreferences', { preferences: { downloadPath: directory } })).ok).toBe(true)
+    await page.getByRole('button', { name: '收藏的内容', exact: true }).click()
+    await expect(page.locator('.list-caption')).toContainText('3 条内容')
+    await chooseOption('收藏夹筛选', '暂停测试 · 3')
+    await page.getByRole('button', { name: '下载此收藏夹', exact: true }).click()
+    await page.getByRole('button', { name: '连接与任务', exact: true }).click()
+    const card = page.getByRole('region', { name: '下载导出' })
+    await expect(card).toContainText('下载收藏夹「暂停测试」')
+    await card.getByRole('button', { name: '暂停', exact: true }).click()
+    await expect(card).toContainText('已暂停')
+    await expect(card.getByRole('button', { name: '继续', exact: true })).toBeVisible()
+    await card.getByRole('button', { name: '继续', exact: true }).click()
+    await expect(card).toContainText('进行中')
+    await app.evaluate(() => {
+      ;(globalThis as any).__releaseHeldMedia?.()
+    })
+    await expect(page.locator('.notice[role="status"]')).toContainText('批量导出完成：成功 3/3 条作品')
+    expect(readdirSync(join(directory, '暂停测试')).sort()).toEqual(
+      ids.map((id) => `队列作品 ${ids.indexOf(id) + 1}-${id}.mp4`).sort()
+    )
+  } finally {
+    await app.evaluate(() => {
+      ;(globalThis as any).__mylikeHoldMediaOnce = null
+      ;(globalThis as any).__releaseHeldMedia?.()
+    })
+  }
+})
+test('cancels a favorite folder export from the task center', async () => {
+  test.setTimeout(testTimeout(90_000))
+  const { accountId, ids } = await prepareQueue(3)
+  await app.evaluate((_electron, url) => {
+    ;(globalThis as any).__mylikeHoldMediaOnce = url
+  }, `https://fixture.douyinvod.com/video-${ids[0]}.mp4`)
+  try {
+    const folder = (
+      await invoke('favoriteFolderCreateLocal', { accountId, title: '终止测试', private: false })
+    ).data
+    await invoke('favoriteFolderAddWorks', { accountId, addFolderIds: [folder.id], workIds: ids })
+    const directory = join(profile, 'favorite-cancel-downloads')
+    expect((await invoke('appPreferences', { preferences: { downloadPath: directory } })).ok).toBe(true)
+    await page.getByRole('button', { name: '收藏的内容', exact: true }).click()
+    await expect(page.locator('.list-caption')).toContainText('3 条内容')
+    await chooseOption('收藏夹筛选', '终止测试 · 3')
+    await page.getByRole('button', { name: '下载此收藏夹', exact: true }).click()
+    await page.getByRole('button', { name: '连接与任务', exact: true }).click()
+    const card = page.getByRole('region', { name: '下载导出' })
+    await expect(card).toContainText('下载收藏夹「终止测试」')
+    await card.getByRole('button', { name: '终止', exact: true }).click()
+    await expect(card).toContainText('已终止')
+    await expect(page.locator('.notice[role="status"]')).toContainText('下载已终止')
+    await page.waitForTimeout(1_000)
+    const saved = existsSync(join(directory, '终止测试')) ? readdirSync(join(directory, '终止测试')) : []
+    expect(saved.length).toBeLessThan(3)
+    // The finished task card dismisses itself after a short delay.
+    await expect(card).toHaveCount(0, { timeout: 12_000 })
+  } finally {
+    await app.evaluate(() => {
+      ;(globalThis as any).__mylikeHoldMediaOnce = null
+      ;(globalThis as any).__releaseHeldMedia?.()
+    })
+  }
+})
+test('auto-retries failed favorite folder downloads and keeps the card on failure', async () => {
+  test.setTimeout(testTimeout(90_000))
+  await app.evaluate(() => {
+    ;(globalThis as any).__mylikeMissingPhoto = true
+  })
+  try {
+    const { accountId, ids } = await prepareQueue(1, true)
+    const folder = (
+      await invoke('favoriteFolderCreateLocal', { accountId, title: '自动重试', private: false })
+    ).data
+    await invoke('favoriteFolderAddWorks', { accountId, addFolderIds: [folder.id], workIds: ids })
+    const directory = join(profile, 'favorite-retry-downloads')
+    expect((await invoke('appPreferences', { preferences: { downloadPath: directory } })).ok).toBe(true)
+    await page.getByRole('button', { name: '收藏的内容', exact: true }).click()
+    await expect(page.locator('.list-caption')).toContainText('1 条内容')
+    await chooseOption('收藏夹筛选', '自动重试 · 1')
+    await page.getByRole('button', { name: '下载此收藏夹', exact: true }).click()
+    await page.getByRole('button', { name: '连接与任务', exact: true }).click()
+    const card = page.getByRole('region', { name: '下载导出' })
+    await expect(card).toContainText('下载收藏夹「自动重试」')
+    await expect(card).toContainText('1 条失败', { timeout: 30_000 })
+    await expect(card.getByRole('button', { name: '重试失败项', exact: true })).toBeVisible()
+    await page.waitForTimeout(9_000)
+    await expect(card).toBeVisible()
+    expect(
+      await app.evaluate(
+        () =>
+          ((globalThis as any).__mediaRequests as string[]).filter((url) => url.endsWith('/missing.mp4'))
+            .length
+      )
+    ).toBeGreaterThanOrEqual(3)
+    await app.evaluate(() => {
+      ;(globalThis as any).__mylikeMissingPhoto = false
+    })
+    await card.getByRole('button', { name: '重试失败项', exact: true }).click()
+    await expect(page.locator('.notice[role="status"]')).toContainText('批量导出完成：成功 1/1 条作品')
+    expect(readdirSync(join(directory, '自动重试')).sort()).toEqual([
+      `队列作品 1-${ids[0]}_01.mp4`,
+      `队列作品 1-${ids[0]}_02.svg`
+    ])
+  } finally {
+    await app.evaluate(() => {
+      ;(globalThis as any).__mylikeMissingPhoto = false
+    })
+  }
 })
 test('adds selected liked works to a local favorite folder', async () => {
   const { accountId, ids } = await prepareQueue(3)
@@ -2347,6 +2552,63 @@ test('keeps the comments panel and favorite folder bar across works when enabled
       return [stored.keepCommentsPanel, stored.keepFavoritePanel]
     })
     .toEqual([true, true])
+})
+
+test('keeps the favorite folder bar above a right-side queue with cloud status icons', async ({}, info) => {
+  test.setTimeout(testTimeout(90000))
+  const { accountId } = await prepareQueue(5)
+  await invoke('favoriteFolderCreateLocal', {
+    accountId,
+    title: '这是一个名字很长的常驻收藏夹测试标题',
+    private: false
+  })
+  const preferences = (await invoke('snapshot')).data.playbackPreferences
+  await invoke('playbackPreferences', {
+    preferences: { ...preferences, keepFavoritePanel: true, queuePanelSide: 'right' }
+  })
+  await page.getByRole('button', { name: '顺序播放', exact: true }).click()
+  await readyVideo(0)
+  await pauseAtStart()
+  const favorite = page.getByRole('dialog', { name: '选择收藏夹', exact: true })
+  await expect(favorite).toBeVisible()
+  const row = favorite
+    .locator('.favorite-folder-row')
+    .filter({ hasText: '这是一个名字很长的常驻收藏夹测试标题' })
+  // Local-only folders show the crossed cloud icon; folder rows show no counts.
+  await expect(row.locator('svg[aria-label="仅本机收藏夹"]')).toBeVisible()
+  await expect(favorite.locator('.favorite-folder-name small')).toHaveCount(0)
+  // The queue width is the minimum; a longer folder title widens the bar.
+  const barBox = await favorite.boundingBox()
+  expect(barBox).toBeTruthy()
+  expect(barBox!.width).toBeGreaterThan(320)
+  await page.getByRole('button', { name: '显示播放队列', exact: true }).click()
+  const queuePanel = page.getByRole('complementary', { name: '播放队列', exact: true })
+  await expect(queuePanel).toBeVisible()
+  // The bar sits below a right-side queue instead of covering it.
+  await expect
+    .poll(async () => {
+      const bar = await favorite.boundingBox()
+      const queue = await queuePanel.boundingBox()
+      return bar && queue ? bar.y >= queue.y + queue.height + 6 : false
+    })
+    .toBe(true)
+  // The bar bottom sits just above the progress bar.
+  const bar = (await favorite.boundingBox())!
+  const footer = (await page.locator('.player-footer').boundingBox())!
+  expect(footer.y - (bar.y + bar.height)).toBeGreaterThanOrEqual(0)
+  expect(footer.y - (bar.y + bar.height)).toBeLessThanOrEqual(16)
+  await screenshot(info.outputPath('favorite-bar-with-queue.png'))
+  // Comments still force the bar left of the panel.
+  await page.getByRole('button', { name: '查看评论', exact: true }).click()
+  const comments = page.getByRole('complementary', { name: '作品评论', exact: true })
+  await expect(comments).toBeVisible()
+  await expect
+    .poll(async () => {
+      const value = await favorite.boundingBox()
+      const panel = await comments.boundingBox()
+      return value && panel ? value.x + value.width <= panel.x : false
+    })
+    .toBe(true)
 })
 
 test('resumes a gallery slide and music position, then automatically advances without restarting music between slides', async () => {
@@ -7162,6 +7424,19 @@ async function prepareCollectedQueue(count = 3) {
     // as collected so bulk uncollect exercises the real removal path.
     ;(globalThis as any).__favoriteCollectedWorks = [...ids]
   }, fixture.ids)
+  // Local editors read the synced folder list; seed it from the fixture cloud so
+  // the folder ids saved below exist locally. Folder items stay empty so this
+  // seed sync does not add extra favorites or memberships.
+  await app.evaluate(() => {
+    ;(globalThis as any).__favoriteEmptyFolderItems = true
+  })
+  expect((await invoke('favoritesStart', { accountId: fixture.accountId, stage: 'folders' })).ok).toBe(true)
+  await expect
+    .poll(async () => (await invoke('snapshot')).data.favorites?.status, { timeout: 15000 })
+    .toBe('completed')
+  await app.evaluate(() => {
+    ;(globalThis as any).__favoriteEmptyFolderItems = false
+  })
   await page.getByRole('button', { name: '顺序播放', exact: true }).click()
   for (let index = 0; index < count; index++) {
     await readyVideo(index)

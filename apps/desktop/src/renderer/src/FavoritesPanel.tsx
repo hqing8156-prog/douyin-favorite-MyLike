@@ -1,12 +1,7 @@
 import { CollectionActions } from './CollectionActions'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import { Cloud, Download, Pencil, Sparkles, Trash2 } from 'lucide-react'
-import {
-  MAX_BATCH_SIZE,
-  type FavoriteFolder,
-  type FavoritesTask,
-  type Snapshot
-} from '../../shared/contracts'
+import { Cloud, Pencil, Sparkles, Trash2 } from 'lucide-react'
+import { type FavoriteFolder, type FavoritesTask, type Snapshot } from '../../shared/contracts'
 import type { RecoveryState } from '../../shared/recovery-state'
 import { taskRecovery } from '../../shared/task-recovery'
 import { call, type Perform } from './api'
@@ -114,7 +109,6 @@ export function FavoritesPanel({
   foldersLoaded = true,
   folderId,
   setFolderId,
-  downloadFolder,
   compact = false,
   snapshot,
   error,
@@ -131,7 +125,6 @@ export function FavoritesPanel({
   foldersLoaded?: boolean
   folderId?: string | null
   setFolderId?: (id: string | null) => void
-  downloadFolder?: () => void
   compact?: boolean
   updateTask?: FavoritesTask | null
   recovery?: readonly RecoveryState[]
@@ -242,26 +235,6 @@ export function FavoritesPanel({
               }))
             ]}
           />
-          {selectedFolder && downloadFolder && (
-            <button
-              type="button"
-              disabled={
-                busy ||
-                !foldersLoaded ||
-                !selectedFolder.localCount ||
-                selectedFolder.localCount > MAX_BATCH_SIZE
-              }
-              onClick={downloadFolder}
-              title={
-                selectedFolder.localCount > MAX_BATCH_SIZE
-                  ? `单次最多导出 ${MAX_BATCH_SIZE} 条作品`
-                  : `导出“${selectedFolder.title}”中的全部作品`
-              }
-            >
-              <Download size={14} />
-              下载此收藏夹
-            </button>
-          )}
         </>
       )}
       {selectedFolder &&

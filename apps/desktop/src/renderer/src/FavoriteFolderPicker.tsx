@@ -1,5 +1,5 @@
 import type { FormEvent } from 'react'
-import { LockKeyhole, X } from 'lucide-react'
+import { Cloud, CloudOff, LockKeyhole, X } from 'lucide-react'
 import type { FavoriteFolder } from '../../shared/contracts'
 import { CoverImage } from './CoverImage'
 
@@ -145,7 +145,11 @@ export function FavoriteFolderRow({
         <span>{folder.title}</span>
         {folder.private && <LockKeyhole size={12} aria-label="私密收藏夹" />}
         {badge && <span className="favorite-folder-badge">{badge}</span>}
-        <small>{folder.localOnly ? `仅本机 · ${folder.localCount} 条` : `${folder.localCount} 条`}</small>
+        {folder.localOnly ? (
+          <CloudOff className="favorite-folder-cloud" size={13} aria-label="仅本机收藏夹" />
+        ) : (
+          <Cloud className="favorite-folder-cloud" size={13} aria-label="云端收藏夹" />
+        )}
       </span>
       <input
         type="checkbox"

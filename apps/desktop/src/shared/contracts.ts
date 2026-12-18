@@ -339,6 +339,12 @@ export const commands = {
     author: z.string().max(500),
     publishedAt: z.number().int().min(0).max(4_102_444_800),
     caption: z.string().max(20_000).default(''),
+    /** Optional subdirectory under the download root, created when the export starts. */
+    folder: z.string().min(1).max(200).optional(),
+    /** Flat places gallery images beside other exports instead of in their own folder. */
+    galleryLayout: z.enum(['folder', 'flat']).optional(),
+    /** Groups consecutive downloads so the UI can pause or cancel them. */
+    taskId: z.string().min(1).max(100).optional(),
     videos: z
       .array(
         z
@@ -365,6 +371,11 @@ export const commands = {
       .max(200)
       .default([])
   }),
+  setDownloadTaskPaused: z.object({
+    taskId: z.string().min(1).max(100),
+    paused: z.boolean()
+  }),
+  cancelDownloadTask: z.object({ taskId: z.string().min(1).max(100) }),
   clearCache: z.object({ accountId: idSchema }),
   media: z.object({
     accountId: idSchema,
@@ -1015,6 +1026,8 @@ export interface Outputs {
   downloadSenseVoiceModel: null
   downloadVideo: { fileName: string }
   downloadWork: { fileNames: string[] }
+  setDownloadTaskPaused: null
+  cancelDownloadTask: null
   clearCache: null
   media: Media
   transcribeVideo: TranscriptionResult

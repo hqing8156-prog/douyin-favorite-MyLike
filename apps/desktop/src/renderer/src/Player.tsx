@@ -41,6 +41,7 @@ import { GalleryProgress, MediaCaption, SeekBar, SpeedMenu } from './PlayerContr
 import { PreparedVideo } from './PreparedVideo'
 import './player.css'
 import { usePlayerShortcuts } from './usePlayerShortcuts'
+import { useStageZoom } from './useStageZoom'
 import { useDanmaku } from './useDanmaku'
 import { keyLabel, type ShortcutAction } from '../../shared/preferences'
 import { FavoriteDialog } from './FavoriteDialog'
@@ -133,6 +134,7 @@ export function Player({
   const stage = useRef<HTMLElement>(null),
     video = useRef<HTMLVideoElement>(null),
     poster = useRef<HTMLImageElement>(null),
+    stillImage = useRef<HTMLImageElement>(null),
     preloadedImage = useRef<HTMLImageElement | null>(null),
     music = useRef<HTMLAudioElement>(null),
     footer = useRef<HTMLElement>(null),
@@ -356,9 +358,33 @@ export function Player({
     // The library record may carry the duration before the media element loads;
     // when neither is known yet the control stays available.
     transcriptDurationSeconds = work.durationMs ? work.durationMs / 1000 : videoDuration,
+    // Streaming sources can report an infinite duration; fall back to the
+    // duration collected into the library so the timeline stays usable.
+    displayDuration = videoDuration || (work.durationMs ? work.durationMs / 1000 : 0),
     transcriptTooShort =
       transcriptDurationSeconds > 0 && transcriptDurationSeconds <= TRANSCRIPTION_MIN_DURATION_SECONDS,
     captionPublishedAt = media?.work.publishedAt || work.publishedAt
+  // Pinch / Ctrl+wheel zoom scales the media layer (video, gallery image or
+  // article text) only; overlays and controls stay at their own size.
+  const zoomContentSize = () => {
+    if (article) return null
+    const element = video.current
+    if (element && element.videoWidth > 0 && element.videoHeight > 0)
+      return { width: element.videoWidth, height: element.videoHeight }
+    const picture = poster.current ?? stillImage.current
+    if (picture && picture.naturalWidth > 0 && picture.naturalHeight > 0)
+      return { width: picture.naturalWidth, height: picture.naturalHeight }
+    return null
+  }
+  const {
+    zoom: stageZoom,
+    resetZoom: resetStageZoom,
+    style: stageZoomStyle
+  } = useStageZoom({
+    stage,
+    contentSize: zoomContentSize,
+    resetKey: `${work.id}:${gallery ? image : 0}`
+  })
   const chapterPosition = seekPreview ?? videoTime
   const currentChapterIndex =
     media?.chapters?.reduce(
@@ -704,8 +730,9 @@ export function Player({
   ])
   const seek = (amount: number) => {
     const element = (gallery || article) && music.current ? music.current : video.current
-    if (element && Number.isFinite(element.duration))
-      element.currentTime = Math.max(0, Math.min(element.duration, element.currentTime + amount))
+    if (!element) return
+    const limit = Number.isFinite(element.duration) ? element.duration : displayDuration
+    if (limit > 0) element.currentTime = Math.max(0, Math.min(limit, element.currentTime + amount))
   }
   const seekToPending = () => {
     const element = video.current,
@@ -1026,7 +1053,7 @@ export function Player({
         </div>
       )}
       <div className="player-body" ref={playerBody}>
-        <div className="stage" data-rotation={rotation}>
+        <div className="stage" data-rotation={rotation} style={stageZoomStyle}>
           {unavailableCover && (
             <>
               <div
@@ -1205,6 +1232,7 @@ export function Player({
           {!article && !source && slide && (
             <img
               key={image}
+              ref={stillImage}
               className="gallery-image"
               src={slideImageUrl}
               alt={`图集第 ${image + 1} 张`}
@@ -1355,6 +1383,15 @@ export function Player({
                 </button>
               )}
             </div>
+          )}
+          {stageZoom > 1 && (
+            <button
+              className="stage-zoom-reset"
+              title="还原画面大小（双指捏合或 Ctrl+滚轮缩放）"
+              onClick={resetStageZoom}
+            >
+              {Math.round(stageZoom * 100)}%
+            </button>
           )}
         </div>
         {captionVisible && captionReaderOpen && (
@@ -1550,9 +1587,9 @@ export function Player({
         {!gallery && !article && (
           <SeekBar
             label="视频进度"
-            duration={videoDuration}
-            value={Math.min(seekPreview ?? videoTime, videoDuration || 1)}
-            disabled={!ready || !videoDuration}
+            duration={displayDuration}
+            value={Math.min(seekPreview ?? videoTime, displayDuration || 1)}
+            disabled={!ready || !displayDuration}
             chapters={media?.chapters}
             chapterOverview={media?.chapterOverview}
             step={preferences.seekStep}
@@ -1593,7 +1630,7 @@ export function Player({
             </button>
             {!article && (!gallery || source) && (
               <span className="player-time">
-                {clock(videoTime)} / {clock(videoDuration)}
+                {clock(videoTime)} / {clock(displayDuration)}
               </span>
             )}
             {currentChapter && !article && (!gallery || source) && (

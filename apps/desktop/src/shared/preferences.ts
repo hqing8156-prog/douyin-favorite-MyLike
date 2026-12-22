@@ -9,6 +9,7 @@ export const shortcutKeys = [
   ...'ABCDEFGHIJKLMNOPQRSTUVWXYZ'.split('').map((key) => `Key${key}` as `Key${Uppercase<string>}`),
   'BracketLeft',
   'BracketRight',
+  'Backslash',
   'Comma',
   'Period',
   'Home',
@@ -29,6 +30,9 @@ export const shortcutActions = {
   favorite: { label: '收藏 / 取消收藏（当前作品）', key: 'KeyS', group: '作品' },
   favoriteFolders: { label: '选择收藏夹（当前作品）', key: 'KeyD', group: '作品' },
   rateCycle: { label: '倍速循环（0.75x–2x）', key: 'None', group: '声音与倍速' },
+  rateDown: { label: '倍速减 0.1x', key: 'BracketLeft', group: '声音与倍速' },
+  rateUp: { label: '倍速加 0.1x', key: 'BracketRight', group: '声音与倍速' },
+  rateReset: { label: '倍速切回 1x / 恢复原倍速', key: 'Backslash', group: '声音与倍速' },
   original: { label: '查看评论', key: 'None', group: '作品' },
   queue: { label: '播放列表', key: 'KeyQ', group: '界面' },
   clean: { label: '清屏 / 退出清屏', key: 'KeyH', group: '界面' }
@@ -63,10 +67,12 @@ export const playbackPreferencesSchema = z
     /** Show the danmaku layer over videos. */
     danmaku: z.boolean().default(true),
     danmakuOpacity: z.number().min(0.2).max(1).default(0.8),
-    danmakuSize: z.enum(['small', 'medium', 'large']).default('medium'),
+    /** Danmaku font size in px. */
+    danmakuFontSize: z.number().int().min(12).max(36).default(20),
+    danmakuBold: z.boolean().default(true),
     danmakuSpeed: z.number().min(0.5).max(2).default(1),
-    /** Vertical portion of the video the danmaku occupies. */
-    danmakuRegion: z.enum(['quarter', 'half', 'full']).default('half'),
+    /** Fraction of the video height the danmaku occupies (0.1–1). */
+    danmakuRegion: z.number().min(0.1).max(1).default(0.5),
     /** Side of the player where the queue list expands. */
     queuePanelSide: z.enum(['left', 'right']).default('right'),
     seekStep: z.number().int().min(1).max(60).default(1),
@@ -104,7 +110,17 @@ export function readPlaybackPreferences(raw: unknown): PlaybackPreferences {
     shortcuts[id] = used.has(action.key) ? 'None' : action.key
     if (shortcuts[id] !== 'None') used.add(shortcuts[id])
   }
-  return playbackPreferencesSchema.parse({ ...value, shortcuts })
+  const migrated: Record<string, unknown> = { ...value }
+  // Migrate the old preset danmaku controls to slider values.
+  const legacySizes: Record<string, number> = { small: 16, medium: 20, large: 26 }
+  if (typeof value.danmakuSize === 'string' && value.danmakuSize in legacySizes) {
+    if (migrated.danmakuFontSize === undefined) migrated.danmakuFontSize = legacySizes[value.danmakuSize]
+    delete migrated.danmakuSize
+  }
+  const legacyRegions: Record<string, number> = { quarter: 0.25, half: 0.5, full: 1 }
+  if (typeof value.danmakuRegion === 'string' && value.danmakuRegion in legacyRegions)
+    migrated.danmakuRegion = legacyRegions[value.danmakuRegion]
+  return playbackPreferencesSchema.parse({ ...migrated, shortcuts })
 }
 export function keyLabel(code: string): string {
   const labels: Record<string, string> = {
@@ -116,6 +132,7 @@ export function keyLabel(code: string): string {
     ArrowDown: '↓',
     BracketLeft: '[',
     BracketRight: ']',
+    Backslash: '\\',
     Comma: ',',
     Period: '.',
     None: '不设置'
@@ -147,6 +164,15 @@ export const appPreferencesSchema = z.object({
   /** Hide the left navigation to give the library more width. */
   sidebarCollapsed: z.boolean().default(false),
   motion: z.enum(['system', 'reduce']).default('system'),
+  /**
+   * How likes/favorites/folder lists load: one page at a time, or append the next
+   * batch as the list scrolls to the bottom.
+   */
+  libraryMode: z.enum(['paged', 'scroll']).default('scroll'),
+  /** Hide works whose detail endpoint explicitly reported them as unavailable. */
+  hideUnavailableWorks: z.boolean().default(false),
+  /** Whether the unavailable filter also hides works whose cover is still cached locally. */
+  hideUnavailableIncludeCovers: z.boolean().default(true),
   deepseekApiKey: z.string().max(300).default(''),
   siliconFlowApiKey: z.string().max(300).default(''),
   senseVoiceModelPath: z.string().trim().max(500).default(''),
@@ -188,6 +214,11 @@ export const appPreferencesPatchSchema = z.object({
   rememberWindow: appPreferencesSchema.shape.rememberWindow.removeDefault().optional(),
   sidebarCollapsed: appPreferencesSchema.shape.sidebarCollapsed.removeDefault().optional(),
   motion: appPreferencesSchema.shape.motion.removeDefault().optional(),
+  libraryMode: appPreferencesSchema.shape.libraryMode.removeDefault().optional(),
+  hideUnavailableWorks: appPreferencesSchema.shape.hideUnavailableWorks.removeDefault().optional(),
+  hideUnavailableIncludeCovers: appPreferencesSchema.shape.hideUnavailableIncludeCovers
+    .removeDefault()
+    .optional(),
   deepseekApiKey: appPreferencesSchema.shape.deepseekApiKey.removeDefault().optional(),
   siliconFlowApiKey: appPreferencesSchema.shape.siliconFlowApiKey.removeDefault().optional(),
   senseVoiceModelPath: appPreferencesSchema.shape.senseVoiceModelPath.removeDefault().optional(),

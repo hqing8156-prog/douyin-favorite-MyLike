@@ -52,6 +52,12 @@ export function DataPanel({
   coverRefresh,
   durationRefresh,
   authorIdRefresh,
+  authorIdRefreshStats,
+  unavailableRefresh,
+  unavailableRefreshStats,
+  tailCheck,
+  tailCheckStats,
+  collection,
   coverCachePath,
   updateCoverCachePath,
   backupPath,
@@ -71,6 +77,12 @@ export function DataPanel({
   coverRefresh: Snapshot['coverRefresh']
   durationRefresh: Snapshot['durationRefresh']
   authorIdRefresh: Snapshot['authorIdRefresh']
+  authorIdRefreshStats: Snapshot['authorIdRefreshStats']
+  unavailableRefresh: Snapshot['unavailableRefresh']
+  unavailableRefreshStats: Snapshot['unavailableRefreshStats']
+  tailCheck: Snapshot['tailCheck']
+  tailCheckStats: Snapshot['tailCheckStats']
+  collection: Snapshot['collection']
   coverCachePath: string
   updateCoverCachePath: (path: string) => void
   backupPath: string
@@ -100,6 +112,17 @@ export function DataPanel({
     [stoppingAuthorIdSync, setStoppingAuthorIdSync] = useState(false),
     [authorIdSyncResult, setAuthorIdSyncResult] = useState(''),
     [authorIdSyncError, setAuthorIdSyncError] = useState(''),
+    [refreshingUnavailable, setRefreshingUnavailable] = useState(false),
+    [stoppingUnavailable, setStoppingUnavailable] = useState(false),
+    [unavailableResult, setUnavailableResult] = useState(''),
+    [unavailableError, setUnavailableError] = useState(''),
+    [startingLikeOrder, setStartingLikeOrder] = useState(false),
+    [stoppingLikeOrder, setStoppingLikeOrder] = useState(false),
+    [likeOrderError, setLikeOrderError] = useState(''),
+    [startingTailCheck, setStartingTailCheck] = useState(false),
+    [stoppingTailCheck, setStoppingTailCheck] = useState(false),
+    [tailCheckResult, setTailCheckResult] = useState(''),
+    [tailCheckError, setTailCheckError] = useState(''),
     [clearingCache, setClearingCache] = useState<'cover' | 'media' | 'all' | null>(null)
   const sequence = useRef(0)
   const refresh = async () => {
@@ -142,9 +165,41 @@ export function DataPanel({
     const timer = setTimeout(() => setAuthorIdSyncResult(''), 10000)
     return () => clearTimeout(timer)
   }, [authorIdSyncResult])
+  useEffect(() => {
+    if (!unavailableResult) return
+    const timer = setTimeout(() => setUnavailableResult(''), 10000)
+    return () => clearTimeout(timer)
+  }, [unavailableResult])
+  useEffect(() => {
+    if (!tailCheckResult) return
+    const timer = setTimeout(() => setTailCheckResult(''), 10000)
+    return () => clearTimeout(timer)
+  }, [tailCheckResult])
+  useEffect(() => {
+    void refresh()
+  }, [collection?.status, collection?.mode])
+  const likeOrderRunning =
+    collection?.status === 'running' && collection?.mode === 'full' && collection?.origin === 'like-order'
   const coverPausedVisible = useAutoDismiss(pausedKey(coverRefresh))
   const durationPausedVisible = useAutoDismiss(pausedKey(durationRefresh))
   const authorPausedVisible = useAutoDismiss(pausedKey(authorIdRefresh))
+  const unavailablePausedVisible = useAutoDismiss(pausedKey(unavailableRefresh))
+  const tailCheckPausedVisible = useAutoDismiss(pausedKey(tailCheck))
+  const [showAuthorStatsEmpty, setShowAuthorStatsEmpty] = useState(false)
+  const previousAuthorStatsTotal = useRef<number | null>(null)
+  useEffect(() => {
+    const total = authorIdRefreshStats?.total ?? null
+    const previous = previousAuthorStatsTotal.current
+    previousAuthorStatsTotal.current = total
+    if (total !== 0) {
+      setShowAuthorStatsEmpty(false)
+      return
+    }
+    if (previous === null || previous === 0) return
+    setShowAuthorStatsEmpty(true)
+    const timer = setTimeout(() => setShowAuthorStatsEmpty(false), 10000)
+    return () => clearTimeout(timer)
+  }, [authorIdRefreshStats?.total])
   const openCacheFolder = (kind: 'cover' | 'media') =>
     void perform(kind === 'cover' ? '打开封面缓存文件夹' : '打开媒体缓存文件夹', () =>
       call(window.mylike.invoke('openCacheFolder', { kind }))
@@ -199,21 +254,84 @@ export function DataPanel({
           : syncingDurations
             ? '正在准备同步任务…'
             : '')
+  const authorStatsText = !authorIdRefreshStats
+    ? ''
+    : authorIdRefreshStats.total === 0
+      ? showAuthorStatsEmpty
+        ? '当前没有需要补全详情的成功采集作品（已排除不可见作品）。'
+        : ''
+      : `当前待补全 ${authorIdRefreshStats.total} 条（已排除不可见作品）：缺作者 ID ${authorIdRefreshStats.authorId} 条，缺封面 ${authorIdRefreshStats.cover} 条，缺视频时长 ${authorIdRefreshStats.duration} 条，缺点赞量 ${authorIdRefreshStats.diggCount} 条；同一条作品可能同时缺少多项。`
+  const authorProgress = authorIdRefresh
+    ? `已处理 ${authorIdRefresh.current}/${authorIdRefresh.total} 条，已更新 ${authorIdRefresh.updated} 条，失败 ${authorIdRefresh.failed} 条`
+    : ''
   const authorStatus =
     authorIdRefresh?.status === 'running'
-      ? `当前还有 ${Math.max(0, authorIdRefresh.total - authorIdRefresh.current) + authorIdRefresh.failed} 条成功采集的作品未补全详情，其中 ${authorIdRefresh.failed} 条因详情读取失败。${authorIdRefresh.stopping ? '正在停止。' : ''}`
+      ? `正在补全作者 ID：${authorProgress}${authorIdRefresh.stopping ? '正在停止。' : ''}`
       : authorIdSyncResult ||
         (authorIdRefresh && authorPausedVisible
           ? authorIdRefresh.pauseReason === 'verification'
-            ? `抖音要求登录或验证；当前还有 ${Math.max(0, authorIdRefresh.total - authorIdRefresh.current) + authorIdRefresh.failed} 条成功采集的作品未补全详情，其中 ${authorIdRefresh.failed} 条因详情读取失败。`
+            ? `抖音要求登录或验证；任务已暂停：${authorProgress}。`
             : authorIdRefresh.pauseReason === 'limited'
-              ? `抖音暂时限制详情读取；当前还有 ${Math.max(0, authorIdRefresh.total - authorIdRefresh.current) + authorIdRefresh.failed} 条成功采集的作品未补全详情，其中 ${authorIdRefresh.failed} 条因详情读取失败。`
+              ? `抖音暂时限制详情读取；任务已暂停：${authorProgress}。`
               : authorIdRefresh.pauseReason === 'manual'
-                ? `已手动停止；当前还有 ${Math.max(0, authorIdRefresh.total - authorIdRefresh.current) + authorIdRefresh.failed} 条成功采集的作品未补全详情，其中 ${authorIdRefresh.failed} 条因详情读取失败。`
-                : `应用中断，任务已暂停；当前还有 ${Math.max(0, authorIdRefresh.total - authorIdRefresh.current) + authorIdRefresh.failed} 条成功采集的作品未补全详情，其中 ${authorIdRefresh.failed} 条因详情读取失败。`
+                ? `已手动停止：${authorProgress}。`
+                : `应用中断，任务已暂停：${authorProgress}。`
           : syncingAuthorIds
             ? '正在准备作者 ID 补全任务…'
             : '')
+  const authorOutput = authorStatus || authorStatsText
+  const unavailableStatsText = !unavailableRefreshStats
+    ? ''
+    : unavailableRefreshStats.total === 0
+      ? '当前没有标记为不可见的作品。'
+      : `当前有 ${unavailableRefreshStats.total} 条标记为不可见的作品（详情接口曾确认已删除、仅作者可见或下架）。`
+  const unavailableSummary = unavailableRefresh
+    ? `已检测 ${unavailableRefresh.current}/${unavailableRefresh.total} 条，恢复可见 ${unavailableRefresh.updated} 条，仍不可见 ${unavailableRefresh.stillUnavailable} 条，失败 ${unavailableRefresh.failed} 条。`
+    : ''
+  const unavailableStatus =
+    unavailableRefresh?.status === 'running'
+      ? `正在复检不可见作品：${unavailableSummary}${unavailableRefresh.stopping ? '正在停止。' : ''}`
+      : unavailableResult ||
+        (unavailableRefresh && unavailablePausedVisible
+          ? unavailableRefresh.pauseReason === 'verification'
+            ? `抖音要求登录或验证；${unavailableSummary}`
+            : unavailableRefresh.pauseReason === 'limited'
+              ? `抖音暂时限制详情读取；${unavailableSummary}`
+              : unavailableRefresh.pauseReason === 'manual'
+                ? `已手动停止；${unavailableSummary}`
+                : `应用中断，任务已暂停；${unavailableSummary}`
+          : refreshingUnavailable
+            ? '正在准备不可见作品复检任务…'
+            : '')
+  const tailStatsText = !tailCheckStats
+    ? ''
+    : tailCheckStats.total === 0
+      ? ''
+      : `当前有 ${tailCheckStats.total} 条无点赞顺序的可见作品待检查。`
+  const tailCheckSummary = tailCheck
+    ? `已检查 ${tailCheck.current}/${tailCheck.total} 条，确认不可见 ${tailCheck.unavailable} 条，失败 ${tailCheck.failed} 条。`
+    : ''
+  const tailCheckStatus =
+    tailCheck?.status === 'running'
+      ? `正在检查队尾作品：${tailCheckSummary}${tailCheck.stopping ? '正在停止。' : ''}`
+      : tailCheckResult ||
+        (tailCheck && tailCheckPausedVisible
+          ? tailCheck.pauseReason === 'verification'
+            ? `抖音要求登录或验证；${tailCheckSummary}`
+            : tailCheck.pauseReason === 'limited'
+              ? `抖音暂时限制详情读取；${tailCheckSummary}`
+              : tailCheck.pauseReason === 'manual'
+                ? `已手动停止；${tailCheckSummary}`
+                : `应用中断，任务已暂停；${tailCheckSummary}`
+          : startingTailCheck
+            ? '正在准备队尾作品检查任务…'
+            : '')
+  const likeOrderStatus = likeOrderRunning
+    ? `正在从头读取抖音喜欢列表补齐点赞顺序：已读取 ${collection?.pages ?? 0} 页，已扫描 ${collection?.received ?? 0} 条，已收录 ${collection?.added ?? 0} 条新作品。`
+    : info?.unfillableLikes
+      ? `完整遍历后仍有 ${info.unfillableLikes} 条作品无法补齐点赞顺序，它们已不再计入待补齐统计，可随时点击按钮手动再次补齐。`
+      : ''
+  const tailOutput = likeOrderRunning ? likeOrderStatus : tailCheckStatus || tailStatsText || likeOrderStatus
   const backupBlock = (
     <>
       <h2>数据与备份</h2>
@@ -508,7 +626,10 @@ export function DataPanel({
                   syncingDurations ||
                   durationRefresh?.status === 'running' ||
                   syncingAuthorIds ||
-                  authorIdRefresh?.status === 'running'
+                  authorIdRefresh?.status === 'running' ||
+                  refreshingUnavailable ||
+                  unavailableRefresh?.status === 'running' ||
+                  tailCheck?.status === 'running'
                 }
                 onClick={() => {
                   if (!accountId || fetchingCovers) return
@@ -529,11 +650,7 @@ export function DataPanel({
                     .finally(() => setFetchingCovers(false))
                 }}
               >
-                {fetchingCovers || coverRefresh?.status === 'running'
-                  ? '正在获取封面…'
-                  : coverRefresh?.status === 'paused'
-                    ? '继续获取缺失封面'
-                    : '获取缺失封面'}
+                {fetchingCovers || coverRefresh?.status === 'running' ? '正在补齐…' : '获取缺失封面'}
               </button>
               {(fetchingCovers || coverRefresh?.status === 'running') && (
                 <button
@@ -571,9 +688,9 @@ export function DataPanel({
               <h3>同步视频时长</h3>
               <p
                 className="settings-description"
-                title="仅处理成功采集且缺少时长的视频（不含图集和文字），约每秒读取一条详情。"
+                title="仅处理成功采集且缺少时长的视频（不含图集和文字），已排除不可见作品，约每秒读取一条详情。"
               >
-                仅处理成功采集且缺少时长的视频（不含图集和文字），约每秒读取一条详情。
+                仅处理成功采集且缺少时长的视频（不含图集和文字），已排除不可见作品，约每秒读取一条详情。
               </p>
             </div>
             <div className="panel-actions">
@@ -597,7 +714,10 @@ export function DataPanel({
                   durationRefresh?.status === 'running' ||
                   coverRefresh?.status === 'running' ||
                   syncingAuthorIds ||
-                  authorIdRefresh?.status === 'running'
+                  authorIdRefresh?.status === 'running' ||
+                  refreshingUnavailable ||
+                  unavailableRefresh?.status === 'running' ||
+                  tailCheck?.status === 'running'
                 }
                 onClick={() => {
                   if (!accountId || syncingDurations) return
@@ -618,11 +738,7 @@ export function DataPanel({
                     .finally(() => setSyncingDurations(false))
                 }}
               >
-                {syncingDurations || durationRefresh?.status === 'running'
-                  ? '正在同步视频时长…'
-                  : durationRefresh
-                    ? '继续同步时长'
-                    : '同步视频时长'}
+                {syncingDurations || durationRefresh?.status === 'running' ? '正在同步…' : '同步视频时长'}
               </button>
               {(syncingDurations || durationRefresh?.status === 'running') && (
                 <button
@@ -659,13 +775,13 @@ export function DataPanel({
         <section className="data-maintenance">
           <div className="data-maintenance-main">
             <div className="data-maintenance-copy">
-              <h3>补全缺失作者 ID</h3>
+              <h3>补全作者 ID</h3>
               <p
                 className="settings-description"
-                title="扫描当前账号喜欢与收藏中作者 ID 缺失或无效、以及缺少封面或时长的作品，逐条读取详情，顺带补齐作者 ID、封面、视频时长和主页链接。"
+                title="扫描当前账号喜欢与收藏中作者 ID 缺失或无效、以及缺少封面、时长或点赞量的作品，逐条读取详情，补全作者 ID，也可补齐封面、视频时长、点赞量和主页链接。"
               >
-                扫描当前账号喜欢与收藏中作者 ID 缺失或无效、以及缺少封面或时长的作品，
-                逐条读取详情，顺带补齐作者 ID、封面、视频时长和主页链接。
+                扫描当前账号喜欢与收藏中作者 ID 缺失或无效、以及缺少封面、时长或点赞量的作品，
+                逐条读取详情，补全作者 ID，也可补齐封面、视频时长、点赞量和主页链接。
               </p>
             </div>
             <div className="panel-actions">
@@ -688,7 +804,10 @@ export function DataPanel({
                   syncingAuthorIds ||
                   authorIdRefresh?.status === 'running' ||
                   coverRefresh?.status === 'running' ||
-                  durationRefresh?.status === 'running'
+                  durationRefresh?.status === 'running' ||
+                  refreshingUnavailable ||
+                  unavailableRefresh?.status === 'running' ||
+                  tailCheck?.status === 'running'
                 }
                 onClick={() => {
                   if (!accountId || syncingAuthorIds) return
@@ -698,9 +817,9 @@ export function DataPanel({
                   void call(window.mylike.invoke('syncMissingAuthorIds', { accountId }))
                     .then((result) => {
                       setAuthorIdSyncResult(
-                        result.deferred + result.failed === 0
-                          ? '没有需要补全详情的成功采集作品。'
-                          : `${result.stopped ? '已手动停止；' : result.needsVerification ? '抖音要求登录或验证；' : result.deferred ? '抖音暂时限制详情读取；' : ''}当前还有 ${result.deferred + result.failed} 条成功采集的作品未补全详情，其中 ${result.deferred} 条待处理，${result.failed} 条失败（${formatMaintenanceFailureReasons(result.failureReasons)}）。`
+                        result.total === 0
+                          ? ''
+                          : `${result.stopped ? '已手动停止；' : result.needsVerification ? '抖音要求登录或验证；' : result.deferred ? '抖音暂时限制详情读取；' : '补全完成；'}本次共处理 ${result.total} 条，更新 ${result.updated} 条，失败 ${result.failed} 条${result.failed ? `（${formatMaintenanceFailureReasons(result.failureReasons)}）` : ''}${result.deferred ? `，还有 ${result.deferred} 条待处理` : ''}。`
                       )
                     })
                     .catch((cause) =>
@@ -709,11 +828,7 @@ export function DataPanel({
                     .finally(() => setSyncingAuthorIds(false))
                 }}
               >
-                {syncingAuthorIds || authorIdRefresh?.status === 'running'
-                  ? '正在补全作者 ID…'
-                  : authorIdRefresh
-                    ? '继续补全 ID'
-                    : '补全缺失作者 ID'}
+                {syncingAuthorIds || authorIdRefresh?.status === 'running' ? '正在补全…' : '补全作者 ID'}
               </button>
               {(syncingAuthorIds || authorIdRefresh?.status === 'running') && (
                 <button
@@ -736,14 +851,263 @@ export function DataPanel({
               )}
             </div>
           </div>
-          {authorStatus && (
-            <p className="settings-description" role="status" title={authorStatus}>
-              {authorStatus}
+          {authorOutput && (
+            <p className="settings-description" role="status" title={authorOutput}>
+              {authorOutput}
             </p>
           )}
           {authorIdSyncError && (
             <p className="task-error" role="alert">
               {authorIdSyncError}
+            </p>
+          )}
+        </section>
+        <section className="data-maintenance">
+          <div className="data-maintenance-main">
+            <div className="data-maintenance-copy">
+              <h3>补齐点赞顺序</h3>
+              <p
+                className="settings-description"
+                title="从头读取抖音喜欢列表，补齐缺失的点赞顺序；完整遍历后仍无法补齐的作品会从待补齐统计中剔除。"
+              >
+                从头读取抖音喜欢列表，补齐缺失的点赞顺序；完整遍历后仍无法补齐的作品会从待补齐统计中剔除，可在这里随时手动再次补齐。
+              </p>
+            </div>
+            <div className="panel-actions panel-actions-split">
+              <button
+                className="icon-button"
+                title="用记事本打开点赞顺序日志"
+                aria-label="用记事本打开点赞顺序日志"
+                onClick={() =>
+                  void perform('打开点赞顺序日志', () =>
+                    call(window.mylike.invoke('openLogFile', { name: 'like-order' }))
+                  )
+                }
+              >
+                <FileText size={16} />
+              </button>
+              <button
+                className="data-maintenance-primary"
+                disabled={
+                  !accountId ||
+                  startingLikeOrder ||
+                  likeOrderRunning ||
+                  collection?.status === 'running' ||
+                  coverRefresh?.status === 'running' ||
+                  durationRefresh?.status === 'running' ||
+                  authorIdRefresh?.status === 'running' ||
+                  refreshingUnavailable ||
+                  unavailableRefresh?.status === 'running' ||
+                  tailCheck?.status === 'running'
+                }
+                onClick={() => {
+                  if (!accountId || startingLikeOrder || likeOrderRunning) return
+                  setStartingLikeOrder(true)
+                  setLikeOrderError('')
+                  setTailCheckResult('')
+                  setTailCheckError('')
+                  void perform('补齐点赞顺序', () =>
+                    call(window.mylike.invoke('collectionStart', { accountId, mode: 'like-order' }))
+                  )
+                    .then((ok) => {
+                      if (ok) void refresh()
+                    })
+                    .finally(() => setStartingLikeOrder(false))
+                }}
+              >
+                {likeOrderRunning || startingLikeOrder ? '正在补齐…' : '补齐点赞顺序'}
+              </button>
+              {likeOrderRunning && (
+                <button
+                  disabled={!accountId || stoppingLikeOrder}
+                  onClick={() => {
+                    if (!accountId || stoppingLikeOrder) return
+                    setStoppingLikeOrder(true)
+                    setLikeOrderError('')
+                    void perform('停止补齐点赞顺序', () =>
+                      call(
+                        window.mylike.invoke('collectionAction', {
+                          accountId,
+                          source: 'likes',
+                          action: 'stop'
+                        })
+                      )
+                    )
+                      .catch((cause) =>
+                        setLikeOrderError(cause instanceof Error ? cause.message : '停止补齐点赞顺序失败。')
+                      )
+                      .finally(() => setStoppingLikeOrder(false))
+                  }}
+                >
+                  {stoppingLikeOrder ? '正在停止…' : '停止补齐'}
+                </button>
+              )}
+              <button
+                className="data-maintenance-primary"
+                disabled={
+                  !accountId ||
+                  startingTailCheck ||
+                  tailCheck?.status === 'running' ||
+                  collection?.status === 'running' ||
+                  coverRefresh?.status === 'running' ||
+                  durationRefresh?.status === 'running' ||
+                  authorIdRefresh?.status === 'running' ||
+                  refreshingUnavailable ||
+                  unavailableRefresh?.status === 'running'
+                }
+                onClick={() => {
+                  if (!accountId || startingTailCheck) return
+                  setStartingTailCheck(true)
+                  setTailCheckResult('')
+                  setTailCheckError('')
+                  void call(window.mylike.invoke('startTailCheck', { accountId }))
+                    .then((result) => {
+                      setTailCheckResult(
+                        result.total === 0
+                          ? '没有待检查的无点赞顺序可见作品。'
+                          : `${result.stopped ? '已手动停止；' : result.needsVerification ? '抖音要求登录或验证；' : result.deferred ? '抖音暂时限制详情读取；' : ''}已检测 ${result.total - result.deferred} 条：确认不可见 ${result.unavailable} 条，失败 ${result.failed} 条（${formatMaintenanceFailureReasons(result.failureReasons)}）。`
+                      )
+                    })
+                    .catch((cause) =>
+                      setTailCheckError(cause instanceof Error ? cause.message : '队尾作品检查未完成。')
+                    )
+                    .finally(() => setStartingTailCheck(false))
+                }}
+              >
+                {startingTailCheck || tailCheck?.status === 'running'
+                  ? '正在检查…'
+                  : tailCheck?.status === 'paused'
+                    ? '继续检查队尾作品'
+                    : '检查队尾作品'}
+              </button>
+              {tailCheck?.status === 'running' && (
+                <button
+                  disabled={!accountId || stoppingTailCheck}
+                  onClick={() => {
+                    if (!accountId || stoppingTailCheck) return
+                    setStoppingTailCheck(true)
+                    setTailCheckError('')
+                    void call(window.mylike.invoke('stopTailCheck', { accountId }))
+                      .catch((cause) =>
+                        setTailCheckError(cause instanceof Error ? cause.message : '停止队尾作品检查失败。')
+                      )
+                      .finally(() => setStoppingTailCheck(false))
+                  }}
+                >
+                  {stoppingTailCheck ? '正在停止…' : '停止检查'}
+                </button>
+              )}
+            </div>
+          </div>
+          {tailOutput && (
+            <p className="settings-description" role="status" title={tailOutput}>
+              {tailOutput}
+            </p>
+          )}
+          {likeOrderError && (
+            <p className="task-error" role="alert">
+              {likeOrderError}
+            </p>
+          )}
+          {tailCheckError && (
+            <p className="task-error" role="alert">
+              {tailCheckError}
+            </p>
+          )}
+        </section>
+        <section className="data-maintenance">
+          <div className="data-maintenance-main">
+            <div className="data-maintenance-copy">
+              <h3>复检不可见</h3>
+              <p
+                className="settings-description"
+                title="逐条读取已标记为不可见作品的详情，确认是否恢复可见；恢复可见的作品会清除不可见标记、补全详情并重新导入列表，仍不可见的保留标记。"
+              >
+                逐条读取已标记为不可见作品的详情，确认是否恢复可见；恢复可见的作品会清除不可见标记、补全详情并重新导入列表，仍不可见的保留标记。
+              </p>
+              {unavailableStatsText && (
+                <p className="settings-description" title={unavailableStatsText}>
+                  {unavailableStatsText}
+                </p>
+              )}
+            </div>
+            <div className="panel-actions">
+              <button
+                className="icon-button"
+                title="用记事本打开不可见作品复检日志"
+                aria-label="用记事本打开不可见作品复检日志"
+                onClick={() =>
+                  void perform('打开不可见作品复检日志', () =>
+                    call(window.mylike.invoke('openLogFile', { name: 'unavailable-refresh' }))
+                  )
+                }
+              >
+                <FileText size={16} />
+              </button>
+              <button
+                className="data-maintenance-primary"
+                disabled={
+                  !accountId ||
+                  refreshingUnavailable ||
+                  unavailableRefresh?.status === 'running' ||
+                  coverRefresh?.status === 'running' ||
+                  durationRefresh?.status === 'running' ||
+                  syncingAuthorIds ||
+                  authorIdRefresh?.status === 'running' ||
+                  tailCheck?.status === 'running'
+                }
+                onClick={() => {
+                  if (!accountId || refreshingUnavailable) return
+                  setRefreshingUnavailable(true)
+                  setUnavailableResult('')
+                  setUnavailableError('')
+                  void call(window.mylike.invoke('refreshUnavailable', { accountId }))
+                    .then((result) => {
+                      setUnavailableResult(
+                        result.total === 0
+                          ? '没有标记为不可见的作品。'
+                          : `${result.stopped ? '已手动停止；' : result.needsVerification ? '抖音要求登录或验证；' : result.deferred ? '抖音暂时限制详情读取；' : ''}已检测 ${result.total - result.deferred} 条：恢复可见 ${result.updated} 条，仍不可见 ${result.stillUnavailable} 条，失败 ${result.failed} 条（${formatMaintenanceFailureReasons(result.failureReasons)}）。`
+                      )
+                    })
+                    .catch((cause) =>
+                      setUnavailableError(cause instanceof Error ? cause.message : '不可见作品复检未完成。')
+                    )
+                    .finally(() => setRefreshingUnavailable(false))
+                }}
+              >
+                {refreshingUnavailable || unavailableRefresh?.status === 'running'
+                  ? '正在复检…'
+                  : '复检不可见'}
+              </button>
+              {(refreshingUnavailable || unavailableRefresh?.status === 'running') && (
+                <button
+                  disabled={!accountId || stoppingUnavailable}
+                  onClick={() => {
+                    if (!accountId || stoppingUnavailable) return
+                    setStoppingUnavailable(true)
+                    setUnavailableError('')
+                    void call(window.mylike.invoke('stopUnavailableRefresh', { accountId }))
+                      .catch((cause) =>
+                        setUnavailableError(
+                          cause instanceof Error ? cause.message : '停止不可见作品复检失败。'
+                        )
+                      )
+                      .finally(() => setStoppingUnavailable(false))
+                  }}
+                >
+                  {stoppingUnavailable ? '正在停止…' : '停止复检'}
+                </button>
+              )}
+            </div>
+          </div>
+          {unavailableStatus && (
+            <p className="settings-description" role="status" title={unavailableStatus}>
+              {unavailableStatus}
+            </p>
+          )}
+          {unavailableError && (
+            <p className="task-error" role="alert">
+              {unavailableError}
             </p>
           )}
         </section>

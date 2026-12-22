@@ -763,6 +763,7 @@ export class AiClassifier {
         year: null,
         month: null,
         sort: 'collected',
+        direction: 'desc',
         offset,
         limit: 120
       })

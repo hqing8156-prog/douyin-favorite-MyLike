@@ -364,6 +364,7 @@ it('creates private AI folders and records the same work in each assigned folder
         year: null,
         month: null,
         sort: 'collected',
+        direction: 'desc',
         offset: 0,
         limit: 60
       })
@@ -380,6 +381,7 @@ it('creates private AI folders and records the same work in each assigned folder
         year: null,
         month: null,
         sort: 'collected',
+        direction: 'desc',
         offset: 0,
         limit: 60
       })
@@ -497,6 +499,7 @@ it('creates private AI folders and records the same work in each assigned folder
         year: null,
         month: null,
         sort: 'collected',
+        direction: 'desc',
         offset: 0,
         limit: 60
       })

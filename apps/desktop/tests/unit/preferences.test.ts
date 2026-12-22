@@ -87,7 +87,7 @@ it('adds clean screen to the focused shortcuts, upgrades defaults and preserves 
       sidebar: 'KeyB'
     }
   })
-  expect(Object.keys(value.shortcuts)).toHaveLength(15)
+  expect(Object.keys(value.shortcuts)).toHaveLength(18)
   expect(value.shortcuts).toMatchObject({
     previous: 'ArrowUp',
     next: 'ArrowDown',
@@ -96,6 +96,9 @@ it('adds clean screen to the focused shortcuts, upgrades defaults and preserves 
     original: 'None',
     unlike: 'KeyZ',
     rateCycle: 'None',
+    rateDown: 'BracketLeft',
+    rateUp: 'BracketRight',
+    rateReset: 'Backslash',
     clean: 'KeyH',
     favorite: 'KeyS'
   })
@@ -131,6 +134,9 @@ it('keeps panel visibility and queue side preferences off/right by default and a
 })
 it('persists application and playback preferences across restart without changing account data', () => {
   expect(appPreferencesSchema.parse({}).downloadPath).toBe('')
+  expect(appPreferencesSchema.parse({}).libraryMode).toBe('scroll')
+  expect(appPreferencesSchema.parse({ libraryMode: 'paged' }).libraryMode).toBe('paged')
+  expect(() => appPreferencesSchema.parse({ libraryMode: 'unknown' })).toThrow()
   const { store, file } = setup()
   store.call('createAccount', { id: 'a', name: 'A' })
   store.call('appPreferences', {
@@ -163,6 +169,9 @@ it('persists application and playback preferences across restart without changin
     motion: 'reduce',
     rememberWindow: false,
     sidebarCollapsed: false,
+    libraryMode: 'scroll',
+    hideUnavailableWorks: false,
+    hideUnavailableIncludeCovers: true,
     deepseekApiKey: '',
     siliconFlowApiKey: '',
     aiVideoInspection: true,
@@ -219,7 +228,7 @@ it('keeps remembered windows reachable after monitor removal and rejects non-fin
     { x: 0, y: 0, width: 1920, height: 1040, maximized: true }
   )
   expect(restoreWindowState({ x: 20, y: 20, width: 100, height: 100, maximized: false }, area)).toMatchObject(
-    { width: 920, height: 640 }
+    { width: 800, height: 640 }
   )
   expect(restoreWindowState({ x: NaN, y: 0, width: 1200, height: 800, maximized: false }, area)).toBeNull()
   expect(

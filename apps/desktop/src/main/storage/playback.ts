@@ -4,10 +4,12 @@ import { playbackPreferencesSchema, type Filter, type QueueState, type Work } fr
 import { readPlaybackPreferences } from '../../shared/preferences'
 import type { Inputs, Replies } from './protocol'
 import { AppError } from '../errors'
+import { ensureLikedFallback, likedOrderJoin } from './liked-order'
 
 type Method =
   | 'queueState'
   | 'queueCreate'
+  | 'queueMode'
   | 'queueResume'
   | 'queueMove'
   | 'queueProgress'
@@ -107,20 +109,82 @@ export class PlaybackStore {
             .map((row) => String(row.id))
         } else {
           const table = input.source.source === 'favorites' ? 'saved_items' : 'account_items'
+          const liked = input.source.sort === 'liked'
+          if (liked) ensureLikedFallback(this.db, input.accountId)
           const find = this.db.prepare(
-            `SELECT w.id,w.publishedAt,a.firstSeen FROM works w JOIN ${table} a ON a.workId=w.id WHERE a.accountId=? AND w.id=?`
+            `SELECT w.id,w.publishedAt,w.diggCount,w.durationMs,a.firstSeen${liked ? ',k.anchorRank,k.side,k.basis,k.timeValue' : ''} FROM works w JOIN ${table} a ON a.workId=w.id ${liked ? likedOrderJoin : ''} WHERE a.accountId=? AND w.id=?`
           )
           const rows = [...new Set<string>(input.source.ids)].map((id) => {
             const row = find.get(input.accountId, id)
             if (!row) throw new AppError('WORK_NOT_FOUND', '部分条目已不在当前账号列表，请刷新选择。')
-            return row as { id: string; publishedAt: number; firstSeen: number }
+            return row as {
+              id: string
+              publishedAt: number
+              diggCount?: number | null
+              durationMs?: number | null
+              firstSeen: number
+              anchorRank?: number | null
+              side?: number | null
+              basis?: number | null
+              timeValue?: number | null
+            }
           })
-          rows.sort(
-            (a, b) =>
-              (input.source.sort === 'collected'
-                ? b.firstSeen - a.firstSeen
-                : b.publishedAt - a.publishedAt) || (a.id < b.id ? 1 : a.id > b.id ? -1 : 0)
-          )
+          const asc = input.source.direction === 'asc'
+          // `desc` puts larger values first, so its comparator sign is negated.
+          const dir = asc ? 1 : -1
+          // Missing values (unknown like count, unranked likes) stay last in both directions.
+          const byValue = (x: number | null | undefined, y: number | null | undefined) => {
+            if (x === null || x === undefined) return y === null || y === undefined ? 0 : 1
+            if (y === null || y === undefined) return -1
+            return (x - y) * dir
+          }
+          /**
+           * Mirrors `likedOrderSort`: anchor rank, side, basis and time value
+           * form the fallback key written by `ensureLikedFallback`; ascending
+           * simply reverses the descending comparison.
+           */
+          const byLikedDesc = (
+            a: {
+              anchorRank?: number | null
+              side?: number | null
+              basis?: number | null
+              timeValue?: number | null
+              id: string
+            },
+            b: {
+              anchorRank?: number | null
+              side?: number | null
+              basis?: number | null
+              timeValue?: number | null
+              id: string
+            }
+          ) => {
+            const rank = (a.anchorRank ?? 0) - (b.anchorRank ?? 0)
+            if (rank) return rank
+            const side = (a.side ?? 0) - (b.side ?? 0)
+            if (side) return side
+            const basis = (a.basis ?? 0) - (b.basis ?? 0)
+            if (basis) return basis
+            const time = (b.timeValue ?? 0) - (a.timeValue ?? 0)
+            if (time) return time
+            return a.id < b.id ? 1 : a.id > b.id ? -1 : 0
+          }
+          rows.sort((a, b) => {
+            if (liked) {
+              const order = byLikedDesc(a, b)
+              if (order) return asc ? -order : order
+            }
+            const primary =
+              input.source.sort === 'digg'
+                ? byValue(a.diggCount, b.diggCount)
+                : input.source.sort === 'collected'
+                  ? byValue(a.firstSeen, b.firstSeen)
+                  : input.source.sort === 'duration'
+                    ? byValue(a.durationMs || null, b.durationMs || null)
+                    : byValue(a.publishedAt, b.publishedAt)
+            if (primary) return primary
+            return (a.id < b.id ? 1 : a.id > b.id ? -1 : 0) * -dir
+          })
           ids = rows.map((row) => row.id)
         }
         if (!ids.length) throw new AppError('EMPTY_QUEUE', '当前范围没有可播放的条目。')
@@ -137,6 +201,8 @@ export class PlaybackStore {
             ids.splice(ids.indexOf(input.startWorkId), 1)
             ids.unshift(input.startWorkId)
           }
+        } else if (input.mode === 'reverse') {
+          ids.reverse()
         }
         const id = randomUUID(),
           index = input.startWorkId ? ids.indexOf(input.startWorkId) : 0
@@ -156,12 +222,44 @@ export class PlaybackStore {
               ? (input.source.filter.source ?? 'likes')
               : (input.source.source ?? 'likes')
           )
-        const insert = this.db.prepare('INSERT INTO playback_items VALUES(?,?,?)')
-        ids.forEach((workId, index) => insert.run(id, index, workId))
+        const insert = this.db.prepare(
+          'INSERT INTO playback_items(queueId,position,workId,basePosition) VALUES(?,?,?,?)'
+        )
+        ids.forEach((workId, index) => insert.run(id, index, workId, index))
         this.db.exec(
           'DELETE FROM works WHERE NOT EXISTS(SELECT 1 FROM account_items a WHERE a.workId=works.id) AND NOT EXISTS(SELECT 1 FROM playback_items q WHERE q.workId=works.id) AND NOT EXISTS(SELECT 1 FROM saved_items s WHERE s.workId=works.id)'
         )
         return this.state(this.row(input.accountId, id))
+      })
+    if (method === 'queueMode')
+      return this.transaction(() => {
+        const row = this.row(input.accountId, input.queueId)
+        if (row.mode === input.mode) return this.state(row)
+        const items = this.db
+          .prepare('SELECT workId,basePosition FROM playback_items WHERE queueId=? ORDER BY position')
+          .all(row.id) as { workId: string; basePosition: number }[]
+        const currentWorkId = items[row.currentIndex]?.workId
+        const order = [...items].sort((a, b) => a.basePosition - b.basePosition)
+        if (input.mode === 'reverse') order.reverse()
+        else if (input.mode === 'shuffle') {
+          for (let i = order.length - 1; i > 0; i--) {
+            const j = randomInt(i + 1)
+            ;[order[i], order[j]] = [order[j]!, order[i]!]
+          }
+        }
+        // Park every position on a negative value first so the rewrite never
+        // collides with playback_items' (queueId, position) primary key.
+        this.db.prepare('UPDATE playback_items SET position=-position-1 WHERE queueId=?').run(row.id)
+        const place = this.db.prepare('UPDATE playback_items SET position=? WHERE queueId=? AND workId=?')
+        order.forEach((item, index) => place.run(index, row.id, item.workId))
+        const index = Math.max(
+          0,
+          currentWorkId ? order.findIndex((item) => item.workId === currentWorkId) : 0
+        )
+        this.db
+          .prepare('UPDATE playback_queues SET mode=?,currentIndex=?,updatedAt=? WHERE id=?')
+          .run(input.mode, index, Date.now(), row.id)
+        return this.state(this.row(input.accountId, row.id))
       })
     if (method === 'queueItems') {
       const row = this.row(input.accountId, input.queueId)

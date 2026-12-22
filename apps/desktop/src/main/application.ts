@@ -2,9 +2,9 @@ import { HealthMonitor } from './health'
 import type { HealthSnapshot } from '../shared/health'
 import { FavoritesService } from './favorites'
 import { FavoriteActions } from './favorite-actions'
-import { app, dialog, net, shell, clipboard, type BrowserWindow } from 'electron'
+import { app, dialog, nativeImage, net, shell, clipboard, type BrowserWindow } from 'electron'
 import { join, resolve } from 'node:path'
-import { mkdir } from 'node:fs/promises'
+import { mkdir, stat, writeFile } from 'node:fs/promises'
 import { randomUUID } from 'node:crypto'
 import { WRITEBACK_BATCH_LIMIT } from '../shared/contracts'
 import type {
@@ -16,11 +16,16 @@ import type {
   CoverRefreshCheckpoint,
   DataMaintenanceFailureReason,
   Diagnostics,
+  DrawerImportProgress,
   DurationRefreshCheckpoint,
+  FavoriteDrawer,
+  LocalMediaWorkEntry,
   Query,
   SenseVoiceDownloadProgress,
   SenseVoiceModelStatus,
   Snapshot,
+  TailCheckCheckpoint,
+  UnavailableRefreshCheckpoint,
   UpdateDownloadProgress,
   Work
 } from '../shared/contracts'
@@ -37,10 +42,11 @@ import {
   parseCommentPage,
   parseDanmaku
 } from './douyin/parse'
+import { parseMixLink } from './douyin/mix-link'
 import { Authentication } from './authentication'
 import type { AccessTarget } from './douyin/page-state'
 import type { Operation } from './douyin/page-request'
-import { AppError } from './errors'
+import { AppError, publicError } from './errors'
 import { version } from '../../package.json'
 import { RequestLane } from './request-lane'
 import { CollectionService } from './collection'
@@ -64,6 +70,7 @@ import {
 } from './sense-voice-model'
 import { VideoTranscriber } from './video-transcription'
 import type { TranscriptionProgress } from '../shared/transcription'
+import { scanLocalFolder, type ScannedLocalFolder, type ScannedLocalWork } from './local-media'
 
 // Electron's net.fetch runs on Chromium's network stack, which honours the
 // system proxy; Node's fetch connects directly and fails where GitHub is
@@ -108,6 +115,8 @@ type CoverRefreshTask = {
 }
 const COVER_REFRESH_REQUEST_INTERVAL_MS = 1_000
 const COVER_DOWNLOAD_INTERVAL_MS = 200
+/** How long a finished collection import stays visible in the cabinet header. */
+const DRAWER_IMPORT_NOTICE_MS = 12_000
 
 function recordMaintenanceFailure(reasons: Map<string, number>, reason: string): void {
   reasons.set(reason, (reasons.get(reason) ?? 0) + 1)
@@ -125,6 +134,10 @@ function maintenanceFailureReason(error: unknown): string {
 
 function maintenanceFailureSummary(reasons: Map<string, number>): string {
   return [...reasons].map(([reason, count]) => `${reason} ${count} 条`).join('；') || '无'
+}
+
+function formatWorkIdList(ids: string[], limit = 100): string {
+  return ids.length <= limit ? ids.join('、') : `${ids.slice(0, limit).join('、')}……等共 ${ids.length} 条`
 }
 
 export class Application {
@@ -152,6 +165,12 @@ export class Application {
   private authorIdRefreshProgress: Snapshot['authorIdRefresh'] = null
   private authorIdRefreshRunning = false
   private authorIdRefreshStopRequested = false
+  private unavailableRefreshProgress: Snapshot['unavailableRefresh'] = null
+  private unavailableRefreshRunning = false
+  private unavailableRefreshStopRequested = false
+  private tailCheckProgress: Snapshot['tailCheck'] = null
+  private tailCheckRunning = false
+  private tailCheckStopRequested = false
   private aiClassification: AiClassificationProgress | null = null
   private epoch = 0
   private libraryRevision = 0
@@ -176,6 +195,10 @@ export class Application {
     message: string | null
     at: number
   } | null = null
+  /** Background collection import shown in the cabinet view for the active account. */
+  private drawerImport: (DrawerImportProgress & { cancel: boolean }) | null = null
+  private drawerImportNotice: ReturnType<typeof setTimeout> | null = null
+  private localImportRunning = false
   private closing = false
   private updateInfo: AppUpdateInfo | null = null
   private updateCheck: Promise<AppUpdateInfo> | null = null
@@ -203,7 +226,8 @@ export class Application {
     private readonly onTranscriptionProgress: (progress: TranscriptionProgress) => void = () => {},
     private readonly onUpdateProgress: (progress: UpdateDownloadProgress) => void = () => {},
     private readonly onSenseVoiceProgress: (progress: SenseVoiceDownloadProgress) => void = () => {},
-    private readonly mediaCache: MediaCache | null = null
+    private readonly mediaCache: MediaCache | null = null,
+    private readonly onDrawerImportProgress: (progress: DrawerImportProgress) => void = () => {}
   ) {
     // Touch the AI log at startup so the folder is never empty when users go
     // looking for a recovery file.
@@ -225,6 +249,12 @@ export class Application {
       }
     )
     engine.setObserver((accountId, event) => this.record(accountId, event))
+    if (typeof engine.setAvailabilityHandler === 'function')
+      engine.setAvailabilityHandler((_accountId, workId, available) => {
+        void this.saveWorkAvailability(workId, available).catch((error) =>
+          console.warn('[MyLike] Work availability could not be saved.', error)
+        )
+      })
     this.authentication = new Authentication(
       engine,
       this.run.bind(this),
@@ -256,7 +286,17 @@ export class Application {
         changed()
       },
       undefined,
-      this.record.bind(this)
+      this.record.bind(this),
+      (line) => void this.logs.append('like-order.log', `${new Date().toISOString()} ${line}`),
+      (accountId) => {
+        if (this.closing) return
+        void this.startTailCheck(accountId, { fresh: true }).catch((error) =>
+          this.logs.append(
+            'like-order.log',
+            `${new Date().toISOString()} 队尾检查未能自动开始：${error instanceof Error ? error.message : String(error)}\n`
+          )
+        )
+      }
     )
     this.favorites = new FavoritesService(
       database,
@@ -295,7 +335,8 @@ export class Application {
       },
       // Writeback is background work: playback and other interactive requests
       // keep priority between queued platform writes.
-      (action) => this.lane.run(true, action)
+      (action) => this.lane.run(true, action),
+      systemProxyFetch
     )
     this.aiClassifier = new AiClassifier(
       database,
@@ -356,6 +397,11 @@ export class Application {
       coverRefresh: this.coverRefreshSnapshot(activeAccountId, data.coverRefreshCheckpoint),
       durationRefresh: this.durationRefreshSnapshot(activeAccountId, data.durationRefreshCheckpoint),
       authorIdRefresh: this.authorIdRefreshSnapshot(activeAccountId, data.authorIdRefreshCheckpoint),
+      authorIdRefreshStats: data.authorIdRefreshStats,
+      unavailableRefresh: this.unavailableRefreshSnapshot(activeAccountId, data.unavailableRefreshCheckpoint),
+      unavailableRefreshStats: data.unavailableRefreshStats,
+      tailCheck: this.tailCheckSnapshot(activeAccountId, data.tailCheckCheckpoint),
+      tailCheckStats: data.tailCheckStats,
       favoriteWritePending,
       favoriteSync:
         activeAccountId && this.favoriteSync?.accountId === activeAccountId
@@ -375,6 +421,23 @@ export class Application {
           : null,
       aiClassification: this.aiClassification?.accountId === activeAccountId ? this.aiClassification : null,
       aiPendingAssignments: data.aiAssignmentStats,
+      drawerImport:
+        activeAccountId && this.drawerImport?.accountId === activeAccountId
+          ? {
+              id: this.drawerImport.id,
+              accountId: this.drawerImport.accountId,
+              mode: this.drawerImport.mode,
+              phase: this.drawerImport.phase,
+              page: this.drawerImport.page,
+              imported: this.drawerImport.imported,
+              skipped: this.drawerImport.skipped,
+              title: this.drawerImport.title,
+              drawerId: this.drawerImport.drawerId,
+              message: this.drawerImport.message,
+              batch: this.drawerImport.batch ?? null,
+              failures: this.drawerImport.failures ?? []
+            }
+          : null,
       activeAccountId,
       theme: theme === 'light' ? 'light' : 'dark',
       engine: this.engine.snapshot(),
@@ -385,6 +448,7 @@ export class Application {
       recovery: activeAccountId ? this.engine.recovery(activeAccountId) : [],
       accessChecks: [...this.accessChecks.values()].filter((item) => item.accountId === activeAccountId),
       collectionActivity: this.collection.activity,
+      collectionProgress: this.collection.progress,
       unlike: data.unlikeTask,
       favorites: data.favoritesTask,
       favoritesActivity: this.favorites.activity,
@@ -717,6 +781,135 @@ export class Application {
       release()
     }
   }
+  /** Saves the system thumbnail of a local file for its work cover; null when unavailable. */
+  private async localThumbnail(workId: string, sourcePath: string): Promise<string | null> {
+    try {
+      const directory = join(app.getPath('userData'), 'local-thumbs')
+      await mkdir(directory, { recursive: true })
+      const target = join(directory, `${workId}.jpg`)
+      const image = await nativeImage.createThumbnailFromPath(sourcePath, { width: 480, height: 480 })
+      if (image.isEmpty()) return null
+      await writeFile(target, image.toJPEG(82))
+      return target
+    } catch {
+      return null
+    }
+  }
+  /** Turns one scanned file group into the work row and local path record stored in the database. */
+  private async buildLocalWorkEntry(
+    work: ScannedLocalWork,
+    folderPath: string
+  ): Promise<LocalMediaWorkEntry> {
+    const id = `local-${randomUUID()}`
+    const videoPaths =
+      work.kind === 'video' ? (work.videoPaths ?? (work.videoPath ? [work.videoPath] : [])) : []
+    const sourcePath = work.kind === 'video' ? (videoPaths[0] ?? null) : (work.imagePaths?.[0] ?? null)
+    const coverPath = sourcePath ? await this.localThumbnail(id, sourcePath) : null
+    return {
+      work: {
+        id,
+        title: work.title.slice(0, 500) || '未命名作品',
+        author: work.author.slice(0, 500),
+        authorId: work.authorId,
+        authorUrl: null,
+        publishedAt: work.publishedAt,
+        coverUrl: `mylike://local/cover/${id}`,
+        mediaType: work.kind,
+        isLive: false,
+        durationMs: 0,
+        awemeType: work.kind === 'gallery' ? 68 : null,
+        diggCount: null
+      },
+      kind: work.kind,
+      videoPath: videoPaths[0] ?? work.videoPath ?? null,
+      videoPaths,
+      imagePaths: work.imagePaths ?? [],
+      coverPath,
+      folderPath
+    }
+  }
+  /**
+   * Fills local drawers in the background one work at a time so the drawer
+   * cards appear immediately and works stream in as thumbnails are produced.
+   */
+  private async importLocalFolderContents(
+    accountId: string,
+    scanned: ScannedLocalFolder[],
+    drawers: { id: string; childIds: string[] }[]
+  ): Promise<void> {
+    this.localImportRunning = true
+    let lastNotified = 0
+    const notify = (force = false) => {
+      const now = Date.now()
+      if (!force && now - lastNotified < 400) return
+      lastNotified = now
+      this.libraryRevision++
+      this.changed()
+    }
+    try {
+      for (let index = 0; index < scanned.length; index++) {
+        const folder = scanned[index]!
+        const registered = drawers[index]
+        if (!registered) continue
+        const jobs: { folderId: string; folderPath: string; works: ScannedLocalWork[] }[] = [
+          { folderId: registered.id, folderPath: folder.path, works: folder.works }
+        ]
+        folder.children.forEach((child, childIndex) => {
+          const childId = registered.childIds[childIndex]
+          if (childId) jobs.push({ folderId: childId, folderPath: child.path, works: child.works })
+        })
+        for (const job of jobs) {
+          for (const work of job.works) {
+            if (this.closing) return
+            try {
+              const entry = await this.buildLocalWorkEntry(work, job.folderPath)
+              await this.database.call('localFolderAddWorks', {
+                accountId,
+                folderId: job.folderId,
+                works: [entry]
+              })
+              notify()
+            } catch (error) {
+              console.warn(
+                `[local-media] import failed folder=${job.folderId} work=${work.title}:`,
+                error instanceof Error ? error.message : error
+              )
+            }
+          }
+        }
+      }
+    } finally {
+      notify(true)
+      this.localImportRunning = false
+    }
+  }
+  /**
+   * Regenerates thumbnails for synced local works (new works or whose first
+   * file changed) without recreating any work record.
+   */
+  private async refreshLocalCovers(covers: { workId: string; sourcePath: string }[]): Promise<void> {
+    let changed = false
+    try {
+      for (const cover of covers) {
+        if (this.closing) break
+        try {
+          const coverPath = await this.localThumbnail(cover.workId, cover.sourcePath)
+          if (!coverPath) continue
+          await this.database.call('localWorkCover', { workId: cover.workId, coverPath })
+          changed = true
+        } catch (error) {
+          console.warn(
+            `[local-media] cover failed work=${cover.workId}:`,
+            error instanceof Error ? error.message : error
+          )
+        }
+      }
+    } finally {
+      if (changed) this.libraryRevision++
+      this.localImportRunning = false
+      this.changed()
+    }
+  }
   private async active(accountId: string): Promise<Account> {
     const snapshot = await this.snapshot()
     const account = snapshot.accounts.find((a) => a.id === accountId)
@@ -801,6 +994,62 @@ export class Application {
       status: 'paused',
       pauseReason: task.pauseReason ?? 'interrupted',
       stopping: false
+    }
+  }
+  private unavailableRefreshSnapshot(
+    accountId: string | null,
+    checkpoint: UnavailableRefreshCheckpoint | null
+  ): Snapshot['unavailableRefresh'] {
+    if (!accountId) return null
+    if (this.unavailableRefreshProgress?.accountId === accountId) return this.unavailableRefreshProgress
+    const task = checkpoint
+    if (!task) return null
+    return {
+      accountId,
+      current: task.nextIndex,
+      total: task.workIds.length,
+      updated: task.updated,
+      stillUnavailable: task.stillUnavailable,
+      failed: task.failed,
+      status: 'paused',
+      pauseReason: task.pauseReason ?? 'interrupted',
+      stopping: false
+    }
+  }
+  private tailCheckSnapshot(
+    accountId: string | null,
+    checkpoint: TailCheckCheckpoint | null
+  ): Snapshot['tailCheck'] {
+    if (!accountId) return null
+    if (this.tailCheckProgress?.accountId === accountId) return this.tailCheckProgress
+    const task = checkpoint
+    if (!task) return null
+    return {
+      accountId,
+      current: task.nextIndex,
+      total: task.workIds.length,
+      unavailable: task.unavailable,
+      failed: task.failed,
+      status: 'paused',
+      pauseReason: task.pauseReason ?? 'interrupted',
+      stopping: false
+    }
+  }
+  private async saveWorkAvailability(workId: string, available: boolean): Promise<void> {
+    const coverUrl = available ? null : await this.database.call('workCover', { workId })
+    const coverCached =
+      !available && !!coverUrl && !!this.cachedCover
+        ? await this.cachedCover(coverUrl).catch(() => false)
+        : false
+    const changed = await this.database.call('setWorkAvailability', {
+      workId,
+      unavailable: !available,
+      coverCached,
+      at: Date.now()
+    })
+    if (changed && !this.closing) {
+      this.libraryRevision++
+      this.changed()
     }
   }
   private async saveCoverRefreshTask(task: CoverRefreshTask): Promise<void> {
@@ -904,7 +1153,13 @@ export class Application {
     }
   }
   private async fetchMissingCovers(accountId: string) {
-    if (this.coverRefreshRunning || this.durationRefreshRunning || this.authorIdRefreshRunning)
+    if (
+      this.coverRefreshRunning ||
+      this.durationRefreshRunning ||
+      this.authorIdRefreshRunning ||
+      this.unavailableRefreshRunning ||
+      this.tailCheckRunning
+    )
       throw new AppError('BUSY', '另一个元数据补全任务正在运行。')
     this.coverRefreshRunning = true
     this.coverRefreshAccountId = accountId
@@ -998,15 +1253,30 @@ export class Application {
           let pauseAfterCurrent = false
           try {
             const usable = !!work.coverUrl && !!work.coverUrl.trim() && !mediaUrlExpired(work.coverUrl)
+            let needDetail = !usable
             if (usable) {
               // Only the stored address is downloaded. Collection owns that
               // address (portrait list cover), so the detail-page frame never
               // replaces it and the cache key stays stable.
-              await cacheCover(work.coverUrl!, accountId)
-            } else {
-              // No usable address: the signed link expired or was never stored.
-              // Re-scanning does not always return these works again, so ask
-              // the detail endpoint for a fresh cover and keep that image.
+              try {
+                await cacheCover(work.coverUrl!, accountId)
+              } catch (error) {
+                if (error instanceof AppError && error.code === 'CANCELLED') throw error
+                // A still-valid signature does not guarantee the CDN keeps
+                // serving the image: it can answer 404. Fall back to the
+                // detail endpoint instead of failing the work on every run.
+                needDetail = true
+                await this.logs.append(
+                  'cover-refresh.log',
+                  `${new Date().toISOString()} 作品 ${work.id} 原封面下载失败（${error instanceof Error ? error.message : String(error)}），改用详情接口获取封面。`
+                )
+              }
+            }
+            if (needDetail) {
+              // No usable address: the signed link expired or was never stored,
+              // or the stored image disappeared from the CDN. Re-scanning does
+              // not always return these works again, so ask the detail endpoint
+              // for a fresh cover and keep that image.
               const wait = COVER_REFRESH_REQUEST_INTERVAL_MS - (Date.now() - task.lastRequestAt)
               if (wait > 0) await new Promise<void>((resolve) => setTimeout(resolve, wait))
               check()
@@ -1144,7 +1414,13 @@ export class Application {
     return null
   }
   private async syncVideoDurations(accountId: string) {
-    if (this.durationRefreshRunning || this.coverRefreshRunning || this.authorIdRefreshRunning)
+    if (
+      this.durationRefreshRunning ||
+      this.coverRefreshRunning ||
+      this.authorIdRefreshRunning ||
+      this.unavailableRefreshRunning ||
+      this.tailCheckRunning
+    )
       throw new AppError('BUSY', '另一个元数据补全任务正在运行。')
     this.durationRefreshRunning = true
     this.durationRefreshStopRequested = false
@@ -1357,7 +1633,13 @@ export class Application {
     return null
   }
   private async syncMissingAuthorIds(accountId: string) {
-    if (this.authorIdRefreshRunning || this.coverRefreshRunning || this.durationRefreshRunning)
+    if (
+      this.authorIdRefreshRunning ||
+      this.coverRefreshRunning ||
+      this.durationRefreshRunning ||
+      this.unavailableRefreshRunning ||
+      this.tailCheckRunning
+    )
       throw new AppError('BUSY', '另一个元数据补全任务正在运行。')
     this.authorIdRefreshRunning = true
     this.authorIdRefreshStopRequested = false
@@ -1391,7 +1673,8 @@ export class Application {
           this.changed()
           if (page.length < 120) break
         }
-        if (!checkpoint && !works.length)
+        if (!works.length) {
+          if (checkpoint) await this.database.call('deleteAuthorIdRefreshCheckpoint', { accountId })
           return {
             total: 0,
             updated: 0,
@@ -1401,8 +1684,12 @@ export class Application {
             needsVerification: false,
             stopped: false
           }
+        }
 
-        const task: AuthorIdRefreshCheckpoint = checkpoint ?? {
+        // Rebuild the queue from the current missing list instead of resuming an
+        // old checkpoint: works already filled, removed or marked unavailable
+        // since then must not count as remaining.
+        const task: AuthorIdRefreshCheckpoint = {
           accountId,
           workIds: works.map((work) => work.id),
           nextIndex: 0,
@@ -1413,14 +1700,11 @@ export class Application {
         }
         const missingById = new Map(works.map((work) => [work.id, work]))
         progress.total = task.workIds.length
-        progress.current = task.nextIndex
-        progress.updated = task.updated
-        progress.failed = task.failed
+        progress.current = 0
+        progress.updated = 0
+        progress.failed = 0
         progress.pauseReason = null
-        await this.database.call('saveAuthorIdRefreshCheckpoint', {
-          checkpoint: { ...task, pauseReason: null }
-        })
-        task.pauseReason = null
+        await this.database.call('saveAuthorIdRefreshCheckpoint', { checkpoint: task })
         this.changed()
 
         let deferred = 0
@@ -1452,6 +1736,7 @@ export class Application {
           const hadCover = !!before.coverUrl && before.coverUrl.trim() !== ''
           const hadDuration = (before.durationMs ?? 0) > 0
           const hadAuthorUrl = !!before.authorUrl && before.authorUrl.trim() !== ''
+          const hadDiggCount = before.diggCount != null
           const remainingDelay = COVER_REFRESH_REQUEST_INTERVAL_MS - (Date.now() - task.lastRequestAt)
           if (remainingDelay > 0) await new Promise<void>((resolve) => setTimeout(resolve, remainingDelay))
           if (this.authorIdRefreshStopRequested) {
@@ -1527,7 +1812,8 @@ export class Application {
           const coverFilled = !!media.work.coverUrl && !hadCover
           const durationFilled = (media.work.durationMs ?? 0) > 0 && !hadDuration
           const authorUrlFilled = !!media.work.authorUrl && !hadAuthorUrl
-          if (authorIdFilled || coverFilled || durationFilled || authorUrlFilled) {
+          const diggCountFilled = media.work.diggCount != null && !hadDiggCount
+          if (authorIdFilled || coverFilled || durationFilled || authorUrlFilled || diggCountFilled) {
             task.updated++
             this.libraryRevision++
           } else {
@@ -1577,6 +1863,507 @@ export class Application {
     if (this.authorIdRefreshRunning && this.authorIdRefreshProgress?.accountId === accountId) {
       this.authorIdRefreshStopRequested = true
       this.authorIdRefreshProgress.stopping = true
+      this.changed()
+    }
+    return null
+  }
+  /**
+   * Rechecks every work locally marked unavailable by reading its detail again.
+   * Works that are reachable again have their unavailable mark cleared and their
+   * details imported back into the library; works that are still unavailable
+   * keep the mark. Runs one detail read per second and supports resuming.
+   */
+  private async refreshUnavailable(accountId: string) {
+    if (
+      this.unavailableRefreshRunning ||
+      this.coverRefreshRunning ||
+      this.durationRefreshRunning ||
+      this.authorIdRefreshRunning ||
+      this.tailCheckRunning
+    )
+      throw new AppError('BUSY', '另一个元数据补全任务正在运行。')
+    this.unavailableRefreshRunning = true
+    this.unavailableRefreshStopRequested = false
+    const progress: NonNullable<Snapshot['unavailableRefresh']> = {
+      accountId,
+      current: 0,
+      total: 0,
+      updated: 0,
+      stillUnavailable: 0,
+      failed: 0,
+      status: 'running',
+      pauseReason: null,
+      stopping: false
+    }
+    this.unavailableRefreshProgress = progress
+    try {
+      this.changed()
+      return await this.runBackground(accountId, async (check) => {
+        await Promise.all([this.favorites.pause(), this.collection.pause()])
+        await this.lane.run(true, () => this.identity(accountId, check))
+        const checkpoint = await this.database.call('unavailableRefreshCheckpoint', { accountId })
+        const works: Work[] = []
+        for (let offset = 0; ; offset += 120) {
+          check()
+          const page = await this.database.call('unavailableWorks', { accountId, offset, limit: 120 })
+          works.push(...page)
+          progress.total = works.length
+          this.changed()
+          if (page.length < 120) break
+        }
+        if (!checkpoint && !works.length) {
+          await this.logs.append(
+            'unavailable-refresh.log',
+            `${new Date().toISOString()} 复检结束：没有标记为不可见的作品。\n`
+          )
+          return {
+            total: 0,
+            updated: 0,
+            stillUnavailable: 0,
+            failed: 0,
+            failureReasons: [],
+            deferred: 0,
+            needsVerification: false,
+            stopped: false
+          }
+        }
+        const task: UnavailableRefreshCheckpoint = checkpoint ?? {
+          accountId,
+          workIds: works.map((work) => work.id),
+          nextIndex: 0,
+          updated: 0,
+          stillUnavailable: 0,
+          failed: 0,
+          lastRequestAt: Date.now(),
+          pauseReason: null
+        }
+        progress.total = task.workIds.length
+        progress.current = task.nextIndex
+        progress.updated = task.updated
+        progress.stillUnavailable = task.stillUnavailable
+        progress.failed = task.failed
+        progress.pauseReason = null
+        await this.database.call('saveUnavailableRefreshCheckpoint', {
+          checkpoint: { ...task, pauseReason: null }
+        })
+        task.pauseReason = null
+        this.changed()
+        await this.logs.append(
+          'unavailable-refresh.log',
+          `${new Date().toISOString()} ${
+            checkpoint
+              ? `继续复检：上次进度 ${task.nextIndex}/${task.workIds.length}`
+              : `开始复检：待检测 ${task.workIds.length} 条`
+          }。\n`
+        )
+
+        let deferred = 0
+        let needsVerification = false
+        const failureReasons = new Map<string, number>()
+        const failedBeforeRun = task.failed
+        const updatedBeforeRun = task.updated
+        const stillBeforeRun = task.stillUnavailable
+        for (let index = task.nextIndex; index < task.workIds.length; index++) {
+          if (this.unavailableRefreshStopRequested) {
+            task.nextIndex = index
+            task.pauseReason = 'manual'
+            await this.database.call('saveUnavailableRefreshCheckpoint', { checkpoint: task })
+            progress.current = task.nextIndex
+            progress.status = 'paused'
+            progress.pauseReason = 'manual'
+            deferred = task.workIds.length - index
+            this.changed()
+            break
+          }
+          const workId = task.workIds[index]!
+          const remainingDelay = COVER_REFRESH_REQUEST_INTERVAL_MS - (Date.now() - task.lastRequestAt)
+          if (remainingDelay > 0) await new Promise<void>((resolve) => setTimeout(resolve, remainingDelay))
+          if (this.unavailableRefreshStopRequested) {
+            task.nextIndex = index
+            task.pauseReason = 'manual'
+            await this.database.call('saveUnavailableRefreshCheckpoint', { checkpoint: task })
+            progress.current = task.nextIndex
+            progress.status = 'paused'
+            progress.pauseReason = 'manual'
+            deferred = task.workIds.length - index
+            this.changed()
+            break
+          }
+          check()
+          let media: ReturnType<typeof parseMedia>
+          try {
+            const response = await this.lane.run(true, () =>
+              this.engine.request(accountId, 'detail', {
+                aweme_id: workId,
+                publish_video_strategy_type: '2',
+                pc_client_type: '1'
+              })
+            )
+            task.lastRequestAt = Date.now()
+            check()
+            media = parseMedia(response)
+            if (media.work.id !== workId) throw new AppError('INVALID_RESPONSE', '作品详情与请求目标不一致。')
+          } catch (error) {
+            task.lastRequestAt = Date.now()
+            if (error instanceof AppError && ['CANCELLED', 'CLOSING'].includes(error.code)) throw error
+            if (error instanceof AppError && error.code === 'CONTENT_UNAVAILABLE') {
+              // Still unavailable: keep the mark and move on.
+              task.stillUnavailable++
+              task.nextIndex = index + 1
+              task.pauseReason = null
+              await this.database.call('saveUnavailableRefreshCheckpoint', { checkpoint: task })
+              progress.current = task.nextIndex
+              progress.stillUnavailable = task.stillUnavailable
+              this.changed()
+              await this.logs.append(
+                'unavailable-refresh.log',
+                `${new Date().toISOString()} 仍不可见 ${index + 1}/${task.workIds.length}，作品 ${workId}。\n`
+              )
+              continue
+            }
+            if (
+              error instanceof AppError &&
+              [
+                'RATE_LIMITED',
+                'UPSTREAM_RISK_CONTROL',
+                'AUTH_REQUIRED',
+                'VERIFICATION_REQUIRED',
+                'NETWORK_ERROR',
+                'TIMEOUT',
+                'BROWSER_NOT_READY',
+                'BROWSER_CRASHED',
+                'PAGE_CHANGED'
+              ].includes(error.code)
+            ) {
+              task.nextIndex = index
+              needsVerification = ['AUTH_REQUIRED', 'VERIFICATION_REQUIRED'].includes(error.code)
+              task.pauseReason = needsVerification ? 'verification' : 'limited'
+              await this.database.call('saveUnavailableRefreshCheckpoint', { checkpoint: task })
+              progress.current = task.nextIndex
+              progress.status = 'paused'
+              progress.pauseReason = task.pauseReason
+              deferred = task.workIds.length - index
+              this.changed()
+              break
+            }
+            task.failed++
+            recordMaintenanceFailure(failureReasons, maintenanceFailureReason(error))
+            task.nextIndex = index + 1
+            task.pauseReason = null
+            await this.database.call('saveUnavailableRefreshCheckpoint', { checkpoint: task })
+            progress.current = task.nextIndex
+            progress.failed = task.failed
+            this.changed()
+            console.warn(`[unavailable-refresh] recheck failed for work ${workId}`, error)
+            await this.logs.append(
+              'unavailable-refresh.log',
+              `${new Date().toISOString()} 作品失败 ${index + 1}/${task.workIds.length}，作品 ${workId}，${error instanceof AppError ? `${error.code}: ` : ''}${error instanceof Error ? error.message : String(error)}\n`
+            )
+            continue
+          }
+          await this.database.call('updateWork', { work: media.work })
+          await this.database.call('setWorkAvailability', {
+            workId,
+            unavailable: false,
+            coverCached: false,
+            at: Date.now()
+          })
+          task.updated++
+          this.libraryRevision++
+          task.nextIndex = index + 1
+          task.pauseReason = null
+          await this.database.call('saveUnavailableRefreshCheckpoint', { checkpoint: task })
+          progress.current = task.nextIndex
+          progress.updated = task.updated
+          this.changed()
+          await this.logs.append(
+            'unavailable-refresh.log',
+            `${new Date().toISOString()} 恢复可见 ${index + 1}/${task.workIds.length}，作品 ${workId}。\n`
+          )
+        }
+        const stopped = this.unavailableRefreshStopRequested
+        const completed = task.nextIndex >= task.workIds.length
+        if (completed) {
+          await this.database.call('deleteUnavailableRefreshCheckpoint', { accountId })
+        }
+        const result = {
+          total: task.workIds.length,
+          updated: task.updated - updatedBeforeRun,
+          stillUnavailable: task.stillUnavailable - stillBeforeRun,
+          failed: task.failed - failedBeforeRun,
+          failureReasons: maintenanceFailureReasons(failureReasons),
+          deferred: completed ? 0 : deferred || task.workIds.length - task.nextIndex,
+          needsVerification,
+          stopped
+        }
+        await this.logs.append(
+          'unavailable-refresh.log',
+          `${new Date().toISOString()} ${stopped ? '手动停止' : result.deferred ? '稍后继续' : '复检结束'}：恢复可见 ${result.updated} 条，仍不可见 ${result.stillUnavailable} 条，失败 ${result.failed} 条，待处理 ${result.deferred} 条；失败原因：${maintenanceFailureSummary(failureReasons)}。\n`
+        )
+        return result
+      })
+    } finally {
+      this.unavailableRefreshRunning = false
+      this.unavailableRefreshStopRequested = false
+      this.unavailableRefreshProgress = null
+      this.changed()
+    }
+  }
+  private stopUnavailableRefresh(accountId: string): null {
+    if (this.unavailableRefreshRunning && this.unavailableRefreshProgress?.accountId === accountId) {
+      this.unavailableRefreshStopRequested = true
+      this.unavailableRefreshProgress.stopping = true
+      this.changed()
+    }
+    return null
+  }
+  /**
+   * Checks the works at the tail of the like order (no recorded position) that
+   * are still visible by reading their detail. A confirmed unavailable reply
+   * writes the unavailable mark so the optional filter hides them; a successful
+   * reply keeps them visible and refreshes their details. Runs one detail read
+   * per second and supports pausing and resuming.
+   */
+  private async startTailCheck(accountId: string, options: { fresh?: boolean } = {}) {
+    if (
+      this.tailCheckRunning ||
+      this.unavailableRefreshRunning ||
+      this.coverRefreshRunning ||
+      this.durationRefreshRunning ||
+      this.authorIdRefreshRunning
+    )
+      throw new AppError('BUSY', '另一个元数据补全任务正在运行。')
+    this.tailCheckRunning = true
+    this.tailCheckStopRequested = false
+    const progress: NonNullable<Snapshot['tailCheck']> = {
+      accountId,
+      current: 0,
+      total: 0,
+      unavailable: 0,
+      failed: 0,
+      status: 'running',
+      pauseReason: null,
+      stopping: false
+    }
+    this.tailCheckProgress = progress
+    try {
+      this.changed()
+      return await this.runBackground(accountId, async (check) => {
+        await Promise.all([this.favorites.pause(), this.collection.pause()])
+        await this.lane.run(true, () => this.identity(accountId, check))
+        let checkpoint = await this.database.call('tailCheckCheckpoint', { accountId })
+        if (options.fresh) {
+          await this.database.call('clearTailCheckConfirmed', { accountId })
+          if (checkpoint) {
+            await this.database.call('deleteTailCheckCheckpoint', { accountId })
+            checkpoint = null
+          }
+        }
+        const works: Work[] = []
+        if (!checkpoint) {
+          for (let offset = 0; ; offset += 120) {
+            check()
+            const page = await this.database.call('likedOrderTailVisible', {
+              accountId,
+              offset,
+              limit: 120
+            })
+            works.push(...page)
+            progress.total = works.length
+            this.changed()
+            if (page.length < 120) break
+          }
+        }
+        if (!checkpoint && !works.length) {
+          await this.logs.append(
+            'like-order.log',
+            `${new Date().toISOString()} 队尾检查结束：没有待检查的无点赞顺序可见作品。\n`
+          )
+          return {
+            total: 0,
+            unavailable: 0,
+            failed: 0,
+            failureReasons: [],
+            deferred: 0,
+            needsVerification: false,
+            stopped: false
+          }
+        }
+        const task: TailCheckCheckpoint = checkpoint ?? {
+          accountId,
+          workIds: works.map((work) => work.id),
+          nextIndex: 0,
+          unavailable: 0,
+          failed: 0,
+          lastRequestAt: Date.now(),
+          pauseReason: null
+        }
+        progress.total = task.workIds.length
+        progress.current = task.nextIndex
+        progress.unavailable = task.unavailable
+        progress.failed = task.failed
+        progress.pauseReason = null
+        await this.database.call('saveTailCheckCheckpoint', {
+          checkpoint: { ...task, pauseReason: null }
+        })
+        task.pauseReason = null
+        this.changed()
+        await this.logs.append(
+          'like-order.log',
+          `${new Date().toISOString()} ${
+            checkpoint
+              ? `继续检查队尾作品：上次进度 ${task.nextIndex}/${task.workIds.length}，待检查作品：${formatWorkIdList(task.workIds.slice(task.nextIndex))}`
+              : `开始检查队尾作品：待检测 ${task.workIds.length} 条，作品：${formatWorkIdList(task.workIds)}`
+          }。\n`
+        )
+
+        const startIndex = task.nextIndex
+        let deferred = 0
+        let needsVerification = false
+        const failureReasons = new Map<string, number>()
+        const failedBeforeRun = task.failed
+        const unavailableBeforeRun = task.unavailable
+        for (let index = task.nextIndex; index < task.workIds.length; index++) {
+          if (this.tailCheckStopRequested) {
+            task.nextIndex = index
+            task.pauseReason = 'manual'
+            await this.database.call('saveTailCheckCheckpoint', { checkpoint: task })
+            progress.current = task.nextIndex
+            progress.status = 'paused'
+            progress.pauseReason = 'manual'
+            deferred = task.workIds.length - index
+            this.changed()
+            break
+          }
+          const workId = task.workIds[index]!
+          const remainingDelay = COVER_REFRESH_REQUEST_INTERVAL_MS - (Date.now() - task.lastRequestAt)
+          if (remainingDelay > 0) await new Promise<void>((resolve) => setTimeout(resolve, remainingDelay))
+          if (this.tailCheckStopRequested) {
+            task.nextIndex = index
+            task.pauseReason = 'manual'
+            await this.database.call('saveTailCheckCheckpoint', { checkpoint: task })
+            progress.current = task.nextIndex
+            progress.status = 'paused'
+            progress.pauseReason = 'manual'
+            deferred = task.workIds.length - index
+            this.changed()
+            break
+          }
+          check()
+          let media: ReturnType<typeof parseMedia>
+          try {
+            const response = await this.lane.run(true, () =>
+              this.engine.request(accountId, 'detail', {
+                aweme_id: workId,
+                publish_video_strategy_type: '2',
+                pc_client_type: '1'
+              })
+            )
+            task.lastRequestAt = Date.now()
+            check()
+            media = parseMedia(response)
+            if (media.work.id !== workId) throw new AppError('INVALID_RESPONSE', '作品详情与请求目标不一致。')
+          } catch (error) {
+            task.lastRequestAt = Date.now()
+            if (error instanceof AppError && ['CANCELLED', 'CLOSING'].includes(error.code)) throw error
+            if (error instanceof AppError && error.code === 'CONTENT_UNAVAILABLE') {
+              await this.saveWorkAvailability(workId, false)
+              task.unavailable++
+              task.nextIndex = index + 1
+              task.pauseReason = null
+              await this.database.call('saveTailCheckCheckpoint', { checkpoint: task })
+              progress.current = task.nextIndex
+              progress.unavailable = task.unavailable
+              this.changed()
+              await this.logs.append(
+                'like-order.log',
+                `${new Date().toISOString()} 队尾作品不可见 ${index + 1}/${task.workIds.length}，作品 ${workId}。\n`
+              )
+              continue
+            }
+            if (
+              error instanceof AppError &&
+              [
+                'RATE_LIMITED',
+                'UPSTREAM_RISK_CONTROL',
+                'AUTH_REQUIRED',
+                'VERIFICATION_REQUIRED',
+                'NETWORK_ERROR',
+                'TIMEOUT',
+                'BROWSER_NOT_READY',
+                'BROWSER_CRASHED',
+                'PAGE_CHANGED'
+              ].includes(error.code)
+            ) {
+              task.nextIndex = index
+              needsVerification = ['AUTH_REQUIRED', 'VERIFICATION_REQUIRED'].includes(error.code)
+              task.pauseReason = needsVerification ? 'verification' : 'limited'
+              await this.database.call('saveTailCheckCheckpoint', { checkpoint: task })
+              progress.current = task.nextIndex
+              progress.status = 'paused'
+              progress.pauseReason = task.pauseReason
+              deferred = task.workIds.length - index
+              this.changed()
+              break
+            }
+            task.failed++
+            recordMaintenanceFailure(failureReasons, maintenanceFailureReason(error))
+            task.nextIndex = index + 1
+            task.pauseReason = null
+            await this.database.call('saveTailCheckCheckpoint', { checkpoint: task })
+            progress.current = task.nextIndex
+            progress.failed = task.failed
+            this.changed()
+            console.warn(`[tail-check] detail failed for work ${workId}`, error)
+            await this.logs.append(
+              'like-order.log',
+              `${new Date().toISOString()} 队尾作品失败 ${index + 1}/${task.workIds.length}，作品 ${workId}，${error instanceof AppError ? `${error.code}: ` : ''}${error instanceof Error ? error.message : String(error)}\n`
+            )
+            continue
+          }
+          await this.database.call('updateWork', { work: media.work })
+          await this.saveWorkAvailability(workId, true)
+          await this.database.call('markTailCheckConfirmed', { accountId, workId })
+          task.nextIndex = index + 1
+          task.pauseReason = null
+          await this.database.call('saveTailCheckCheckpoint', { checkpoint: task })
+          progress.current = task.nextIndex
+          this.changed()
+          await this.logs.append(
+            'like-order.log',
+            `${new Date().toISOString()} 队尾作品可见 ${index + 1}/${task.workIds.length}，作品 ${workId}。\n`
+          )
+        }
+        const stopped = this.tailCheckStopRequested
+        const completed = task.nextIndex >= task.workIds.length
+        if (completed) await this.database.call('deleteTailCheckCheckpoint', { accountId })
+        const result = {
+          total: task.workIds.length,
+          unavailable: task.unavailable - unavailableBeforeRun,
+          failed: task.failed - failedBeforeRun,
+          failureReasons: maintenanceFailureReasons(failureReasons),
+          deferred: completed ? 0 : deferred || task.workIds.length - task.nextIndex,
+          needsVerification,
+          stopped
+        }
+        const checkedWorkIds = task.workIds.slice(startIndex, task.nextIndex)
+        await this.logs.append(
+          'like-order.log',
+          `${new Date().toISOString()} ${stopped ? '手动停止' : result.deferred ? '稍后继续' : '队尾检查结束'}：检查 ${result.total - result.deferred} 条${checkedWorkIds.length ? `（作品：${formatWorkIdList(checkedWorkIds)}）` : ''}，确认不可见 ${result.unavailable} 条，失败 ${result.failed} 条，待处理 ${result.deferred} 条；失败原因：${maintenanceFailureSummary(failureReasons)}。\n`
+        )
+        return result
+      })
+    } finally {
+      this.tailCheckRunning = false
+      this.tailCheckStopRequested = false
+      this.tailCheckProgress = null
+      this.changed()
+    }
+  }
+  private stopTailCheck(accountId: string): null {
+    if (this.tailCheckRunning && this.tailCheckProgress?.accountId === accountId) {
+      this.tailCheckStopRequested = true
+      this.tailCheckProgress.stopping = true
       this.changed()
     }
     return null
@@ -1886,7 +2673,13 @@ export class Application {
   ) {
     await this.active(accountId)
     if (action === 'rescan') {
-      if (this.coverRefreshRunning || this.durationRefreshRunning || this.authorIdRefreshRunning)
+      if (
+        this.coverRefreshRunning ||
+        this.durationRefreshRunning ||
+        this.authorIdRefreshRunning ||
+        this.unavailableRefreshRunning ||
+        this.tailCheckRunning
+      )
         throw new AppError('BUSY', '请先停止元数据补全任务，再重新扫描列表。')
       if (this.collection.running || this.favorites.running || this.unlike.running)
         throw new AppError('BUSY', '请先停止当前任务，再重新扫描列表。')
@@ -1904,7 +2697,7 @@ export class Application {
         this.assertAvailable(accountId, ['likes'])
         if (this.collection.running || this.favorites.running || this.unlike.running)
           throw new AppError('BUSY', '请先停止其他采集或取消点赞 / 收藏任务。')
-        await this.collection.start(accountId, 'full')
+        await this.collection.start(accountId, 'full', 'rescan')
       })
       return
     }
@@ -1971,6 +2764,268 @@ export class Application {
     for (const operation of new Set<Operation>(['self', ...operations]))
       this.engine.assertAvailable(accountId, operation)
   }
+  private publishDrawerImport(): void {
+    const current = this.drawerImport
+    if (!current) return
+    const { cancel: _cancel, ...progress } = current
+    this.onDrawerImportProgress(progress)
+    this.changed()
+  }
+  /**
+   * Moves the import into its terminal phase and keeps the outcome visible in
+   * the cabinet view briefly before clearing it.
+   */
+  private finishDrawerImport(
+    terminal: Pick<DrawerImportProgress, 'phase' | 'message'> &
+      Partial<Pick<DrawerImportProgress, 'page' | 'imported' | 'skipped' | 'title' | 'drawerId'>>
+  ): void {
+    if (!this.drawerImport) return
+    Object.assign(this.drawerImport, terminal)
+    this.publishDrawerImport()
+    if (this.drawerImportNotice) clearTimeout(this.drawerImportNotice)
+    const owned = this.drawerImport
+    // Failures stay on screen until the user retries or dismisses them.
+    if (owned.failures?.length) return
+    this.drawerImportNotice = setTimeout(() => {
+      this.drawerImportNotice = null
+      if (this.drawerImport === owned) {
+        this.drawerImport = null
+        this.changed()
+      }
+    }, DRAWER_IMPORT_NOTICE_MS)
+    this.drawerImportNotice.unref?.()
+  }
+  private assertDrawerImportReady(action: string): void {
+    if (this.drawerImport && ['resolving', 'importing'].includes(this.drawerImport.phase))
+      throw new AppError('BUSY', `已有一个合集正在导入，请等待完成或先停止它，再${action}。`)
+    if (this.collection.running || this.favorites.running || this.unlike.running)
+      throw new AppError('BUSY', `请先停止其他采集或取消点赞 / 收藏任务，再${action}。`)
+  }
+  /**
+   * Starts a background collection import or refresh and publishes its state
+   * through the snapshot until the outcome has been shown for a while.
+   */
+  private startDrawerCollectionImport(
+    accountId: string,
+    mode: 'import' | 'update',
+    initialTitle: string,
+    run: (
+      onProgress: (progress: {
+        phase: 'resolving' | 'importing'
+        page: number
+        imported: number
+        skipped: number
+        title: string
+        drawerId: string | null
+      }) => void,
+      check: () => void
+    ) => Promise<{
+      cancelled: boolean
+      drawer: FavoriteDrawer | null
+      mixId: string
+      mixTitle: string
+      added: number
+      skipped: number
+      pages: number
+    }>
+  ): string {
+    const state: DrawerImportProgress & { cancel: boolean } = {
+      id: randomUUID(),
+      accountId,
+      mode,
+      phase: 'resolving',
+      page: 0,
+      imported: 0,
+      skipped: 0,
+      title: initialTitle,
+      drawerId: null,
+      message: null,
+      cancel: false
+    }
+    this.drawerImport = state
+    this.publishDrawerImport()
+    const verb = mode === 'update' ? '更新' : '导入'
+    const task = this.runBackground(accountId, async (check) => {
+      const guard = () => {
+        check()
+        if (this.drawerImport !== state || state.cancel)
+          throw new AppError('CANCELLED', `已停止${verb}合集。`)
+      }
+      try {
+        const result = await run((progress) => {
+          if (this.drawerImport !== state) return
+          state.phase = progress.phase
+          state.page = progress.page
+          state.imported = progress.imported
+          state.skipped = progress.skipped
+          if (progress.title) state.title = progress.title
+          state.drawerId = progress.drawerId
+          this.publishDrawerImport()
+        }, guard)
+        if (this.drawerImport !== state) return
+        const title = result.drawer?.title ?? result.mixTitle
+        if (result.cancelled) {
+          this.finishDrawerImport({
+            phase: 'cancelled',
+            page: result.pages,
+            imported: result.added,
+            skipped: result.skipped,
+            title: title || state.title,
+            drawerId: result.drawer?.id ?? state.drawerId,
+            message: result.added
+              ? `已停止${verb}，已新增的 ${result.added} 条作品保留在抽屉中。`
+              : `已停止${verb}合集。`
+          })
+        } else if (mode === 'update') {
+          this.finishDrawerImport({
+            phase: 'completed',
+            page: result.pages,
+            imported: result.added,
+            skipped: result.skipped,
+            title,
+            drawerId: result.drawer?.id ?? null,
+            message: result.added
+              ? `合集“${title}”已更新，新增 ${result.added} 条作品${result.skipped ? `（${result.skipped} 条已在抽屉中）` : ''}。`
+              : `合集“${title}”已是最新，没有新增作品${result.skipped ? `（共 ${result.skipped} 条）` : ''}。`
+          })
+        } else {
+          this.finishDrawerImport({
+            phase: 'completed',
+            page: result.pages,
+            imported: result.added,
+            skipped: result.skipped,
+            title,
+            drawerId: result.drawer?.id ?? null,
+            message: `已导入合集“${title}”，共 ${result.added} 条作品${
+              result.skipped ? `（${result.skipped} 条已在抽屉中）` : ''
+            }。`
+          })
+        }
+      } catch (error) {
+        if (this.drawerImport !== state) return
+        const detail = publicError(error)
+        const partial = state.imported
+        this.finishDrawerImport({
+          phase: detail.code === 'CANCELLED' ? 'cancelled' : 'failed',
+          message: partial ? `${detail.message}（已导入的 ${partial} 条作品保留在抽屉中）` : detail.message
+        })
+      } finally {
+        this.libraryRevision++
+        this.changed()
+      }
+    })
+    void task.catch((error) => {
+      if (this.drawerImport !== state) return
+      const detail = publicError(error)
+      this.finishDrawerImport({
+        phase: detail.code === 'CANCELLED' ? 'cancelled' : 'failed',
+        message: detail.message
+      })
+    })
+    return state.id
+  }
+  /**
+   * Starts a background import of several collections picked from 收藏 → 合集.
+   * Each collection becomes its own drawer; failures are kept so the user can
+   * retry just those collections from the status bar.
+   */
+  private startDrawerBatchImport(accountId: string, mixIds: string[], retry = false): string {
+    const state: DrawerImportProgress & { cancel: boolean } = {
+      id: randomUUID(),
+      accountId,
+      mode: 'import',
+      phase: 'resolving',
+      page: 0,
+      imported: 0,
+      skipped: 0,
+      title: '',
+      drawerId: null,
+      message: null,
+      batch: {
+        index: 0,
+        total: mixIds.length,
+        succeeded: 0,
+        skippedCollections: 0,
+        failed: 0,
+        added: 0
+      },
+      failures: [],
+      cancel: false
+    }
+    this.drawerImport = state
+    this.publishDrawerImport()
+    const task = this.runBackground(accountId, async (check) => {
+      const guard = () => {
+        check()
+        if (this.drawerImport !== state || state.cancel) throw new AppError('CANCELLED', '已停止导入合集。')
+      }
+      try {
+        const result = await this.favoriteActions.importDrawersFromMixes(accountId, mixIds, {
+          onProgress: (progress) => {
+            if (this.drawerImport !== state) return
+            state.phase = progress.phase
+            state.page = progress.page
+            state.imported = progress.imported
+            state.skipped = progress.skipped
+            if (progress.title) state.title = progress.title
+            state.drawerId = progress.drawerId
+            state.batch = progress.batch
+            this.publishDrawerImport()
+          },
+          check: guard,
+          retry
+        })
+        if (this.drawerImport !== state) return
+        state.failures = result.failures
+        state.batch = {
+          ...(state.batch ?? {
+            index: mixIds.length,
+            total: mixIds.length,
+            succeeded: 0,
+            skippedCollections: 0,
+            failed: 0,
+            added: 0
+          }),
+          index: mixIds.length,
+          succeeded: result.succeeded,
+          skippedCollections: result.skippedCollections,
+          failed: result.failures.length,
+          added: result.added
+        }
+        const parts = [`已导入 ${result.succeeded} 个合集（共 ${result.added} 条作品）`]
+        if (result.skippedCollections) parts.push(`跳过 ${result.skippedCollections} 个已导入的合集`)
+        if (result.failures.length) parts.push(`${result.failures.length} 个合集导入失败`)
+        const summary = parts.join('，')
+        if (result.cancelled) {
+          this.finishDrawerImport({ phase: 'cancelled', message: `已停止导入：${summary}。` })
+        } else {
+          this.finishDrawerImport({
+            phase: result.failures.length && !result.succeeded ? 'failed' : 'completed',
+            message: `${summary}。`
+          })
+        }
+      } catch (error) {
+        if (this.drawerImport !== state) return
+        const detail = publicError(error)
+        this.finishDrawerImport({
+          phase: detail.code === 'CANCELLED' ? 'cancelled' : 'failed',
+          message: detail.message
+        })
+      } finally {
+        this.libraryRevision++
+        this.changed()
+      }
+    })
+    void task.catch((error) => {
+      if (this.drawerImport !== state) return
+      const detail = publicError(error)
+      this.finishDrawerImport({
+        phase: detail.code === 'CANCELLED' ? 'cancelled' : 'failed',
+        message: detail.message
+      })
+    })
+    return state.id
+  }
   private async favoriteReadOperation(
     accountId: string,
     mode: 'sync' | 'update' = 'sync',
@@ -1984,6 +3039,8 @@ export class Application {
     return task.stage === 'all' ? 'favorites' : task.stage === 'folders' ? 'folders' : 'folderItems'
   }
   private async quiesce(): Promise<void> {
+    if (this.drawerImport && ['resolving', 'importing'].includes(this.drawerImport.phase))
+      this.drawerImport.cancel = true
     await this.unlike.stop()
     await this.favoriteActions.idle(true)
     const paused = Promise.all([this.collection.pause(), this.favorites.pause()])
@@ -2022,7 +3079,11 @@ export class Application {
         'favoriteFoldersRefresh',
         'favoriteFolderDiff',
         'favoriteSyncToCloud',
-        'favoriteSyncAutoStart'
+        'favoriteSyncAutoStart',
+        'favoriteDrawerImport',
+        'favoriteMixesList',
+        'favoriteDrawerImportBatch',
+        'favoriteDrawerUpdateCollection'
       ].includes(command) ||
       (['collectionControl', 'favoritesControl', 'unlikeControl'].includes(command) &&
         input.action === 'resume')
@@ -2063,6 +3124,15 @@ export class Application {
         'favoriteFolderRenameCloud',
         'favoriteFolderDeleteCloud',
         'favoriteFolderDeleteLocal',
+        'favoriteDrawerCreate',
+        'favoriteDrawerDelete',
+        'favoriteDrawerAddFolders',
+        'favoriteDrawerRemoveFolders',
+        'favoriteDrawerImport',
+        'favoriteMixesList',
+        'favoriteDrawerImportBatch',
+        'favoriteDrawerImportDismiss',
+        'favoriteDrawerUpdateCollection',
         'favoriteFoldersReconcile',
         'favoriteFolderMoveWorks',
         'favoriteFolderUpdateWorks',
@@ -2140,6 +3210,12 @@ export class Application {
             )
         }
         this.parent()?.webContents.setZoomFactor(value.zoom)
+        if (
+          value.hideUnavailableWorks !== previous.hideUnavailableWorks ||
+          (value.hideUnavailableWorks &&
+            value.hideUnavailableIncludeCovers !== previous.hideUnavailableIncludeCovers)
+        )
+          this.libraryRevision++
         this.changed()
         return value
       }
@@ -2447,6 +3523,251 @@ export class Application {
           this.changed()
           return result
         }
+      case 'favoriteDrawers':
+        await this.active(input.accountId)
+        return this.database.call('favoriteDrawers', { accountId: input.accountId })
+      case 'favoriteDrawerCreate': {
+        const account = await this.active(input.accountId)
+        const drawer = await this.database.call('favoriteDrawerCreate', {
+          accountId: input.accountId,
+          remoteId: account.remoteId ?? '',
+          title: input.title,
+          folderId: input.folderId ?? null
+        })
+        this.libraryRevision++
+        this.changed()
+        return drawer
+      }
+      case 'favoriteDrawerImportLocal': {
+        if (this.localImportRunning) throw new AppError('BUSY', '本地视频夹正在后台导入内容，请稍候再试。')
+        const account = await this.active(input.accountId)
+        const options = {
+          title: '选择本地视频夹',
+          buttonLabel: '导入',
+          properties: ['openDirectory' as const, 'multiSelections' as const]
+        }
+        const win = this.parent()
+        const picked = win ? await dialog.showOpenDialog(win, options) : await dialog.showOpenDialog(options)
+        if (picked.canceled || !picked.filePaths.length) return { drawers: [], cancelled: true }
+        const scanned: ScannedLocalFolder[] = []
+        for (const directory of picked.filePaths) scanned.push(await scanLocalFolder(directory))
+        const customTitle = input.title?.trim()
+        if (customTitle && scanned[0]) scanned[0] = { ...scanned[0], title: customTitle }
+        const registered = await this.database.call('localFolderRegister', {
+          accountId: input.accountId,
+          remoteId: account.remoteId ?? '',
+          folders: scanned.map((folder) => ({
+            title: folder.title,
+            children: folder.children.map((child) => child.title)
+          }))
+        })
+        // Drawer cards appear right away; thumbnails and works are filled in the background.
+        this.libraryRevision++
+        this.changed()
+        void this.importLocalFolderContents(input.accountId, scanned, registered.drawers)
+        const ids = new Set(registered.drawers.map((drawer) => drawer.id))
+        const drawers = (await this.database.call('favoriteDrawers', { accountId: input.accountId })).filter(
+          (drawer) => ids.has(drawer.id)
+        )
+        return { drawers, cancelled: false }
+      }
+      case 'favoriteDrawerUpdateLocal': {
+        if (this.localImportRunning) throw new AppError('BUSY', '本地视频夹正在后台导入内容，请稍候再试。')
+        await this.active(input.accountId)
+        const source = await this.database.call('localFolderSource', {
+          accountId: input.accountId,
+          drawerId: input.drawerId
+        })
+        if (!source)
+          throw new AppError('DRAWER_CHANGED', '找不到这个本地视频夹的原始文件夹，请删除后重新导入。')
+        const info = await stat(source.path).catch(() => null)
+        if (!info?.isDirectory())
+          throw new AppError('DRAWER_CHANGED', `找不到原始文件夹：${source.path}，请确认磁盘上的文件夹仍在。`)
+        this.localImportRunning = true
+        let handedOff = false
+        try {
+          const scanned = await scanLocalFolder(source.path)
+          const result = await this.database.call('localFolderSync', {
+            accountId: input.accountId,
+            drawerId: input.drawerId,
+            rootPath: source.path,
+            works: scanned.works,
+            children: scanned.children.map((child) => ({
+              title: child.title,
+              path: child.path,
+              works: child.works
+            }))
+          })
+          this.libraryRevision++
+          this.changed()
+          if (result.covers.length) {
+            handedOff = true
+            void this.refreshLocalCovers(result.covers)
+          }
+          return { started: true }
+        } finally {
+          if (!handedOff) this.localImportRunning = false
+        }
+      }
+      case 'localWorkDuration': {
+        await this.active(input.accountId)
+        return this.database.call('localWorkDuration', {
+          workId: input.workId,
+          durationMs: input.durationMs
+        })
+      }
+      case 'favoriteLocalMediaRemoveWorks': {
+        await this.active(input.accountId)
+        const result = await this.database.call('favoriteLocalMediaRemoveWorks', input)
+        this.libraryRevision++
+        this.changed()
+        return result
+      }
+      case 'favoriteDrawerDelete': {
+        await this.active(input.accountId)
+        const result = await this.database.call('favoriteDrawerDelete', input)
+        this.libraryRevision++
+        this.changed()
+        return result
+      }
+      case 'favoriteDrawerRename': {
+        await this.active(input.accountId)
+        const drawers = await this.database.call('favoriteDrawers', { accountId: input.accountId })
+        if (!drawers.some((entry) => entry.id === input.drawerId))
+          throw new AppError('DRAWER_CHANGED', '抽屉已变化，请重新读取。')
+        const folders = await this.database.call('favoriteFolders', { accountId: input.accountId })
+        const folder = folders.find((entry) => entry.id === input.drawerId)
+        if (folder) {
+          // A regular favorite folder used as a drawer: reuse the folder rename
+          // paths so local folders queue writeback and cloud folders sync.
+          await this.favorites.pause()
+          if (folder.managedLocally)
+            await this.favoriteActions.renameFolder(input.accountId, input.drawerId, input.title)
+          else await this.favoriteActions.renameCloudFolder(input.accountId, input.drawerId, input.title)
+          this.libraryRevision++
+        } else {
+          await this.database.call('favoriteDrawerRename', input)
+          this.libraryRevision++
+          this.changed()
+        }
+        const updated = await this.database.call('favoriteDrawers', { accountId: input.accountId })
+        const drawer = updated.find((entry) => entry.id === input.drawerId)
+        if (!drawer) throw new AppError('DRAWER_CHANGED', '抽屉已变化，请重新读取。')
+        return drawer
+      }
+      case 'favoriteDrawerAddFolders':
+        await this.active(input.accountId)
+        {
+          const drawer = await this.database.call('favoriteDrawerAddFolders', input)
+          this.libraryRevision++
+          this.changed()
+          return drawer
+        }
+      case 'favoriteDrawerRemoveFolders':
+        await this.active(input.accountId)
+        {
+          const drawer = await this.database.call('favoriteDrawerRemoveFolders', input)
+          this.libraryRevision++
+          this.changed()
+          return drawer
+        }
+      case 'favoriteMixesList': {
+        await this.active(input.accountId)
+        const parsed = parseMixLink(input.link)
+        if (parsed.kind === 'mix' || parsed.kind === 'short' || parsed.kind === 'work')
+          return { kind: 'single' as const }
+        if (parsed.kind !== 'favoriteMixes')
+          return {
+            kind: 'invalid' as const,
+            reason: parsed.kind === 'invalid' ? parsed.reason : '链接无法识别。'
+          }
+        this.assertDrawerImportReady('读取收藏合集')
+        this.assertAvailable(input.accountId, ['mixList'])
+        const mixes = await this.favoriteActions.listFavoriteMixes(input.accountId, {
+          check: () => {
+            if (this.closing) throw new AppError('CLOSING', '应用正在退出，未发送新的请求。')
+          }
+        })
+        return { kind: 'favoriteMixes' as const, mixes }
+      }
+      case 'favoriteDrawerImportBatch': {
+        await this.active(input.accountId)
+        this.assertDrawerImportReady('导入合集')
+        this.assertAvailable(input.accountId, ['mixItems'])
+        if (this.drawerImportNotice) {
+          clearTimeout(this.drawerImportNotice)
+          this.drawerImportNotice = null
+        }
+        const id = this.startDrawerBatchImport(input.accountId, input.mixIds, input.retry === true)
+        return { started: true, id }
+      }
+      case 'favoriteDrawerImportDismiss': {
+        await this.active(input.accountId)
+        if (
+          this.drawerImport &&
+          this.drawerImport.accountId === input.accountId &&
+          !['resolving', 'importing'].includes(this.drawerImport.phase)
+        ) {
+          if (this.drawerImportNotice) {
+            clearTimeout(this.drawerImportNotice)
+            this.drawerImportNotice = null
+          }
+          this.drawerImport = null
+          this.changed()
+        }
+        return null
+      }
+      case 'favoriteDrawerImport': {
+        await this.active(input.accountId)
+        this.assertDrawerImportReady('导入合集')
+        this.assertAvailable(input.accountId, ['mixItems'])
+        if (this.drawerImportNotice) {
+          clearTimeout(this.drawerImportNotice)
+          this.drawerImportNotice = null
+        }
+        const id = this.startDrawerCollectionImport(
+          input.accountId,
+          'import',
+          input.title ?? '',
+          (onProgress, check) =>
+            this.favoriteActions.importDrawerFromLink(input.accountId, input.link, input.title ?? null, {
+              onProgress,
+              check
+            })
+        )
+        return { started: true, id }
+      }
+      case 'favoriteDrawerUpdateCollection': {
+        await this.active(input.accountId)
+        this.assertDrawerImportReady('更新合集')
+        this.assertAvailable(input.accountId, ['mixItems'])
+        const drawer = (await this.database.call('favoriteDrawers', { accountId: input.accountId })).find(
+          (entry) => entry.id === input.drawerId
+        )
+        if (!drawer) throw new AppError('DRAWER_CHANGED', '抽屉已变化，请重新读取。')
+        if (!drawer.source)
+          throw new AppError('INVALID_INPUT', '这个抽屉不是从合集链接导入的，没有可更新的合集。')
+        if (this.drawerImportNotice) {
+          clearTimeout(this.drawerImportNotice)
+          this.drawerImportNotice = null
+        }
+        const id = this.startDrawerCollectionImport(
+          input.accountId,
+          'update',
+          drawer.title,
+          (onProgress, check) =>
+            this.favoriteActions.refreshDrawerFromCollection(input.accountId, input.drawerId, {
+              onProgress,
+              check
+            })
+        )
+        return { started: true, id }
+      }
+      case 'favoriteDrawerImportCancel': {
+        const current = this.drawerImport
+        if (current && current.accountId === input.accountId && !current.cancel) current.cancel = true
+        return null
+      }
       case 'favoriteFoldersReconcile':
         await this.active(input.accountId)
         this.assertAvailable(input.accountId, ['folders'])
@@ -2676,6 +3997,14 @@ export class Application {
         return this.syncMissingAuthorIds(input.accountId)
       case 'stopMissingAuthorIds':
         return this.stopMissingAuthorIds(input.accountId)
+      case 'refreshUnavailable':
+        return this.refreshUnavailable(input.accountId)
+      case 'stopUnavailableRefresh':
+        return this.stopUnavailableRefresh(input.accountId)
+      case 'startTailCheck':
+        return this.startTailCheck(input.accountId)
+      case 'stopTailCheck':
+        return this.stopTailCheck(input.accountId)
       case 'aiTestConnection':
         return this.aiClassifier.testConnection(input.provider)
       case 'favoritesStart':
@@ -2720,7 +4049,11 @@ export class Application {
           this.assertAvailable(input.accountId, ['likes'])
           if (this.unlike.running || this.favorites.running)
             throw new AppError('BUSY', '请先停止其他采集或取消点赞 / 收藏任务。')
-          return this.collection.start(input.accountId, input.mode)
+          return this.collection.start(
+            input.accountId,
+            input.mode === 'like-order' ? 'full' : input.mode,
+            input.mode === 'like-order' ? 'like-order' : null
+          )
         })
       case 'collectionControl':
         await this.active(input.accountId)
@@ -2814,6 +4147,7 @@ export class Application {
         })
       }
       case 'queueCreate':
+      case 'queueMode':
       case 'queueResume':
       case 'queueMove':
       case 'queueProgress':
@@ -2886,6 +4220,9 @@ export class Application {
         return {
           ...info,
           coverCacheBytes: await coverCacheBytes(resolveCoverCacheDir(preferences.coverCachePath, userData)),
+          unfillableLikes: input.accountId
+            ? await this.database.call('unfillableLikes', { accountId: input.accountId })
+            : 0,
           mediaCache: {
             ...stats,
             folder: resolveMediaCacheDir(preferences.mediaCachePath, userData),
@@ -2955,6 +4292,9 @@ export class Application {
       case 'clearCoverCache': {
         const preferences = await this.database.call('appPreferences', {})
         await clearCoverCacheFiles(resolveCoverCacheDir(preferences.coverCachePath, app.getPath('userData')))
+        // Covers are gone, so unavailable works no longer have a cover to keep visible.
+        await this.database.call('clearUnavailableCovers', undefined)
+        this.libraryRevision++
         this.changed()
         return null
       }
@@ -3029,6 +4369,31 @@ export class Application {
           }
           await validateQueue()
           guard()
+          const localMedia = await this.database.call('localWorkMedia', { workId: input.workId })
+          if (localMedia) {
+            const [work] = await this.database.call('worksByIds', { workIds: [input.workId] })
+            if (!work) throw new AppError('WORK_NOT_FOUND', '本地作品已不存在，请重新扫描文件夹。')
+            guard()
+            const id = encodeURIComponent(input.workId)
+            const videoParts =
+              localMedia.kind === 'video'
+                ? localMedia.videoPaths.map((_, index) => `mylike://local/video/${id}/${index}`)
+                : []
+            return {
+              work: { ...work, isLive: !!work.isLive },
+              caption: '',
+              videos: videoParts.slice(0, 1),
+              ...(videoParts.length > 1 ? { videoParts } : {}),
+              images:
+                localMedia.kind === 'gallery'
+                  ? localMedia.imagePaths.map((_, index) => ({
+                      url: `mylike://local/image/${id}/${index}`,
+                      liveUrl: null
+                    }))
+                  : [],
+              music: null
+            }
+          }
           this.activeMedia = request
           try {
             await this.identity(input.accountId, guard)
@@ -3182,7 +4547,13 @@ export class Application {
   }
   async close(): Promise<void> {
     this.closing = true
+    if (this.drawerImportNotice) {
+      clearTimeout(this.drawerImportNotice)
+      this.drawerImportNotice = null
+    }
+    if (this.drawerImport) this.drawerImport.cancel = true
     this.engine.setObserver(null)
+    if (typeof this.engine.setAvailabilityHandler === 'function') this.engine.setAvailabilityHandler(null)
     this.authentication.stop()
     await this.accountAction?.catch(() => {})
     await this.unlike.stop()

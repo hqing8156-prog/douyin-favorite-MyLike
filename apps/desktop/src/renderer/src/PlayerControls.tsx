@@ -229,12 +229,15 @@ export function GalleryProgress({
   count,
   active,
   progress,
+  live,
   select
 }: {
   count: number
   active: number
   progress: number
-  select: (index: number) => void
+  /** Per-slide flag: live slides map the pointer's position inside their segment to a clip time. */
+  live?: boolean[]
+  select: (index: number, fraction?: number) => void
 }) {
   const root = useRef<HTMLDivElement>(null),
     pointer = useRef<number | null>(null),
@@ -245,6 +248,13 @@ export function GalleryProgress({
     const bounds = root.current?.getBoundingClientRect()
     if (!bounds?.width) return null
     return Math.min(count - 1, Math.max(0, Math.floor(((clientX - bounds.left) / bounds.width) * count)))
+  }
+  // Position within the segment itself (gap excluded); only live segments report one.
+  const fractionAt = (clientX: number, index: number) => {
+    if (!live?.[index]) return undefined
+    const bounds = (root.current?.children[index] as HTMLElement | undefined)?.getBoundingClientRect()
+    if (!bounds?.width) return undefined
+    return Math.max(0, Math.min(1, (clientX - bounds.left) / bounds.width))
   }
   return (
     <div
@@ -259,14 +269,20 @@ export function GalleryProgress({
         pointer.current = event.pointerId
         lastSelected.current = index
         event.currentTarget.setPointerCapture(event.pointerId)
-        select(index)
+        select(index, fractionAt(event.clientX, index))
       }}
       onPointerMove={(event) => {
         if (pointer.current !== event.pointerId) return
         const index = indexAt(event.clientX)
-        if (index === null || index === lastSelected.current) return
+        if (index === null) return
+        const fraction = fractionAt(event.clientX, index)
+        if (index === lastSelected.current) {
+          // Dragging inside a live segment scrubs the clip; inside a still slide nothing moves.
+          if (fraction !== undefined) select(index, fraction)
+          return
+        }
         lastSelected.current = index
-        select(index)
+        select(index, fraction)
       }}
       onPointerUp={(event) => {
         if (pointer.current === event.pointerId) pointer.current = null

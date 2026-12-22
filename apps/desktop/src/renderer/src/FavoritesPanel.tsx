@@ -1,6 +1,6 @@
 import { CollectionActions } from './CollectionActions'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import { Cloud, Pencil, Sparkles, Trash2 } from 'lucide-react'
+import { Cloud, CloudOff, Pencil, Sparkles, Trash2 } from 'lucide-react'
 import { type FavoriteFolder, type FavoritesTask, type Snapshot } from '../../shared/contracts'
 import type { RecoveryState } from '../../shared/recovery-state'
 import { taskRecovery } from '../../shared/task-recovery'
@@ -219,16 +219,14 @@ export function FavoritesPanel({
                 displayLabel: (
                   <>
                     <span className="select-option-folder-title">{folder.title}</span>
-                    {folder.remoteId && (
-                      <span
-                        className="select-option-status"
-                        role="img"
-                        aria-label="云端有此收藏夹"
-                        title="云端有此收藏夹"
-                      >
-                        <Cloud size={14} />
-                      </span>
-                    )}
+                    <span
+                      className="select-option-status"
+                      role="img"
+                      aria-label={folder.localOnly ? '仅本机收藏夹' : '云端收藏夹'}
+                      title={folder.localOnly ? '仅本机收藏夹' : '云端收藏夹'}
+                    >
+                      {folder.localOnly ? <CloudOff size={14} /> : <Cloud size={14} />}
+                    </span>
                     <span className="select-option-folder-count">· {folder.localCount}</span>
                   </>
                 )

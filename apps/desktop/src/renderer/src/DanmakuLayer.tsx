@@ -14,20 +14,22 @@ type Props = {
   video: RefObject<HTMLVideoElement | null>
   items: DanmakuItem[]
   opacity: number
-  size: 'small' | 'medium' | 'large'
+  fontSize: number
+  bold: boolean
   speed: number
-  region: 'quarter' | 'half' | 'full'
+  region: number
   rotation: number
 }
 const BASE_CROSS_SECONDS = 8
-const fontFor = (size: number) => `700 ${size}px "PingFang SC", "Microsoft YaHei", system-ui, sans-serif`
+const fontFor = (size: number, bold: boolean) =>
+  `${bold ? 700 : 400} ${size}px "PingFang SC", "Microsoft YaHei", system-ui, sans-serif`
 
 /**
  * Canvas danmaku overlay. Position is a pure function of the layer's own
  * item list and the video clock, so pausing, seeking, rate changes and window
  * changes stay in sync without per-item animation state.
  */
-export function DanmakuLayer({ video, items, opacity, size, speed, region, rotation }: Props) {
+export function DanmakuLayer({ video, items, opacity, fontSize, bold, speed, region, rotation }: Props) {
   const canvas = useRef<HTMLCanvasElement>(null)
   const placed = useRef<Placed[]>([])
   const geometry = useRef({ width: 0, height: 0, fontSize: 16, lineHeight: 22 })
@@ -113,16 +115,11 @@ export function DanmakuLayer({ video, items, opacity, size, speed, region, rotat
     }
     const context = node.getContext('2d')
     if (!context) return
-    // Scale from the full player width, not the (possibly narrowed) stage width
-    // or its height: opening a side panel must not shrink the text, and a tall
-    // portrait video would otherwise produce oversized text vertically.
-    const factor = size === 'small' ? 0.013 : size === 'large' ? 0.021 : 0.0165
-    const fontSize = Math.max(12, Math.min(28, Math.round(rect.baseWidth * factor)))
+    // The font size is a fixed pixel value chosen by the user; opening a side
+    // panel must not shrink the text.
     const lineHeight = Math.round(fontSize * 1.35)
-    const regionFactor = region === 'quarter' ? 0.28 : region === 'full' ? 0.92 : 0.54
-    const laneLimit = region === 'quarter' ? 3 : region === 'half' ? 4 : 16
-    const laneCount = Math.max(1, Math.min(laneLimit, Math.floor((rect.height * regionFactor) / lineHeight)))
-    context.font = fontFor(fontSize)
+    const laneCount = Math.max(1, Math.floor((rect.height * region) / lineHeight))
+    context.font = fontFor(fontSize, bold)
     const freeAt = new Array<number>(laneCount).fill(Number.NEGATIVE_INFINITY)
     // Constant pixel speed keeps long and short comments moving together.
     const pxPerSec = (rect.width / BASE_CROSS_SECONDS) * Math.max(0.25, speed)
@@ -152,7 +149,7 @@ export function DanmakuLayer({ video, items, opacity, size, speed, region, rotat
     }
     placed.current = next
     geometry.current = { width: rect.width, height: rect.height, fontSize, lineHeight }
-  }, [rect, items, size, speed, region, rotation])
+  }, [rect, items, fontSize, bold, speed, region, rotation])
 
   useEffect(() => {
     let frame = 0
@@ -172,7 +169,7 @@ export function DanmakuLayer({ video, items, opacity, size, speed, region, rotat
       context.globalAlpha = opacity
       context.textBaseline = 'middle'
       context.lineJoin = 'round'
-      context.font = fontFor(fontSize)
+      context.font = fontFor(fontSize, bold)
       context.lineWidth = Math.max(1.5, fontSize / 14)
       context.strokeStyle = 'rgba(0, 0, 0, 0.72)'
       for (const item of placed.current) {
@@ -188,7 +185,7 @@ export function DanmakuLayer({ video, items, opacity, size, speed, region, rotat
     }
     frame = requestAnimationFrame(draw)
     return () => cancelAnimationFrame(frame)
-  }, [video, opacity, rotation])
+  }, [video, opacity, bold, rotation])
 
   return <canvas ref={canvas} className="danmaku-layer" aria-hidden="true" />
 }

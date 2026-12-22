@@ -1,3 +1,5 @@
+import { isLocalWorkId } from '../../shared/contracts'
+
 type Props = {
   author: string
   authorId: string | null
@@ -25,6 +27,30 @@ export function AuthorName({
   copyAuthor,
   className
 }: Props) {
+  // Local works have no Douyin profile to open and no author unless the file name names one.
+  if (isLocalWorkId(workId)) {
+    if (!author) return null
+    return (
+      <span
+        className={className}
+        title="右键复制作者名称"
+        onContextMenu={(event) => {
+          event.preventDefault()
+          event.stopPropagation()
+          copyAuthor(author)
+        }}
+        onKeyDown={(event) => {
+          if (event.key === 'ContextMenu' || (event.key === 'F10' && event.shiftKey)) {
+            event.preventDefault()
+            event.stopPropagation()
+            copyAuthor(author)
+          }
+        }}
+      >
+        @{author}
+      </span>
+    )
+  }
   const classes = ['author-name-action', className].filter(Boolean).join(' ')
   if (!author) return <span className={className}>@未知作者</span>
   return (

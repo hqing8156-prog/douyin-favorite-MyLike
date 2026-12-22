@@ -9,7 +9,14 @@ import type { QueueState, Work } from '../../src/shared/contracts'
 
 const directories: string[] = [],
   stores: Store[] = []
-const filter = { search: '', mediaType: 'all' as const, year: null, month: null, sort: 'published' as const }
+const filter = {
+  search: '',
+  mediaType: 'all' as const,
+  year: null,
+  month: null,
+  sort: 'published' as const,
+  direction: 'desc' as const
+}
 const item = (n: number): Work => ({
   id: String(n),
   title: `作品${n}`,
@@ -102,7 +109,7 @@ describe('persistent playback queues', () => {
     expect(() =>
       store.call('queueCreate', {
         accountId: 'b',
-        source: { type: 'ids', ids: ['1'], sort: 'published' },
+        source: { type: 'ids', ids: ['1'], sort: 'published', direction: 'desc' },
         mode: 'sequence'
       })
     ).toThrow(/不在当前账号/)
@@ -116,7 +123,7 @@ describe('persistent playback queues', () => {
     expect(store.call('queueState', { accountId: 'a' })?.queueId).toBe(previous.queueId)
     const selected = store.call('queueCreate', {
       accountId: 'a',
-      source: { type: 'ids', ids: ['2', '8', '2', '4'], sort: 'published' },
+      source: { type: 'ids', ids: ['2', '8', '2', '4'], sort: 'published', direction: 'desc' },
       mode: 'sequence'
     })
     expect(selected).toMatchObject({ total: 3, work: { id: '8' } })
@@ -210,6 +217,108 @@ describe('persistent playback queues', () => {
         position: { seconds: 100, slide: 0, musicSeconds: 0 }
       })
     ).toThrow(/队列已变化/)
+  })
+  it('plays a reverse queue from the oldest item and honors a clicked start item', () => {
+    const { store } = setup(5)
+    const queue = store.call('queueCreate', {
+      accountId: 'a',
+      source: { type: 'filter', filter },
+      mode: 'reverse'
+    })
+    expect(queue).toMatchObject({
+      mode: 'reverse',
+      total: 5,
+      index: 0,
+      work: { id: '1' },
+      next: { id: '2' }
+    })
+    expect(
+      store
+        .call('queueItems', { accountId: 'a', queueId: queue.queueId, offset: 0, limit: 50 })
+        .items.map((row) => row.work.id)
+    ).toEqual(['1', '2', '3', '4', '5'])
+    const clicked = store.call('queueCreate', {
+      accountId: 'a',
+      source: { type: 'filter', filter },
+      mode: 'reverse',
+      startWorkId: '3'
+    })
+    expect(clicked).toMatchObject({ mode: 'reverse', index: 2, work: { id: '3' }, next: { id: '4' } })
+  })
+  it('switches the live queue between sequence, reverse and shuffle while keeping the current work', () => {
+    const { store } = setup(5)
+    const started = create(store)
+    const moved = store.call('queueMove', { accountId: 'a', queueId: started.queueId, target: 'next' })
+    expect(moved).toMatchObject({
+      index: 1,
+      work: { id: '4' },
+      next: { id: '3' },
+      revision: 1
+    })
+    const reversed = store.call('queueMode', {
+      accountId: 'a',
+      queueId: started.queueId,
+      mode: 'reverse'
+    })
+    expect(reversed).toMatchObject({
+      mode: 'reverse',
+      index: 3,
+      work: { id: '4' },
+      next: { id: '5' },
+      revision: 1
+    })
+    expect(
+      store
+        .call('queueItems', { accountId: 'a', queueId: started.queueId, offset: 0, limit: 50 })
+        .items.map((row) => row.work.id)
+    ).toEqual(['1', '2', '3', '4', '5'])
+    const back = store.call('queueMode', {
+      accountId: 'a',
+      queueId: started.queueId,
+      mode: 'sequence'
+    })
+    expect(back).toMatchObject({ mode: 'sequence', index: 1, work: { id: '4' }, next: { id: '3' } })
+    const shuffled = store.call('queueMode', {
+      accountId: 'a',
+      queueId: started.queueId,
+      mode: 'shuffle'
+    })
+    expect(shuffled).toMatchObject({ mode: 'shuffle', work: { id: '4' } })
+    const items = store.call('queueItems', {
+      accountId: 'a',
+      queueId: started.queueId,
+      offset: 0,
+      limit: 50
+    }).items
+    expect(items.map((row) => row.work.id).sort()).toEqual(['1', '2', '3', '4', '5'])
+    expect(items[shuffled.index]?.work.id).toBe('4')
+    expect(store.call('queueMode', { accountId: 'a', queueId: started.queueId, mode: 'shuffle' })).toEqual(
+      shuffled
+    )
+    expect(() => store.call('queueMode', { accountId: 'a', queueId: 'missing', mode: 'reverse' })).toThrow(
+      /队列已变化/
+    )
+  })
+  it('upgrades a v19 queue so it can switch to reverse playback', () => {
+    const { store, file } = setup(5)
+    const queue = create(store)
+    store.call('close', undefined)
+    const old = new DatabaseSync(file)
+    old.exec('ALTER TABLE playback_items DROP COLUMN basePosition; PRAGMA user_version=19;')
+    old.close()
+    const upgraded = new Store(file)
+    stores.push(upgraded)
+    const reversed = upgraded.call('queueMode', {
+      accountId: 'a',
+      queueId: queue.queueId,
+      mode: 'reverse'
+    })
+    expect(reversed).toMatchObject({ mode: 'reverse', index: 4, work: { id: '5' }, next: null })
+    expect(
+      upgraded
+        .call('queueItems', { accountId: 'a', queueId: queue.queueId, offset: 0, limit: 50 })
+        .items.map((row) => row.work.id)
+    ).toEqual(['1', '2', '3', '4', '5'])
   })
   it('backs up a real v3 schema before adding queues without losing library records', () => {
     const { store, file, folder } = setup()

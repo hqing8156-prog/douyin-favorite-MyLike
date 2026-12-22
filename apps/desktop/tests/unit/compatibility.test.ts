@@ -25,6 +25,7 @@ const query = {
   year: null,
   month: null,
   sort: 'published' as const,
+  direction: 'desc' as const,
   offset: 0,
   limit: 60
 }
@@ -107,7 +108,7 @@ it('keeps the core layout and uses only legacy task statuses even for partial co
   const task = save(store, folder(store), [work('1')], false, '0', true)
   expect(task.status).toBe('partial')
   inspect(file, (db) => {
-    expect(db.prepare('PRAGMA user_version').get()?.user_version).toBe(17)
+    expect(db.prepare('PRAGMA user_version').get()?.user_version).toBe(28)
     expect(
       db
         .prepare('PRAGMA table_info(works)')

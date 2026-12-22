@@ -16,19 +16,29 @@ export const WRITEBACK_BATCH_LIMIT = 100
 /** Reuse one cloud reconciliation across consecutive writeback batches. */
 export const WRITEBACK_SESSION_TTL_MS = 30 * 60_000
 export const idSchema = z.string().uuid()
-export const workIdSchema = z.string().regex(/^\d{1,30}$/)
+/** Platform work ids are numeric; local file works use `local-<uuid>`. */
+export const workIdSchema = z.string().regex(/^(?:\d{1,30}|local-[0-9a-fA-F-]{36})$/)
+export const isLocalWorkId = (id: string): boolean => id.startsWith('local-')
 /** Folder ids are remote numeric ids or locally generated `local-<uuid>` ids. */
 export const folderIdSchema = z.string().regex(/^[A-Za-z0-9_-]{1,100}$/)
 export const filterSchema = z.object({
   accountId: idSchema,
-  search: z.string().max(200).default(''),
+  search: z.string().max(50_000).default(''),
   mediaType: z.enum(['all', 'video', 'gallery', 'text']).default('all'),
   durationGreaterThanMs: z.number().int().min(0).max(86_400_000).nullable().optional(),
   year: z.number().int().min(2000).max(2200).nullable().default(null),
   month: z.number().int().min(1).max(12).nullable().default(null),
-  sort: z.enum(['published', 'collected']).default('published'),
+  sort: z.enum(['published', 'collected', 'liked', 'digg', 'duration']).default('published'),
+  /** Sort direction: desc (first click) flips to asc when the same choice is clicked again. */
+  direction: z.enum(['desc', 'asc']).default('desc'),
   source: z.enum(['likes', 'favorites', 'all']).optional(),
-  folderId: folderIdSchema.nullable().optional()
+  folderId: folderIdSchema.nullable().optional(),
+  /** Match works in any of these favorite folders (union, de-duplicated). */
+  folderIds: z.array(folderIdSchema).max(500).optional(),
+  /** Exclude works that belong to any of these favorite folders. */
+  excludeFolderIds: z.array(folderIdSchema).max(500).optional(),
+  /** Match only works that belong to every one of these favorite folders (intersection). */
+  intersectFolderIds: z.array(folderIdSchema).max(500).optional()
 })
 export const querySchema = filterSchema.extend({
   offset: z.number().int().min(0).max(1_000_000).default(0),
@@ -50,9 +60,12 @@ const queueSourceSchema = z.discriminatedUnion('type', [
     type: z.literal('ids'),
     source: z.enum(['likes', 'favorites']).optional(),
     ids: z.array(workIdSchema).min(1).max(100000),
-    sort: z.enum(['published', 'collected']).default('published')
+    sort: z.enum(['published', 'collected', 'liked', 'digg', 'duration']).default('published'),
+    direction: z.enum(['desc', 'asc']).default('desc')
   })
 ])
+const queueModeSchema = z.enum(['sequence', 'shuffle', 'reverse'])
+export type QueueMode = z.infer<typeof queueModeSchema>
 
 const favoriteWritebackSchema = z
   .object({
@@ -79,7 +92,10 @@ export const commands = {
   probe: z.object({ accountId: idSchema }),
   releaseEngine: z.object({}),
   collectPage: z.object({ accountId: idSchema, continue: z.boolean() }),
-  collectionStart: z.object({ accountId: idSchema, mode: z.enum(['update', 'incremental', 'recheck']) }),
+  collectionStart: z.object({
+    accountId: idSchema,
+    mode: z.enum(['update', 'incremental', 'recheck', 'like-order'])
+  }),
   runtimeEvents: z.object({ accountId: idSchema }),
   favoritesStart: z.object({
     accountId: idSchema,
@@ -161,6 +177,84 @@ export const commands = {
     accountId: idSchema,
     folderId: z.string().min(1).max(100)
   }),
+  favoriteDrawers: z.object({ accountId: idSchema }),
+  favoriteDrawerCreate: z.object({
+    accountId: idSchema,
+    title: z.string().trim().min(1).max(30),
+    /** Existing favorite folder to use as the drawer; omitted to create a pure local container. */
+    folderId: folderIdSchema.nullable().optional()
+  }),
+  favoriteDrawerDelete: z.object({ accountId: idSchema, drawerId: folderIdSchema }),
+  favoriteDrawerRename: z.object({
+    accountId: idSchema,
+    drawerId: folderIdSchema,
+    title: z.string().trim().min(1).max(30)
+  }),
+  favoriteDrawerAddFolders: z.object({
+    accountId: idSchema,
+    drawerId: folderIdSchema,
+    folderIds: z
+      .array(folderIdSchema)
+      .min(1)
+      .max(100)
+      .refine((ids) => new Set(ids).size === ids.length)
+  }),
+  favoriteDrawerRemoveFolders: z.object({
+    accountId: idSchema,
+    drawerId: folderIdSchema,
+    folderIds: z
+      .array(folderIdSchema)
+      .min(1)
+      .max(100)
+      .refine((ids) => new Set(ids).size === ids.length)
+  }),
+  favoriteDrawerImport: z.object({
+    accountId: idSchema,
+    /** Douyin collection link or share text containing one. */
+    link: z.string().trim().min(1).max(2000),
+    /** Drawer title; omitted to use the collection name. */
+    title: z.string().trim().min(1).max(30).nullable().optional()
+  }),
+  /** Inspects a pasted link; the starred-collections page returns its picker list. */
+  favoriteMixesList: z.object({
+    accountId: idSchema,
+    link: z.string().trim().min(1).max(2000)
+  }),
+  /** Imports several collections picked from 收藏 → 合集, one drawer each. */
+  favoriteDrawerImportBatch: z.object({
+    accountId: idSchema,
+    mixIds: z
+      .array(workIdSchema)
+      .min(1)
+      .max(200)
+      .refine((ids) => new Set(ids).size === ids.length),
+    /** Retrying failed collections also completes drawers that stopped partway. */
+    retry: z.boolean().optional()
+  }),
+  /** Clears a finished import notice that is waiting for the user, e.g. failures. */
+  favoriteDrawerImportDismiss: z.object({ accountId: idSchema }),
+  favoriteDrawerImportCancel: z.object({ accountId: idSchema }),
+  /** Imports local folders picked from the file system as local drawers. */
+  favoriteDrawerImportLocal: z.object({
+    accountId: idSchema,
+    /** Drawer title for the first picked folder; omitted to use the folder name. */
+    title: z.string().trim().min(1).max(30).nullable().optional()
+  }),
+  /** Rescans a local-media drawer's original folder and refreshes its works. */
+  favoriteDrawerUpdateLocal: z.object({ accountId: idSchema, drawerId: folderIdSchema }),
+  /** Removes local works from a local-media folder without any cloud request. */
+  favoriteLocalMediaRemoveWorks: z.object({
+    accountId: idSchema,
+    folderId: folderIdSchema,
+    workIds: z.array(workIdSchema).min(1).max(MAX_BATCH_SIZE)
+  }),
+  /** Saves the duration a local video reported when its metadata loaded. */
+  localWorkDuration: z.object({
+    accountId: idSchema,
+    workId: workIdSchema,
+    durationMs: z.number().int().min(0).max(86_400_000)
+  }),
+  favoriteDrawerUpdateCollection: z.object({ accountId: idSchema, drawerId: folderIdSchema }),
   favoriteFolderRenameCloud: z.object({
     accountId: idSchema,
     folderId: folderIdSchema,
@@ -227,6 +321,10 @@ export const commands = {
   stopVideoDurationSync: z.object({ accountId: idSchema }),
   syncMissingAuthorIds: z.object({ accountId: idSchema }),
   stopMissingAuthorIds: z.object({ accountId: idSchema }),
+  refreshUnavailable: z.object({ accountId: idSchema }),
+  stopUnavailableRefresh: z.object({ accountId: idSchema }),
+  startTailCheck: z.object({ accountId: idSchema }),
+  stopTailCheck: z.object({ accountId: idSchema }),
   aiTestConnection: z.object({ provider: z.enum(['deepseek', 'siliconflow']) }),
   collectionControl: z.object({
     accountId: idSchema,
@@ -260,9 +358,10 @@ export const commands = {
   queueCreate: z.object({
     accountId: idSchema,
     source: queueSourceSchema,
-    mode: z.enum(['sequence', 'shuffle']),
+    mode: queueModeSchema,
     startWorkId: workIdSchema.optional()
   }),
+  queueMode: z.object({ accountId: idSchema, queueId: idSchema, mode: queueModeSchema }),
   queueResume: z.object({ accountId: idSchema, queueId: idSchema }),
   queueMove: z.object({
     accountId: idSchema,
@@ -312,7 +411,15 @@ export const commands = {
   openDataFolder: z.object({ target: z.enum(['data', 'backups', 'logs']) }),
   openCacheFolder: z.object({ kind: z.enum(['cover', 'media']) }),
   openDownloadFolder: z.object({}),
-  openLogFile: z.object({ name: z.enum(['cover-refresh', 'duration-refresh', 'author-id-refresh']) }),
+  openLogFile: z.object({
+    name: z.enum([
+      'cover-refresh',
+      'duration-refresh',
+      'author-id-refresh',
+      'like-order',
+      'unavailable-refresh'
+    ])
+  }),
   pickCoverCacheDirectory: z.object({}),
   pickMediaCacheDirectory: z.object({}),
   pickBackupDirectory: z.object({}),
@@ -418,7 +525,7 @@ export type PlaybackScope = z.infer<typeof playbackScopeSchema>
 export type QueueCreate = z.infer<typeof commands.queueCreate>
 export interface QueueState extends PlaybackScope {
   source?: 'likes' | 'favorites' | 'all'
-  mode: 'sequence' | 'shuffle'
+  mode: QueueMode
   index: number
   total: number
   position: PlaybackPosition
@@ -446,6 +553,8 @@ export interface Work {
   mediaType: 'video' | 'gallery' | 'text'
   isLive: boolean
   durationMs?: number
+  /** Public like count reported by the platform; null when the source did not include it. */
+  diggCount?: number | null
   /** Douyin work type. 163 is an article/text work; 68 is an image gallery. */
   awemeType?: number | null
 }
@@ -489,6 +598,8 @@ export interface Media {
   work: Work
   caption?: string
   videos: string[]
+  /** Same-name local video segments that belong to one video work, played in order. */
+  videoParts?: string[]
   images: { url: string; liveUrl: string | null }[]
   music: string | null
   chapters?: MediaChapter[]
@@ -517,6 +628,8 @@ export interface LibraryPage {
   items: Work[]
   total: number
   years: number[]
+  /** Likes whose place in the likes list has not been recorded yet; they sort last. */
+  unrankedLikes?: number
 }
 export interface LibraryOverview {
   metadataBytes: number
@@ -543,10 +656,13 @@ export interface LibraryOverview {
   }[]
 }
 export type EngineStatus = 'stopped' | 'starting' | 'ready' | 'visible' | 'failed'
+export type CollectionOrigin = 'like-order' | 'rescan'
 export interface CollectionTask {
   id: string
   accountId: string
   mode: 'update' | 'full' | 'incremental' | 'recheck'
+  /** Which user action started this task; only meaningful for full traversals. */
+  origin?: CollectionOrigin | null
   phase: 'head' | 'backfill'
   status: 'running' | 'paused' | 'stopped' | 'completed'
   cursor: string
@@ -660,6 +776,19 @@ export interface DurationRefreshCheckpoint {
   lastRequestAt: number
   pauseReason: 'verification' | 'limited' | 'manual' | null
 }
+/** Works missing detail fields (works marked unavailable are excluded). */
+export interface AuthorIdRefreshStats {
+  /** Works missing at least one detail field. */
+  total: number
+  /** Works whose author ID is missing or invalid. */
+  authorId: number
+  /** Works without a cover URL. */
+  cover: number
+  /** Videos without a duration. */
+  duration: number
+  /** Works without a like count. */
+  diggCount: number
+}
 export interface AuthorIdRefreshProgress {
   accountId: string
   current: number
@@ -684,6 +813,54 @@ export interface CoverRefreshCheckpoint {
   workIds: string[]
   nextIndex: number
   updated: number
+  failed: number
+  lastRequestAt: number
+  pauseReason: 'verification' | 'limited' | 'manual' | null
+}
+/** Works locally marked as unavailable whose reachability can be rechecked. */
+export interface UnavailableRefreshStats {
+  total: number
+}
+export interface UnavailableRefreshProgress {
+  accountId: string
+  current: number
+  total: number
+  updated: number
+  stillUnavailable: number
+  failed: number
+  status: 'running' | 'paused'
+  pauseReason: 'verification' | 'limited' | 'manual' | 'interrupted' | null
+  stopping: boolean
+}
+export interface UnavailableRefreshCheckpoint {
+  accountId: string
+  workIds: string[]
+  nextIndex: number
+  updated: number
+  stillUnavailable: number
+  failed: number
+  lastRequestAt: number
+  pauseReason: 'verification' | 'limited' | 'manual' | null
+}
+/** Works without a recorded like order position that are still visible. */
+export interface TailCheckStats {
+  total: number
+}
+export interface TailCheckProgress {
+  accountId: string
+  current: number
+  total: number
+  unavailable: number
+  failed: number
+  status: 'running' | 'paused'
+  pauseReason: 'verification' | 'limited' | 'manual' | 'interrupted' | null
+  stopping: boolean
+}
+export interface TailCheckCheckpoint {
+  accountId: string
+  workIds: string[]
+  nextIndex: number
+  unavailable: number
   failed: number
   lastRequestAt: number
   pauseReason: 'verification' | 'limited' | 'manual' | null
@@ -732,6 +909,14 @@ export interface Snapshot {
   coverRefresh: CoverRefreshProgress | null
   durationRefresh: DurationRefreshProgress | null
   authorIdRefresh: AuthorIdRefreshProgress | null
+  /** Field breakdown of works still missing detail fields for the active account. */
+  authorIdRefreshStats: AuthorIdRefreshStats | null
+  unavailableRefresh: UnavailableRefreshProgress | null
+  /** Works the detail endpoint reported as unavailable for the active account. */
+  unavailableRefreshStats: UnavailableRefreshStats | null
+  tailCheck: TailCheckProgress | null
+  /** Visible works without a recorded like order position for the active account. */
+  tailCheckStats: TailCheckStats | null
   favoriteWritePending: number
   favoriteSync: FavoriteSyncProgress | null
   favoriteSyncLast: FavoriteSyncLast | null
@@ -756,7 +941,17 @@ export interface Snapshot {
   busy: boolean
   collection: CollectionTask | null
   collectionActivity: 'requesting' | 'waiting' | 'recycling' | 'confirming' | 'cooling' | 'probing' | null
+  /** Timing and size estimate for the running likes collection; null when idle. */
+  collectionProgress?: {
+    startedAt: number
+    /** Average milliseconds per completed page over recent pages; null until two pages finish. */
+    pageMs: number | null
+    /** Estimated total pages; null when no estimate is available. */
+    estimatedPages: number | null
+  } | null
   unlike: UnlikeTask | null
+  /** Running or recently finished background collection import for this account. */
+  drawerImport?: DrawerImportProgress | null
   libraryRevision: number
   playback: QueueState | null
   playbackPreferences: PlaybackPreferences
@@ -794,12 +989,16 @@ export interface DataInfo {
   backupsCount: number
   coverCacheBytes: number
   mediaCache: MediaCacheInfo
+  /** Likes without a place in the likes list after a complete traversal. */
+  unfillableLikes: number
 }
 export interface FavoriteFolder {
   id: string
   remoteId?: string | null
   localOnly?: boolean
   managedLocally?: boolean
+  /** Folder belongs to a local media drawer and is never written back to the cloud. */
+  localMedia?: boolean
   title: string
   remoteCount: number
   localCount: number
@@ -807,6 +1006,112 @@ export interface FavoriteFolder {
   pendingWrites?: number
   private?: boolean
   coverUrl?: string | null
+}
+/** A work scanned from a local folder, ready to be stored by the database worker. */
+export interface LocalMediaWorkEntry {
+  work: Work
+  kind: 'video' | 'gallery'
+  videoPath?: string | null
+  /** All video files of a same-name video group, in playback order. */
+  videoPaths?: string[]
+  imagePaths: string[]
+  coverPath?: string | null
+  folderPath: string
+}
+export interface LocalMediaFolderEntry {
+  title: string
+  folderPath: string
+  works: LocalMediaWorkEntry[]
+  children: { title: string; works: LocalMediaWorkEntry[] }[]
+}
+export interface FavoriteDrawerChild {
+  id: string
+  title: string
+  localCount: number
+  localOnly?: boolean
+  coverUrl?: string | null
+}
+/** Progress of a background import of a Douyin collection into a drawer. */
+export interface DrawerImportProgress {
+  /** Identity of this import run, so a dialog can follow the run it started. */
+  id: string
+  accountId: string
+  /** Whether this run creates a new drawer or refreshes an imported one. */
+  mode?: 'import' | 'update'
+  phase: 'resolving' | 'importing' | 'completed' | 'failed' | 'cancelled'
+  /** Collection pages fetched so far; 0 while the link is being resolved. */
+  page: number
+  /** Works saved into the drawer so far. */
+  imported: number
+  /** Works skipped because the drawer already had them. */
+  skipped: number
+  /** Drawer title once the collection name is known. */
+  title: string
+  /** Drawer id once the first page was saved. */
+  drawerId: string | null
+  /** Outcome or error text for terminal phases. */
+  message: string | null
+  /** Present while importing several collections picked from 收藏 → 合集. */
+  batch?: DrawerImportBatchProgress | null
+  /** Collections that could not be imported; kept so the user can retry them. */
+  failures?: DrawerImportFailure[]
+}
+export interface DrawerImportBatchProgress {
+  /** 1-based index of the collection being imported in this run. */
+  index: number
+  total: number
+  /** Collections fully imported / skipped as already imported / failed so far. */
+  succeeded: number
+  skippedCollections: number
+  failed: number
+  /** Works added across the collections finished in this run. */
+  added: number
+}
+export interface DrawerImportFailure {
+  mixId: string
+  title: string
+  message: string
+}
+/** A collection starred by the account, as listed under 收藏 → 合集. */
+export interface FavoriteMixSummary {
+  mixId: string
+  title: string
+  author: string
+  coverUrl: string | null
+  /** Episodes the collection currently contains (updated_to_episode). */
+  episodeCount: number
+  playCount: number
+  /** Local drawer already imported from this collection, when one exists. */
+  importedDrawerId?: string | null
+}
+/** Outcome of inspecting a pasted drawer import link. */
+export type FavoriteImportLinkState =
+  | { kind: 'single' }
+  | { kind: 'favoriteMixes'; mixes: FavoriteMixSummary[] }
+  | { kind: 'invalid'; reason: string }
+/**
+ * A drawer inside the local 收藏柜: it groups favorite folders and keeps its
+ * own works as the ones not covered by any child folder.
+ */
+export interface FavoriteDrawer {
+  /** The drawer folder's own id (an existing favorite folder or a local container). */
+  id: string
+  title: string
+  coverUrl: string | null
+  /** Latest cover from the drawer folder itself, ignoring child folders. */
+  ownCoverUrl?: string | null
+  folderCount: number
+  /** Works own to the drawer, excluding those covered by its child folders. */
+  ownCount: number
+  /** Works across the drawer and all child folders, de-duplicated. */
+  totalCount: number
+  /** Douyin collection this drawer was imported from, when known. */
+  source?: { kind: 'mix'; id: string } | null
+  /** Contains works imported from a Douyin collection (drawer import). */
+  importedContent?: boolean
+  /** Drawer created from local folders; hides cloud-only actions such as downloads. */
+  localMedia?: boolean
+  children: FavoriteDrawerChild[]
 }
 export interface PendingFavoriteWrite {
   kind: 'favorite-add' | 'folder-add' | 'folder-remove' | 'folder-create'
@@ -925,6 +1230,22 @@ export interface Outputs {
   favoriteFolderCreateLocal: FavoriteFolder
   favoriteFolderEditLocal: FavoriteFolder
   favoriteFolderDeleteLocal: { folderId: string; title: string; localCount: number }
+  favoriteDrawers: FavoriteDrawer[]
+  favoriteDrawerCreate: FavoriteDrawer
+  favoriteDrawerDelete: { drawerId: string; title: string }
+  favoriteDrawerRename: FavoriteDrawer
+  favoriteDrawerAddFolders: FavoriteDrawer
+  favoriteDrawerRemoveFolders: FavoriteDrawer
+  favoriteDrawerImport: { started: true; id: string }
+  favoriteDrawerImportLocal: { drawers: FavoriteDrawer[]; cancelled: boolean }
+  favoriteDrawerUpdateLocal: { started: true }
+  favoriteLocalMediaRemoveWorks: { folderId: string; removed: number }
+  localWorkDuration: null
+  favoriteMixesList: FavoriteImportLinkState
+  favoriteDrawerImportBatch: { started: true; id: string }
+  favoriteDrawerImportDismiss: null
+  favoriteDrawerImportCancel: null
+  favoriteDrawerUpdateCollection: { started: true; id: string }
   favoriteFolderRenameCloud: FavoriteFolder
   favoriteFolderDeleteCloud: { folderId: string; title: string; localCount: number }
   favoriteStatus: { collected: boolean; synced: boolean }
@@ -975,6 +1296,27 @@ export interface Outputs {
     stopped: boolean
   }
   stopMissingAuthorIds: null
+  refreshUnavailable: {
+    total: number
+    updated: number
+    stillUnavailable: number
+    failed: number
+    failureReasons: DataMaintenanceFailureReason[]
+    deferred: number
+    needsVerification: boolean
+    stopped: boolean
+  }
+  stopUnavailableRefresh: null
+  startTailCheck: {
+    total: number
+    unavailable: number
+    failed: number
+    failureReasons: DataMaintenanceFailureReason[]
+    deferred: number
+    needsVerification: boolean
+    stopped: boolean
+  }
+  stopTailCheck: null
   aiTestConnection: null
   snapshot: Snapshot
   createAccount: Account
@@ -1000,6 +1342,7 @@ export interface Outputs {
   unlikeHistory: UnlikeTask[]
   unlikeVerify: UnlikeTask
   queueCreate: QueueState
+  queueMode: QueueState
   queueResume: QueueState
   queueMove: QueueState
   queueProgress: QueueState
@@ -1052,6 +1395,7 @@ export interface DesktopAPI {
   onTopControlsVisibility(callback: (visibility: TopControlsVisibility) => void): () => void
   onTranscriptionProgress(callback: (progress: TranscriptionProgress) => void): () => void
   onDownloadProgress(callback: (progress: DownloadProgress) => void): () => void
+  onDrawerImportProgress(callback: (progress: DrawerImportProgress) => void): () => void
   onUpdateProgress(callback: (progress: UpdateDownloadProgress) => void): () => void
   onSenseVoiceProgress(callback: (progress: SenseVoiceDownloadProgress) => void): () => void
   onBeforeQuit(callback: () => Promise<void>): () => void

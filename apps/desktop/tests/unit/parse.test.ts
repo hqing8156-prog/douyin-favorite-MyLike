@@ -4,6 +4,9 @@ import {
   parseIdentity,
   parseFavoriteFolders,
   parseFavoritesPage,
+  parseMixList,
+  parseMixPage,
+  parseWorkMix,
   parseLikedPage,
   parseMedia,
   parseFavoriteState,
@@ -190,6 +193,14 @@ describe('platform responses', () => {
     expect(
       parseWork({ aweme_id: '125', author: { profile_url: 'https://example.com/user/nope' } }).authorUrl
     ).toBe(null)
+  })
+  it('parses the public like count and keeps an omitted count as null', () => {
+    expect(parseWork({ aweme_id: '123', statistics: { digg_count: 4567 } }).diggCount).toBe(4567)
+    expect(parseWork({ aweme_id: '124', statistics: { digg_count: '4567' } }).diggCount).toBe(4567)
+    expect(parseWork({ aweme_id: '125', digg_count: 12 }).diggCount).toBe(12)
+    expect(parseWork({ aweme_id: '126', statistics: { digg_count: 0 } }).diggCount).toBe(0)
+    expect(parseWork({ aweme_id: '127' }).diggCount).toBe(null)
+    expect(parseWork({ aweme_id: '128', statistics: { digg_count: 'unknown' } }).diggCount).toBe(null)
   })
   it('classifies collection items with article metadata as text works', () => {
     expect(
@@ -837,5 +848,193 @@ describe('main-world page request', () => {
     )
     expect(aborted).toBe(true)
     expect(result.error).toBe('TIMEOUT')
+  })
+})
+
+describe('collection mix pages', () => {
+  it('parses collection pages, keeps the requested id invariant and skips unreadable entries', () => {
+    const data = {
+      status_code: 0,
+      has_more: 1,
+      cursor: '20',
+      mix_info: { mix_id: '7300000000000000001', mix_name: '健身合集', author: { nickname: '作者甲' } },
+      aweme_list: [
+        {
+          aweme_id: '111',
+          desc: '第一条',
+          author: { nickname: '作者甲' },
+          video: { cover: { url_list: ['https://p3.douyinpic.com/a.jpg'] } }
+        },
+        null
+      ]
+    }
+    const page = parseMixPage(data, '7300000000000000001')
+    expect(page.mix).toEqual({ id: '7300000000000000001', name: '健身合集', author: '作者甲' })
+    expect(page.items).toHaveLength(1)
+    expect(page.items[0]).toMatchObject({ id: '111', title: '第一条' })
+    expect(page.skipped).toEqual([{ position: 2 }])
+    expect(page.cursor).toBe('20')
+    expect(page.hasMore).toBe(true)
+    expect(page.received).toBe(2)
+
+    expect(() =>
+      parseMixPage({ ...data, mix_info: { mix_id: '7300000000000000002' } }, '7300000000000000001')
+    ).toThrow(/不一致/)
+    expect(() => parseMixPage({ ...data, has_more: undefined }, '7300000000000000001')).toThrow()
+    expect(() => parseMixPage({ ...data, aweme_list: null }, '7300000000000000001')).toThrow()
+    expect(() => parseMixPage({ ...data, aweme_list: [] }, '7300000000000000001')).toThrow()
+    expect(
+      parseMixPage({ status_code: 0, has_more: 0, aweme_list: null }, '7300000000000000001')
+    ).toMatchObject({ items: [], hasMore: false, cursor: '0', mix: null, skipped: [], received: 0 })
+    expect(
+      parseMixPage({ status_code: 0, has_more: 1, cursor: '40', aweme_list: [] }, '7300000000000000001', {
+        allowEmpty: true
+      })
+    ).toMatchObject({ items: [], hasMore: true, cursor: '40' })
+  })
+  it('falls back to the mix metadata attached to listed works when the page header omits the name', () => {
+    const page = parseMixPage(
+      {
+        status_code: 0,
+        has_more: 0,
+        cursor: '0',
+        mix_info: { mix_id: '7300000000000000001' },
+        aweme_list: [
+          {
+            aweme_id: '111',
+            desc: '第一条',
+            mix_info: { mix_id: '7300000000000000001', mix_name: '作品里的合集名' }
+          },
+          {
+            aweme_id: '112',
+            desc: '第二条',
+            mix_info: {
+              mix_id: '7300000000000000002',
+              mix_name: '别的合集',
+              author: { nickname: '作者乙' }
+            }
+          }
+        ]
+      },
+      '7300000000000000001'
+    )
+    expect(page.mix).toEqual({ id: '7300000000000000001', name: '作品里的合集名', author: '' })
+  })
+  it('requests the collection endpoint from the page script with the current page token', async () => {
+    const requested: string[] = []
+    const context = {
+      URLSearchParams,
+      AbortController,
+      Map,
+      setTimeout,
+      clearTimeout,
+      document: { cookie: 'msToken=mix-session' },
+      fetch: async (url: string) => {
+        requested.push(url)
+        return { status: 200, headers: new Headers(), text: async () => '{"status_code":0}' }
+      }
+    }
+    await runInNewContext(
+      buildPageScript({
+        id: 'mix',
+        operation: 'mixItems',
+        parameters: { mix_id: '7300000000000000001', cursor: '0', count: '20' },
+        timeout: 1000
+      }),
+      context
+    )
+    const url = new URL(requested[0]!)
+    expect(url.pathname).toBe('/aweme/v1/web/mix/aweme/')
+    expect(url.searchParams.get('mix_id')).toBe('7300000000000000001')
+    expect(url.searchParams.get('cursor')).toBe('0')
+    expect(url.searchParams.get('count')).toBe('20')
+    expect(url.searchParams.get('msToken')).toBe('mix-session')
+  })
+})
+
+describe('starred collection list', () => {
+  it('reads starred collections and skips entries without a valid id', () => {
+    const page = parseMixList({
+      status_code: 0,
+      has_more: 1,
+      cursor: 12,
+      mix_infos: [
+        {
+          mix_id: '7300000000000000101',
+          mix_name: '示例合集',
+          author: { nickname: '示例作者' },
+          cover_url: { url_list: ['https://p3-pc.douyinpic.com/obj/cover.jpeg'] },
+          statis: { updated_to_episode: 12, play_vv: 1024 }
+        },
+        { mix_id: 'not-an-id', mix_name: '坏数据' },
+        { mix_id: '7300000000000000101', mix_name: '重复条目' },
+        { mix_id: '7300000000000000102', mix_name: '' }
+      ]
+    })
+    expect(page.hasMore).toBe(true)
+    expect(page.cursor).toBe('12')
+    expect(page.mixes).toEqual([
+      {
+        mixId: '7300000000000000101',
+        title: '示例合集',
+        author: '示例作者',
+        coverUrl: 'https://p3-pc.douyinpic.com/obj/cover.jpeg',
+        episodeCount: 12,
+        playCount: 1024
+      },
+      {
+        mixId: '7300000000000000102',
+        title: '合集 000102',
+        author: '',
+        coverUrl: null,
+        episodeCount: 0,
+        playCount: 0
+      }
+    ])
+  })
+  it('requires a trusted end marker and a real list', () => {
+    expect(() => parseMixList({ status_code: 0, mix_infos: [] })).toThrow()
+    expect(() => parseMixList({ status_code: 0, has_more: 0, mix_infos: {} })).toThrow()
+    expect(() => parseMixList({ status_code: 0, has_more: 1, cursor: 0, mix_infos: [] })).toThrow()
+    expect(parseMixList({ status_code: 0, has_more: 0, mix_infos: null })).toEqual({
+      mixes: [],
+      cursor: '0',
+      hasMore: false
+    })
+  })
+})
+describe('work detail collection lookup', () => {
+  it('reads the collection id from the work detail mix_info', () => {
+    const workId = '7339921738781723958'
+    expect(
+      parseWorkMix(
+        {
+          status_code: 0,
+          aweme_detail: {
+            aweme_id: workId,
+            desc: '作品',
+            mix_info: {
+              mix_id: '7300000000000000001',
+              mix_name: '健身合集',
+              author: { nickname: '作者甲' }
+            }
+          }
+        },
+        workId
+      )
+    ).toEqual({ id: '7300000000000000001', name: '健身合集', author: '作者甲' })
+    expect(
+      parseWorkMix({ status_code: 0, aweme_detail: { aweme_id: workId, desc: '作品' } }, workId)
+    ).toBeNull()
+    expect(
+      parseWorkMix(
+        {
+          status_code: 0,
+          aweme_detail: { aweme_id: workId, desc: '作品', mix_info: { mix_id: 'bad' } }
+        },
+        workId
+      )
+    ).toBeNull()
+    expect(() => parseWorkMix({ status_code: 0, aweme_detail: { aweme_id: '1' } }, workId)).toThrow()
   })
 })

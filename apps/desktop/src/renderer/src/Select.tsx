@@ -18,6 +18,8 @@ type Props = {
   onChange: (value: string) => void
   disabled?: boolean
   onSelect?: (value: string) => void
+  /** Called when the already-selected option is picked again. */
+  onReselect?: (value: string) => void
   optionActions?: (option: Option) => ReactNode
   popupMinWidth?: number
   /** Render only the chevron; the selected label stays available via title/aria-label. */
@@ -33,6 +35,7 @@ export function Select({
   disabled,
   hideValue,
   onSelect,
+  onReselect,
   optionActions,
   popupMinWidth
 }: Props) {
@@ -51,6 +54,7 @@ export function Select({
     trigger.current?.focus()
     onSelect?.(option.value)
     if (option.value !== value) onChange(option.value)
+    else onReselect?.(option.value)
   }
   useEffect(() => {
     if (disabled || !options.length) setOpen(false)

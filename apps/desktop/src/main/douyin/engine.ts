@@ -8,7 +8,9 @@ import {
   parseIdentity,
   parseLikedPage,
   parseFavoritesPage,
-  parseFavoriteFolders
+  parseFavoriteFolders,
+  parseMixList,
+  parseMixPage
 } from './parse'
 import { quietMediaScript } from './page-media'
 import { pageStateScript, type AccessEvent, type AccessTarget, type PageState } from './page-state'
@@ -92,6 +94,7 @@ export class DouyinEngine {
   private failedTarget: AccessTarget | null = null
   private recoveryRequest = false
   private observer: ((accountId: string, event: RuntimeEventInput) => void) | null = null
+  private availability: ((accountId: string, workId: string, available: boolean) => void) | null = null
   constructor(
     private readonly changed: () => void,
     private readonly parent: () => BrowserWindow | null
@@ -107,6 +110,10 @@ export class DouyinEngine {
   }
   setObserver(observer: ((accountId: string, event: RuntimeEventInput) => void) | null) {
     this.observer = observer
+  }
+  /** Reports detail reads that confirm a work is available or explicitly unavailable. */
+  setAvailabilityHandler(handler: ((accountId: string, workId: string, available: boolean) => void) | null) {
+    this.availability = handler
   }
   cancelRecovery(accountId: string) {
     if (this.accountId === accountId && this.recoveryRequest)
@@ -540,6 +547,9 @@ export class DouyinEngine {
       responseType: 'no-response'
     }
     let status: number | undefined, code: string | undefined, failureMessage: string | undefined
+    // Track detail reads for the configured unavailable-work filter.
+    const detailWorkId =
+      operation === 'detail' && /^\d{1,30}$/.test(parameters.aweme_id ?? '') ? parameters.aweme_id : null
     const ready = this.ensure(accountId)
     this.recoveryRequest = options.recovery === true
     const id = randomUUID(),
@@ -652,8 +662,11 @@ export class DouyinEngine {
       if (operation === 'favorites' || operation === 'folderItems')
         parseFavoritesPage(data, { allowEmpty: true })
       if (operation === 'folders') parseFavoriteFolders(data, { allowEmpty: true })
+      if (operation === 'mixList') parseMixList(data, { allowEmpty: true })
+      if (operation === 'mixItems') parseMixPage(data, parameters.mix_id ?? '', { allowEmpty: true })
       if (!options.recovery && this.failedTarget?.operation === operation) this.failedTarget = null
       this.recoveryGate.success(accountId, operation)
+      if (detailWorkId) this.availability?.(accountId, detailWorkId, true)
       return data
     } catch (caught) {
       const error =
@@ -698,6 +711,7 @@ export class DouyinEngine {
         this.failedTarget.parameters.aweme_id === parameters.aweme_id
       )
         this.failedTarget = null
+      if (detailWorkId && code === 'CONTENT_UNAVAILABLE') this.availability?.(accountId, detailWorkId, false)
       const responseType = failureResponseType(code)
       if (responseType) summary = { ...summary, responseType }
       const rule = failureRule(failure)

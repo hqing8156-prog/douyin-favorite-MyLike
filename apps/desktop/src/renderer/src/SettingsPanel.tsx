@@ -68,7 +68,7 @@ const groups = [
     title: '通用',
     icon: Settings2,
     keywords:
-      '通用 外观 主题 白天 黑夜 启动 默认 页面 界面 缩放 字体 窗口 记忆 位置 尺寸 动画 视频 转写 语音 SenseVoice Whisper 本地模型 模型目录 路径 FFmpeg'
+      '通用 外观 主题 白天 黑夜 启动 默认 页面 界面 缩放 字体 窗口 记忆 位置 尺寸 动画 列表 浏览 分页 无限 滚动 视频 转写 语音 SenseVoice Whisper 本地模型 模型目录 路径 FFmpeg 不可见 过滤 封面 隐藏'
   },
   {
     id: 'ai',
@@ -110,7 +110,8 @@ const groups = [
     id: 'maintenance',
     title: '备份与维护',
     icon: Wrench,
-    keywords: '备份 数据 元数据 维护 补齐 缺失 封面 作者 ID 时长 同步 日志 刷新 占用'
+    keywords:
+      '备份 数据 元数据 维护 补齐 缺失 封面 作者 ID 时长 同步 日志 刷新 占用 点赞 顺序 不可见 过滤 复检 检测 导入 恢复'
   },
   {
     id: 'about',
@@ -318,6 +319,13 @@ export function SettingsPanel({
       snapshot?.durationRefresh?.accountId === account?.id ? (snapshot?.durationRefresh ?? null) : null,
     authorIdRefresh:
       snapshot?.authorIdRefresh?.accountId === account?.id ? (snapshot?.authorIdRefresh ?? null) : null,
+    authorIdRefreshStats: snapshot?.authorIdRefreshStats ?? null,
+    unavailableRefresh:
+      snapshot?.unavailableRefresh?.accountId === account?.id ? (snapshot?.unavailableRefresh ?? null) : null,
+    unavailableRefreshStats: snapshot?.unavailableRefreshStats ?? null,
+    tailCheck: snapshot?.tailCheck?.accountId === account?.id ? (snapshot?.tailCheck ?? null) : null,
+    tailCheckStats: snapshot?.tailCheckStats ?? null,
+    collection: snapshot?.collection ?? null,
     coverCachePath: application.coverCachePath,
     updateCoverCachePath: (coverCachePath: string) => updateApplication({ coverCachePath }),
     backupPath: application.backupPath,
@@ -382,13 +390,50 @@ export function SettingsPanel({
                     updateApplication({ startupPage: value as AppPreferences['startupPage'] })
                   }
                   options={[
-                    { value: 'library', label: '喜欢的内容' },
+                    { value: 'library', label: '喜欢' },
                     { value: 'dashboard', label: '仪表盘' },
-                    { value: 'favorites', label: '收藏的内容' },
+                    { value: 'favorites', label: '收藏' },
                     { value: 'tasks', label: '连接与任务' }
                   ]}
                 />
               </Row>
+              <Row label="内容列表浏览方式" description="适用于喜欢、收藏和收藏夹">
+                <Select
+                  label="内容列表浏览方式"
+                  value={application.libraryMode}
+                  onChange={(value) =>
+                    updateApplication({ libraryMode: value === 'paged' ? 'paged' : 'scroll' })
+                  }
+                  options={[
+                    { value: 'scroll', label: '连续滚动' },
+                    { value: 'paged', label: '分页' }
+                  ]}
+                />
+              </Row>
+              <Row
+                label="自动过滤不可见作品"
+                description="详情接口明确返回作品已不可访问（已删除、仅作者可见或下架）时记为不可见；开启后从列表中自动隐藏"
+              >
+                <Toggle
+                  label="自动过滤不可见作品"
+                  value={application.hideUnavailableWorks}
+                  change={(hideUnavailableWorks) => updateApplication({ hideUnavailableWorks })}
+                />
+              </Row>
+              {application.hideUnavailableWorks && (
+                <Row
+                  label="不可见作品包括封面还在的作品"
+                  description="开启时，本地封面缓存里封面仍在的不可见作品也一起隐藏；关闭时，封面还在的不可见作品仍然显示"
+                >
+                  <Toggle
+                    label="不可见作品包括封面还在的作品"
+                    value={application.hideUnavailableIncludeCovers}
+                    change={(hideUnavailableIncludeCovers) =>
+                      updateApplication({ hideUnavailableIncludeCovers })
+                    }
+                  />
+                </Row>
+              )}
               <Row label="界面缩放">
                 <Select
                   label="界面缩放"
@@ -690,19 +735,22 @@ export function SettingsPanel({
                 <span className="setting-number">{Math.round(preferences.danmakuOpacity * 100)}%</span>
               </Row>
               <Row label="弹幕字号">
-                <Select
-                  label="弹幕字号"
-                  value={preferences.danmakuSize}
-                  onChange={(value) =>
-                    updatePreferences({
-                      danmakuSize: value === 'small' ? 'small' : value === 'large' ? 'large' : 'medium'
-                    })
-                  }
-                  options={[
-                    { value: 'small', label: '小' },
-                    { value: 'medium', label: '中' },
-                    { value: 'large', label: '大' }
-                  ]}
+                <input
+                  aria-label="弹幕字号"
+                  type="range"
+                  min="12"
+                  max="36"
+                  step="1"
+                  value={preferences.danmakuFontSize}
+                  onChange={(e) => updatePreferences({ danmakuFontSize: Number(e.target.value) })}
+                />
+                <span className="setting-number">{preferences.danmakuFontSize}</span>
+              </Row>
+              <Row label="弹幕粗体">
+                <Toggle
+                  label="弹幕粗体"
+                  value={preferences.danmakuBold}
+                  change={(danmakuBold) => updatePreferences({ danmakuBold })}
                 />
               </Row>
               <Row label="弹幕速度">
@@ -717,24 +765,20 @@ export function SettingsPanel({
                 />
               </Row>
               <Row label="弹幕显示区域">
-                <Select
-                  label="弹幕显示区域"
+                <input
+                  aria-label="弹幕显示区域"
+                  type="range"
+                  min="0.1"
+                  max="1"
+                  step=".05"
                   value={preferences.danmakuRegion}
-                  onChange={(value) =>
-                    updatePreferences({
-                      danmakuRegion: value === 'quarter' ? 'quarter' : value === 'full' ? 'full' : 'half'
-                    })
-                  }
-                  options={[
-                    { value: 'quarter', label: '顶部 1/4' },
-                    { value: 'half', label: '顶部 1/2' },
-                    { value: 'full', label: '全屏' }
-                  ]}
+                  onChange={(e) => updatePreferences({ danmakuRegion: Number(e.target.value) })}
                 />
+                <span className="setting-number">{Math.round(preferences.danmakuRegion * 100)}%</span>
               </Row>
               <Row
                 label="图集轮播"
-                description="静态图 3 秒，实况播完显示照片 2 秒；手动翻图后停留，可恢复轮播；自动保存播放进度"
+                description="静态图 3 秒，实况播完显示照片 2 秒；手动翻图后取消勾选“轮播”并停留，重新勾选即继续；自动保存播放进度"
               />
             </div>
           </section>

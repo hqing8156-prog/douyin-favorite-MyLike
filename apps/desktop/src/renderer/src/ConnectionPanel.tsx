@@ -93,13 +93,14 @@ export function ConnectionPanel({
     (folder) =>
       folder.localOnly || folder.localCount !== folder.remoteCount || (folder.pendingWrites ?? 0) > 0
   )
+  const likesRunning = snapshot?.collection?.status === 'running'
   const [now, setNow] = useState(Date.now())
   useEffect(() => {
-    if (!syncRunning && !autoContinue) return
+    if (!syncRunning && !autoContinue && !likesRunning) return
     setNow(Date.now())
     const timer = setInterval(() => setNow(Date.now()), 1000)
     return () => clearInterval(timer)
-  }, [syncRunning, autoContinue])
+  }, [syncRunning, autoContinue, likesRunning])
   const syncPercent =
     sync && sync.total > 0 ? Math.min(100, Math.round((sync.current / sync.total) * 100)) : 0
   const saveAuto = (value: boolean) => {
@@ -126,6 +127,12 @@ export function ConnectionPanel({
   }
   const clock = (ts: number) =>
     new Date(ts).toLocaleTimeString('zh-CN', { hour: '2-digit', minute: '2-digit' })
+  const elapsed = (startedAt: number) => {
+    const minutes = Math.floor(Math.max(0, now - startedAt) / 60_000)
+    return minutes > 0
+      ? `${minutes} 分 ${Math.floor((Math.max(0, now - startedAt) % 60_000) / 1000)} 秒`
+      : `${Math.floor(Math.max(0, now - startedAt) / 1000)} 秒`
+  }
   const minutesLeft = (ts: number) => Math.max(1, Math.ceil((ts - now) / 60_000))
   const estimate = sync?.estimatedFinishAt
     ? `预计 ${clock(sync.estimatedFinishAt)} 完成（约 ${minutesLeft(sync.estimatedFinishAt)} 分钟）`
@@ -164,6 +171,34 @@ export function ConnectionPanel({
               favoritesTask && favoritesTask.foldersTotal > 0
                 ? Math.min(100, Math.round((favoritesTask.foldersDone / favoritesTask.foldersTotal) * 100))
                 : 0
+            const likesProgress =
+              source === 'likes' && running ? (snapshot?.collectionProgress ?? null) : null
+            const likesEstimated = likesProgress?.estimatedPages ?? null
+            const likesPageMs = likesProgress?.pageMs ?? null
+            const likesPercent =
+              source === 'likes' && task && likesEstimated && likesEstimated > 0
+                ? Math.min(99, Math.round((task.pages / likesEstimated) * 100))
+                : 0
+            const likesRemainingMs =
+              source === 'likes' && task && likesEstimated !== null && likesPageMs !== null
+                ? Math.max(0, likesEstimated - task.pages) * likesPageMs
+                : null
+            const likesEta =
+              source !== 'likes' || !task || !running
+                ? ''
+                : likesPageMs === null
+                  ? '正在估算剩余时间…'
+                  : likesEstimated !== null && likesRemainingMs !== null
+                    ? task.pages < likesEstimated
+                      ? `平均每页约 ${(likesPageMs / 1000).toFixed(1)} 秒 · 预计剩余约 ${Math.max(1, Math.ceil(likesRemainingMs / 60_000))} 分钟（约 ${clock(now + likesRemainingMs)} 完成）`
+                      : `平均每页约 ${(likesPageMs / 1000).toFixed(1)} 秒 · 已超过预估页数，剩余时间估算中…`
+                    : '暂无总页数估计'
+            const likesProgressText =
+              source === 'likes' && task && likesProgress
+                ? `已读取 ${task.pages} 页${
+                    likesEstimated !== null ? `（预计共约 ${likesEstimated} 页）` : ''
+                  } · 已扫描 ${task.received} 条 · 已用时 ${elapsed(likesProgress.startedAt)}`
+                : ''
             return (
               <section key={source} className="simple-task" aria-label={label}>
                 <div className="simple-task-heading">
@@ -198,15 +233,17 @@ export function ConnectionPanel({
                         '收录收藏作品，并同步收藏夹分组'
                       )}
                     </p>
-                    {running && (activity || favoritesTask?.folderTitle) && (
+                    {running && (activity || favoritesTask?.folderTitle || likesEta) && (
                       <span className="task-activity">
                         {favoritesTask?.folderTitle
                           ? `正在同步收藏夹「${favoritesTask.folderTitle}」`
                           : activity
                             ? activityText[activity]
                             : ''}
+                        {likesEta ? `${activity ? ' · ' : ''}${likesEta}` : ''}
                       </span>
                     )}
+                    {likesProgressText && <span className="task-activity">{likesProgressText}</span>}
                   </div>
                   <CollectionActions
                     snapshot={snapshot}
@@ -228,6 +265,17 @@ export function ConnectionPanel({
                       aria-valuenow={favoritesTask.foldersDone}
                     >
                       <span style={{ width: `${percent}%` }} />
+                    </div>
+                  ) : source === 'likes' && task && likesEstimated && likesEstimated > 0 ? (
+                    <div
+                      className="task-progress"
+                      role="progressbar"
+                      aria-label="喜欢采集进度"
+                      aria-valuemin={0}
+                      aria-valuemax={likesEstimated}
+                      aria-valuenow={Math.min(task.pages, likesEstimated)}
+                    >
+                      <span style={{ width: `${likesPercent}%` }} />
                     </div>
                   ) : (
                     <div className="task-working" role="progressbar" aria-label={title + '进度'} />

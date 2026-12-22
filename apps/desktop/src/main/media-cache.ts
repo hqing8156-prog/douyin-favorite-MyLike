@@ -660,66 +660,8 @@ export class MediaCache {
     if (!meta || meta.workId !== workId || !metaReferences(meta, fileName)) return null
     const file = resolve(directory, fileName)
     if (!file.startsWith(resolve(directory) + (process.platform === 'win32' ? '\\' : '/'))) return null
-    let info: import('node:fs').Stats
-    try {
-      info = await stat(file)
-    } catch {
-      return null
-    }
-    if (!info.isFile()) return null
-    const size = info.size
     const contentType = meta.contentTypes[fileName] ?? extensionContentType(fileName)
-    const baseHeaders: Record<string, string> = {
-      'Content-Type': contentType,
-      'Accept-Ranges': 'bytes',
-      'Cache-Control': 'private, max-age=31536000, immutable'
-    }
-    const range = headers.get('range')
-    const parsed = range ? /^bytes=(\d*)-(\d*)$/.exec(range.trim()) : null
-    if (parsed) {
-      const startRaw = parsed[1]!,
-        endRaw = parsed[2]!
-      if (!startRaw && !endRaw)
-        return new Response(null, {
-          status: 416,
-          headers: { ...baseHeaders, 'Content-Range': `bytes */${size}` }
-        })
-      let start: number, end: number
-      if (!startRaw) {
-        const suffix = Number(endRaw)
-        if (!Number.isFinite(suffix) || suffix <= 0)
-          return new Response(null, {
-            status: 416,
-            headers: { ...baseHeaders, 'Content-Range': `bytes */${size}` }
-          })
-        start = Math.max(0, size - suffix)
-        end = size - 1
-      } else {
-        start = Number(startRaw)
-        end = endRaw ? Math.min(size - 1, Number(endRaw)) : size - 1
-      }
-      if (!Number.isFinite(start) || !Number.isFinite(end) || start > end || start >= size)
-        return new Response(null, {
-          status: 416,
-          headers: { ...baseHeaders, 'Content-Range': `bytes */${size}` }
-        })
-      const length = end - start + 1
-      const stream = Readable.toWeb(createReadStream(file, { start, end })) as unknown as ReadableStream
-      return new Response(stream, {
-        status: 206,
-        headers: {
-          ...baseHeaders,
-          'Content-Range': `bytes ${start}-${end}/${size}`,
-          'Content-Length': String(length)
-        }
-      })
-    }
-    if (size === 0) return new Response(new Uint8Array(0), { status: 200, headers: baseHeaders })
-    const stream = Readable.toWeb(createReadStream(file)) as unknown as ReadableStream
-    return new Response(stream, {
-      status: 200,
-      headers: { ...baseHeaders, 'Content-Length': String(size) }
-    })
+    return serveFileRange(file, contentType, headers)
   }
 
   private async scan(root: string): Promise<
@@ -816,4 +758,74 @@ export class MediaCache {
       }
     }
   }
+}
+
+/**
+ * Serves a local file with HTTP Range support, shared by the cached-media
+ * protocol and the local-media protocol. Returns null when the file is missing.
+ */
+export async function serveFileRange(
+  file: string,
+  contentType: string,
+  headers: Headers
+): Promise<Response | null> {
+  let info: import('node:fs').Stats
+  try {
+    info = await stat(file)
+  } catch {
+    return null
+  }
+  if (!info.isFile()) return null
+  const size = info.size
+  const baseHeaders: Record<string, string> = {
+    'Content-Type': contentType,
+    'Accept-Ranges': 'bytes',
+    'Cache-Control': 'private, max-age=31536000, immutable'
+  }
+  const range = headers.get('range')
+  const parsed = range ? /^bytes=(\d*)-(\d*)$/.exec(range.trim()) : null
+  if (parsed) {
+    const startRaw = parsed[1]!,
+      endRaw = parsed[2]!
+    if (!startRaw && !endRaw)
+      return new Response(null, {
+        status: 416,
+        headers: { ...baseHeaders, 'Content-Range': `bytes */${size}` }
+      })
+    let start: number, end: number
+    if (!startRaw) {
+      const suffix = Number(endRaw)
+      if (!Number.isFinite(suffix) || suffix <= 0)
+        return new Response(null, {
+          status: 416,
+          headers: { ...baseHeaders, 'Content-Range': `bytes */${size}` }
+        })
+      start = Math.max(0, size - suffix)
+      end = size - 1
+    } else {
+      start = Number(startRaw)
+      end = endRaw ? Math.min(size - 1, Number(endRaw)) : size - 1
+    }
+    if (!Number.isFinite(start) || !Number.isFinite(end) || start > end || start >= size)
+      return new Response(null, {
+        status: 416,
+        headers: { ...baseHeaders, 'Content-Range': `bytes */${size}` }
+      })
+    const length = end - start + 1
+    const stream = Readable.toWeb(createReadStream(file, { start, end })) as unknown as ReadableStream
+    return new Response(stream, {
+      status: 206,
+      headers: {
+        ...baseHeaders,
+        'Content-Range': `bytes ${start}-${end}/${size}`,
+        'Content-Length': String(length)
+      }
+    })
+  }
+  if (size === 0) return new Response(new Uint8Array(0), { status: 200, headers: baseHeaders })
+  const stream = Readable.toWeb(createReadStream(file)) as unknown as ReadableStream
+  return new Response(stream, {
+    status: 200,
+    headers: { ...baseHeaders, 'Content-Length': String(size) }
+  })
 }

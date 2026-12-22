@@ -18,12 +18,80 @@ import {
   FolderHeart,
   FolderInput
 } from 'lucide-react'
-import { MAX_BATCH_SIZE, type Account, type Work, type QueueState } from '../../shared/contracts'
+import {
+  MAX_BATCH_SIZE,
+  type Account,
+  type Filter,
+  type QueueMode,
+  type Work,
+  type QueueState
+} from '../../shared/contracts'
 import type { Library } from './useLibrary'
 import { Select } from './Select'
 import { VideoDurationFilter } from './VideoDurationFilter'
 import { AuthorName } from './AuthorName'
 import { CoverImage } from './CoverImage'
+
+const sortOptions = [
+  { value: 'published', text: '按发布时间' },
+  { value: 'liked', text: '按点赞时间' },
+  { value: 'digg', text: '按点赞量' },
+  { value: 'duration', text: '按时长' }
+] as const
+
+export function LibrarySortSelect({
+  sort,
+  directions,
+  onChange,
+  onToggleDirection,
+  visibleSorts
+}: {
+  sort: Filter['sort']
+  directions: Record<Filter['sort'], Filter['direction']>
+  onChange: (sort: Filter['sort']) => void
+  onToggleDirection: (sort: Filter['sort']) => void
+  /** Restricts which sort options are offered; omitted means all options. */
+  visibleSorts?: readonly Filter['sort'][]
+}) {
+  const pick = (value: string) =>
+    onChange(value === 'liked' || value === 'digg' || value === 'duration' ? value : 'published')
+  const visible = visibleSorts
+    ? sortOptions.filter((option) => visibleSorts.includes(option.value))
+    : sortOptions
+  return (
+    <Select
+      label="排序方式"
+      value={sort}
+      options={visible.map(({ value, text }) => {
+        const direction = directions[value]
+        const arrow = direction === 'asc' ? '↑' : '↓'
+        return {
+          value,
+          label: `${text} ${arrow}`,
+          displayLabel: (
+            <span className="sort-option-display">
+              <span>{text}</span>
+              <button
+                type="button"
+                className={`sort-direction${sort === value ? ' is-current' : ''}`}
+                aria-label={`${text}当前${direction === 'asc' ? '升序' : '降序'}，点击切换`}
+                title={direction === 'asc' ? '当前升序，点击切换为降序' : '当前降序，点击切换为升序'}
+                onClick={(event) => {
+                  event.stopPropagation()
+                  onToggleDirection(value)
+                }}
+              >
+                {arrow}
+              </button>
+            </span>
+          )
+        }
+      })}
+      onChange={pick}
+      onReselect={pick}
+    />
+  )
+}
 
 type Props = {
   readOnly?: boolean
@@ -52,7 +120,7 @@ type Props = {
     accountId: string | null,
     authorUrl?: string | null
   ) => void
-  playRange: (mode: 'sequence' | 'shuffle') => void
+  playRange: (mode: QueueMode) => void
   resume: QueueState | null
   continuePlayback: () => void
   dismissPlayback: () => void
@@ -95,6 +163,10 @@ export function LibraryView({
     setYear,
     month,
     setMonth,
+    sort,
+    setSort,
+    directions,
+    toggleSortDirection,
     page,
     querying,
     scroll,
@@ -112,8 +184,72 @@ export function LibraryView({
   useEffect(() => {
     virtual.measure()
   }, [rowHeight, columns, virtual])
+  useEffect(() => {
+    const request = library.scrollRequest
+    if (!request) return
+    const node = scroll.current
+    if (!node) return
+    const frame = requestAnimationFrame(() => {
+      if (request.row === null) {
+        node.scrollTop = node.scrollHeight
+        return
+      }
+      const lastRow = Math.max(0, Math.ceil(page.items.length / columns) - 1)
+      node.scrollTop = Math.min(request.row, lastRow) * rowHeight
+    })
+    return () => cancelAnimationFrame(frame)
+  }, [library.scrollRequest])
   const filtered = !!(search || type !== 'all' || durationFilterEnabled || year || month)
   const connected = !!account?.lastVerifiedAt
+  const pageItems = buildPageItems(library.pageNumber, library.pageCount)
+  const lastGapIndex = pageItems.lastIndexOf('gap')
+  const renderPageJump = (withLabel: boolean) => {
+    const field = (placeholder: string) => (
+      <input
+        key={`${JSON.stringify(library.filter)}-${library.pageNumber}`}
+        name="page"
+        aria-label="跳转到页码"
+        title="输入页码后回车跳转"
+        placeholder={placeholder || undefined}
+        type="number"
+        min={1}
+        max={library.pageCount}
+        disabled={querying || library.jumpPending}
+        onInput={({ currentTarget: input }) => {
+          const value = input.valueAsNumber
+          if (Number.isFinite(value) && (value < 1 || value > library.pageCount)) {
+            input.value = String(Math.max(1, Math.min(value, library.pageCount)))
+          }
+        }}
+      />
+    )
+    return (
+      <form
+        key="page-jump"
+        className="library-page-jump"
+        noValidate
+        onSubmit={(event) => {
+          event.preventDefault()
+          const input = event.currentTarget.elements.namedItem('page')
+          if (!(input instanceof HTMLInputElement)) return
+          const value = input.valueAsNumber
+          if (!Number.isFinite(value)) return
+          const number = Math.max(1, Math.min(Math.trunc(value), library.pageCount))
+          input.value = ''
+          library.goToPage(number)
+        }}
+      >
+        {withLabel ? (
+          <label>
+            跳至
+            {field('')}页
+          </label>
+        ) : (
+          field('跳至')
+        )}
+      </form>
+    )
+  }
   return (
     <>
       {resume && (
@@ -177,6 +313,7 @@ export function LibraryView({
         />
         <Select
           label="年份筛选"
+          disabled={sort === 'liked'}
           value={String(year ?? '')}
           options={[
             { value: '', label: '全部年份' },
@@ -186,12 +323,20 @@ export function LibraryView({
         />
         <Select
           label="月份筛选"
+          disabled={sort === 'liked'}
           value={String(month ?? '')}
           options={[
             { value: '', label: '全部月份' },
             ...Array.from({ length: 12 }, (_, i) => ({ value: String(i + 1), label: `${i + 1} 月` }))
           ]}
           onChange={(value) => setMonth(value ? Number(value) : null)}
+          onReselect={(value) => setMonth(value ? Number(value) : null)}
+        />
+        <LibrarySortSelect
+          sort={sort}
+          directions={directions}
+          onChange={setSort}
+          onToggleDirection={toggleSortDirection}
         />
       </div>
       <div className="list-caption">
@@ -361,7 +506,10 @@ export function LibraryView({
                 <button onClick={library.retry}>重新读取</button>
               </div>
             )}
-            <div className="virtual-grid" style={{ height: virtual.getTotalSize() }}>
+            <div
+              className={`virtual-grid ${library.paginated && querying ? 'is-page-loading' : ''}`}
+              style={{ height: virtual.getTotalSize() }}
+            >
               {virtual.getVirtualItems().map((row) => (
                 <div
                   className="grid-row"
@@ -437,26 +585,74 @@ export function LibraryView({
                 </div>
               ))}
             </div>
-            <div className="library-load-status" ref={library.sentinel} aria-live="polite">
-              {library.moreError ? (
-                <div className="library-load-error" role="alert">
-                  <span>加载失败：{library.moreError}</span>
-                  <button onClick={library.retryMore}>重试加载</button>
-                  <button onClick={library.retry}>刷新列表</button>
-                </div>
-              ) : library.loadingMore ? (
-                '正在加载…'
-              ) : library.hasMore ? (
-                pendingChanges ? (
-                  '内容有更新，清空选择后继续加载。'
-                ) : null
-              ) : (
-                '已显示全部内容'
-              )}
-            </div>
+            {!library.paginated && (
+              <div className="library-load-status" ref={library.sentinel} aria-live="polite">
+                {library.moreError ? (
+                  <div className="library-load-error" role="alert">
+                    <span>加载失败：{library.moreError}</span>
+                    <button onClick={library.retryMore}>重试加载</button>
+                    <button onClick={library.retry}>刷新列表</button>
+                  </div>
+                ) : library.loadingMore ? (
+                  '正在加载…'
+                ) : library.hasMore ? (
+                  pendingChanges ? (
+                    '内容有更新，清空选择后继续加载。'
+                  ) : null
+                ) : (
+                  '已显示全部内容'
+                )}
+              </div>
+            )}
           </>
         )}
       </div>
+      {page.total > 0 && sort !== 'published' && (
+        <nav className="library-pagination" aria-label="内容分页">
+          <div className="library-page-numbers">
+            {pageItems.map((item, index) =>
+              item === 'gap' ? (
+                index === lastGapIndex ? (
+                  renderPageJump(false)
+                ) : (
+                  <span key={`gap-${index}`} className="library-page-gap" aria-hidden="true">
+                    …
+                  </span>
+                )
+              ) : (
+                <button
+                  key={item}
+                  type="button"
+                  aria-current={item === library.pageNumber ? 'page' : undefined}
+                  disabled={item === library.pageNumber || querying || library.jumpPending}
+                  onClick={() => library.goToPage(item)}
+                >
+                  {item}
+                </button>
+              )
+            )}
+          </div>
+          {lastGapIndex === -1 && renderPageJump(true)}
+          {library.jumpPending && <span role="status">正在跳转…</span>}
+        </nav>
+      )}
     </>
   )
+}
+
+type PageItem = number | 'gap'
+
+function buildPageItems(current: number, total: number): PageItem[] {
+  if (total <= 13) return Array.from({ length: total }, (_, index) => index + 1)
+  const pages = new Set<number>([1, total])
+  for (let page = current - 4; page <= current + 4; page += 1) pages.add(page)
+  const sorted = [...pages].filter((page) => page >= 1 && page <= total).sort((a, b) => a - b)
+  const items: PageItem[] = []
+  let previous = 0
+  for (const page of sorted) {
+    if (page - previous > 1) items.push('gap')
+    items.push(page)
+    previous = page
+  }
+  return items
 }

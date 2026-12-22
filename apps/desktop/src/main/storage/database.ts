@@ -1,5 +1,14 @@
 import { FavoritesStore, favoritesMigration } from './favorites'
 import { FavoriteState, favoriteStateSchema } from './favorite-state'
+import {
+  ensureLikedFallback,
+  likedOrderJoin,
+  likedOrderSchema,
+  likedOrderSort,
+  recordLikedOrder,
+  recordLikedOrderGeneration,
+  recordLikedOrderUnfillable
+} from './liked-order'
 import { RuntimeEventsStore } from './runtime-events'
 import { purgeAccountRows, purgeAccountBackups } from './account-purge'
 import { DatabaseSync } from 'node:sqlite'
@@ -14,6 +23,8 @@ import type {
   DurationRefreshCheckpoint,
   Filter,
   Query,
+  TailCheckCheckpoint,
+  UnavailableRefreshCheckpoint,
   Work
 } from '../../shared/contracts'
 import { MAX_BATCH_SIZE } from '../../shared/contracts'
@@ -24,6 +35,44 @@ import { PlaybackStore } from './playback'
 import { UnlikeStore } from './unlike'
 import { appPreferencesSchema } from '../../shared/preferences'
 import { resolveBackupDir } from '../backup-dir'
+
+/** A pasted list of platform work IDs (space, comma or newline separated) is matched exactly as a set. */
+function searchIdList(search: string): string[] | null {
+  const tokens = search.split(/[\s,，、;；]+/).filter(Boolean)
+  if (tokens.length < 2 || !tokens.every((token) => /^\d{10,30}$/.test(token))) return null
+  return [...new Set(tokens)]
+}
+
+/**
+ * Searching by platform ID (work ID, author ID or a pasted list of either) is
+ * deliberate: show the matches even when unavailable works are hidden.
+ */
+function isPlatformIdSearch(search: string): boolean {
+  const tokens = search.split(/[\s,，、;；]+/).filter(Boolean)
+  return (
+    tokens.length > 0 &&
+    tokens.every((token) => /^\d{10,30}$/.test(token) || /^(?=.*[A-Za-z])[A-Za-z0-9_-]{8,200}$/.test(token))
+  )
+}
+
+/** Author ID that is missing or not a valid sec_uid. */
+const MISSING_AUTHOR_ID_SQL =
+  "(w.authorId IS NULL OR trim(w.authorId)='' OR length(w.authorId) NOT BETWEEN 8 AND 200 OR w.authorId GLOB '*[^A-Za-z0-9_-]*')"
+/**
+ * Works whose detail fields are still incomplete. Works the platform already
+ * reported as unavailable can never supply their fields, so queries that
+ * request details for them filter those works out. The cover backfill is the
+ * exception: it may still cache a cover the unavailable work already has.
+ */
+const MISSING_DETAIL_SQL = `(
+  w.id NOT LIKE 'local-%'
+  AND (
+    ${MISSING_AUTHOR_ID_SQL}
+    OR w.coverUrl IS NULL OR trim(w.coverUrl)=''
+    OR (w.mediaType='video' AND w.durationMs<=0)
+    OR w.diggCount IS NULL
+  )
+)`
 
 export class Store {
   private readonly db: DatabaseSync
@@ -37,7 +86,7 @@ export class Store {
     try {
       this.db.exec('PRAGMA foreign_keys=ON; PRAGMA busy_timeout=5000;')
       const version = this.db.prepare('PRAGMA user_version').get() as { user_version: number }
-      if (version.user_version > 17) throw new Error('Database version is newer than this application')
+      if (version.user_version > 28) throw new Error('Database version is newer than this application')
       this.db.exec('PRAGMA journal_mode=WAL; PRAGMA synchronous=FULL;')
       if (version.user_version > 0 && version.user_version < 6) {
         this.backup('before-v6')
@@ -199,12 +248,184 @@ export class Store {
           PRAGMA user_version=17;
           COMMIT;
         `)
+      if (version.user_version < 18)
+        this.db.exec(`
+          BEGIN IMMEDIATE;
+          CREATE TABLE IF NOT EXISTS favorite_drawers (
+            accountId TEXT NOT NULL,
+            folderId TEXT NOT NULL,
+            position INTEGER NOT NULL DEFAULT 0,
+            createdAt INTEGER NOT NULL,
+            PRIMARY KEY (accountId, folderId),
+            FOREIGN KEY (accountId, folderId) REFERENCES saved_folders(accountId, id) ON DELETE CASCADE
+          );
+          CREATE TABLE IF NOT EXISTS favorite_drawer_members (
+            accountId TEXT NOT NULL,
+            drawerId TEXT NOT NULL,
+            folderId TEXT NOT NULL,
+            position INTEGER NOT NULL DEFAULT 0,
+            PRIMARY KEY (accountId, drawerId, folderId),
+            UNIQUE (accountId, folderId),
+            FOREIGN KEY (accountId, drawerId) REFERENCES favorite_drawers(accountId, folderId) ON DELETE CASCADE,
+            FOREIGN KEY (accountId, folderId) REFERENCES saved_folders(accountId, id) ON DELETE CASCADE
+          );
+          PRAGMA user_version=18;
+          COMMIT;
+        `)
+      if (version.user_version < 19) {
+        this.db.exec('BEGIN IMMEDIATE;')
+        const drawerColumns = this.db.prepare('PRAGMA table_info(favorite_drawers)').all() as {
+          name: string
+        }[]
+        if (!drawerColumns.some(({ name }) => name === 'container'))
+          this.db.exec('ALTER TABLE favorite_drawers ADD COLUMN container INTEGER NOT NULL DEFAULT 0;')
+        this.db.exec('PRAGMA user_version=19; COMMIT;')
+      }
+      if (version.user_version < 20) {
+        this.db.exec('BEGIN IMMEDIATE;')
+        const queueColumns = this.db.prepare('PRAGMA table_info(playback_items)').all() as {
+          name: string
+        }[]
+        if (!queueColumns.some(({ name }) => name === 'basePosition'))
+          this.db.exec(
+            'ALTER TABLE playback_items ADD COLUMN basePosition INTEGER NOT NULL DEFAULT 0; UPDATE playback_items SET basePosition=position;'
+          )
+        this.db.exec('PRAGMA user_version=20; COMMIT;')
+      }
+      if (version.user_version < 21) {
+        // Distinguishes cloud favorites from works imported out of a collection
+        // into a drawer, so imports never inflate favorite counts or writes.
+        this.db.exec('BEGIN IMMEDIATE;')
+        const savedColumns = this.db.prepare('PRAGMA table_info(saved_items)').all() as {
+          name: string
+        }[]
+        if (!savedColumns.some(({ name }) => name === 'origin'))
+          this.db.exec("ALTER TABLE saved_items ADD COLUMN origin TEXT NOT NULL DEFAULT 'favorite';")
+        this.db.exec('PRAGMA user_version=21; COMMIT;')
+      }
+      if (version.user_version < 22) {
+        // Remembers which Douyin collection a drawer was imported from so it
+        // can pull in newly added works later.
+        this.db.exec(`
+          BEGIN IMMEDIATE;
+          CREATE TABLE IF NOT EXISTS favorite_drawer_sources (
+            accountId TEXT NOT NULL,
+            drawerId TEXT NOT NULL,
+            kind TEXT NOT NULL,
+            sourceId TEXT NOT NULL,
+            createdAt INTEGER NOT NULL,
+            updatedAt INTEGER NOT NULL,
+            PRIMARY KEY (accountId, drawerId),
+            FOREIGN KEY (accountId, drawerId) REFERENCES favorite_drawers(accountId, folderId) ON DELETE CASCADE
+          );
+          PRAGMA user_version=22;
+          COMMIT;
+        `)
+      }
+      if (version.user_version < 23) {
+        // Stores the public like count so the library can be ordered by it.
+        this.db.exec('BEGIN IMMEDIATE;')
+        const workColumns = this.db.prepare('PRAGMA table_info(works)').all() as { name: string }[]
+        if (!workColumns.some(({ name }) => name === 'diggCount'))
+          this.db.exec('ALTER TABLE works ADD COLUMN diggCount INTEGER;')
+        this.db.exec(
+          'CREATE INDEX IF NOT EXISTS works_digg ON works(diggCount DESC, publishedAt DESC, id DESC); PRAGMA user_version=23; COMMIT;'
+        )
+      }
+      if (version.user_version < 24) {
+        // Remembers works the detail endpoint reported as unavailable, and whether
+        // their cover was still cached at that moment for the optional filter.
+        this.db.exec('BEGIN IMMEDIATE;')
+        const workColumns = this.db.prepare('PRAGMA table_info(works)').all() as { name: string }[]
+        if (!workColumns.some(({ name }) => name === 'unavailableAt'))
+          this.db.exec('ALTER TABLE works ADD COLUMN unavailableAt INTEGER;')
+        if (!workColumns.some(({ name }) => name === 'unavailableCoverCached'))
+          this.db.exec('ALTER TABLE works ADD COLUMN unavailableCoverCached INTEGER NOT NULL DEFAULT 0;')
+        this.db.exec('PRAGMA user_version=24; COMMIT;')
+      }
+      if (version.user_version < 25)
+        this.db.exec(`
+          BEGIN IMMEDIATE;
+          CREATE TABLE IF NOT EXISTS unavailable_refresh_tasks (
+            accountId TEXT PRIMARY KEY REFERENCES accounts(id) ON DELETE CASCADE,
+            workIds TEXT NOT NULL,
+            nextIndex INTEGER NOT NULL,
+            updated INTEGER NOT NULL,
+            stillUnavailable INTEGER NOT NULL,
+            failed INTEGER NOT NULL,
+            lastRequestAt INTEGER NOT NULL,
+            pauseReason TEXT CHECK(pauseReason IS NULL OR pauseReason IN ('verification','limited','manual')),
+            updatedAt INTEGER NOT NULL
+          );
+          PRAGMA user_version=25;
+          COMMIT;
+        `)
+      if (version.user_version < 26)
+        this.db.exec(`
+          BEGIN IMMEDIATE;
+          CREATE TABLE IF NOT EXISTS liked_order_tail_tasks (
+            accountId TEXT PRIMARY KEY REFERENCES accounts(id) ON DELETE CASCADE,
+            workIds TEXT NOT NULL,
+            nextIndex INTEGER NOT NULL,
+            unavailable INTEGER NOT NULL,
+            failed INTEGER NOT NULL,
+            lastRequestAt INTEGER NOT NULL,
+            pauseReason TEXT CHECK(pauseReason IS NULL OR pauseReason IN ('verification','limited','manual')),
+            updatedAt INTEGER NOT NULL
+          );
+          PRAGMA user_version=26;
+          COMMIT;
+        `)
+      if (version.user_version < 27) {
+        // Local video folders: the file paths behind each local work and the
+        // marker that keeps their folders out of cloud writeback.
+        this.db.exec('BEGIN IMMEDIATE;')
+        this.db.exec(`
+          CREATE TABLE IF NOT EXISTS local_works (
+            workId TEXT PRIMARY KEY REFERENCES works(id) ON DELETE CASCADE,
+            mediaKind TEXT NOT NULL CHECK(mediaKind IN ('video','gallery')),
+            videoPath TEXT,
+            imagePaths TEXT NOT NULL DEFAULT '[]',
+            coverPath TEXT,
+            folderPath TEXT NOT NULL,
+            scannedAt INTEGER NOT NULL
+          );
+        `)
+        const drawerColumns = this.db.prepare('PRAGMA table_info(favorite_drawers)').all() as {
+          name: string
+        }[]
+        if (!drawerColumns.some(({ name }) => name === 'localMedia'))
+          this.db.exec('ALTER TABLE favorite_drawers ADD COLUMN localMedia INTEGER NOT NULL DEFAULT 0;')
+        this.db.exec('PRAGMA user_version=27; COMMIT;')
+      }
+      if (version.user_version < 28) {
+        // Same-name video files are stored as one video work with ordered parts.
+        this.db.exec('BEGIN IMMEDIATE;')
+        this.db.exec(`
+          CREATE TABLE IF NOT EXISTS local_works (
+            workId TEXT PRIMARY KEY REFERENCES works(id) ON DELETE CASCADE,
+            mediaKind TEXT NOT NULL CHECK(mediaKind IN ('video','gallery')),
+            videoPath TEXT,
+            videoPaths TEXT NOT NULL DEFAULT '[]',
+            imagePaths TEXT NOT NULL DEFAULT '[]',
+            coverPath TEXT,
+            folderPath TEXT NOT NULL,
+            scannedAt INTEGER NOT NULL
+          );
+        `)
+        const localColumns = this.db.prepare('PRAGMA table_info(local_works)').all() as {
+          name: string
+        }[]
+        if (!localColumns.some(({ name }) => name === 'videoPaths'))
+          this.db.exec("ALTER TABLE local_works ADD COLUMN videoPaths TEXT NOT NULL DEFAULT '[]';")
+        this.db.exec('PRAGMA user_version=28; COMMIT;')
+      }
       // Startup recovery writes only mark interrupted work; they are
       // idempotent and re-derived on the next launch, so WAL NORMAL avoids one
       // disk flush per statement while the schema handshake and migrations above
       // keep FULL durability. Normal writes below restore FULL before returning.
       this.db.exec('PRAGMA synchronous=NORMAL;')
-      this.db.exec('BEGIN IMMEDIATE; ' + favoriteStateSchema + ' COMMIT;')
+      this.db.exec('BEGIN IMMEDIATE; ' + favoriteStateSchema + likedOrderSchema + ' COMMIT;')
       const favoriteState = new FavoriteState(this.db)
       const favoriteTasks = this.db.prepare('SELECT id FROM saved_tasks').all()
       for (const task of favoriteTasks) favoriteState.ensure(String(task.id))
@@ -288,7 +509,15 @@ export class Store {
     const row = this.db
       .prepare('SELECT * FROM collection_tasks WHERE accountId=?')
       .get(accountId) as unknown as CollectionTask | undefined
-    return row ? { ...row, tailCursor: this.tailCursor(accountId) } : null
+    if (!row) return null
+    const origin = this.db
+      .prepare('SELECT value FROM settings WHERE key=?')
+      .get(`collectionOrigin:${accountId}`)?.value
+    return {
+      ...row,
+      origin: origin === 'like-order' || origin === 'rescan' ? origin : null,
+      tailCursor: this.tailCursor(accountId)
+    }
   }
   private tailCursor(accountId: string): string | null {
     const value = this.db
@@ -316,7 +545,7 @@ export class Store {
     if (this.account(input.accountId).remoteId !== input.remoteId)
       throw new AppError('IDENTITY_MISMATCH', '账号身份发生变化，本页未保存。')
     const work = this.db.prepare(
-      "INSERT INTO works(id,title,author,publishedAt,coverUrl,mediaType,isLive,authorId,authorUrl,durationMs,awemeType) VALUES(?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(id) DO UPDATE SET title=excluded.title,author=excluded.author,publishedAt=excluded.publishedAt,coverUrl=coalesce(excluded.coverUrl,works.coverUrl),mediaType=CASE WHEN works.mediaType='text' THEN 'text' ELSE excluded.mediaType END,isLive=excluded.isLive,authorId=coalesce(excluded.authorId,works.authorId),authorUrl=coalesce(excluded.authorUrl,works.authorUrl),durationMs=CASE WHEN excluded.durationMs>0 THEN excluded.durationMs ELSE works.durationMs END,awemeType=coalesce(excluded.awemeType,works.awemeType)"
+      "INSERT INTO works(id,title,author,publishedAt,coverUrl,mediaType,isLive,authorId,authorUrl,durationMs,awemeType,diggCount) VALUES(?,?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(id) DO UPDATE SET title=excluded.title,author=excluded.author,publishedAt=excluded.publishedAt,coverUrl=coalesce(excluded.coverUrl,works.coverUrl),mediaType=CASE WHEN works.mediaType='text' THEN 'text' ELSE excluded.mediaType END,isLive=excluded.isLive,authorId=coalesce(excluded.authorId,works.authorId),authorUrl=coalesce(excluded.authorUrl,works.authorUrl),durationMs=CASE WHEN excluded.durationMs>0 THEN excluded.durationMs ELSE works.durationMs END,awemeType=coalesce(excluded.awemeType,works.awemeType),diggCount=coalesce(excluded.diggCount,works.diggCount)"
     )
     const member = this.db.prepare(
       'INSERT OR IGNORE INTO account_items(accountId,workId,firstSeen,platformSeen) VALUES(?,?,?,1)'
@@ -326,8 +555,14 @@ export class Store {
     const mark = this.db.prepare(
       'UPDATE account_items SET platformSeen=1 WHERE accountId=? AND workId=? AND platformSeen=0'
     )
+    // A work returned by the likes list again is reachable again: drop the
+    // unavailable mark so the list shows it without a separate detail check.
+    const restoreVisible = this.db.prepare(
+      'UPDATE works SET unavailableAt=NULL,unavailableCoverCached=0 WHERE id=? AND unavailableAt IS NOT NULL'
+    )
     const previous = new Map<string, boolean>()
     let added = 0
+    const addedWorkIds: string[] = []
     for (const item of input.items) {
       if (!previous.has(item.id))
         previous.set(item.id, proof.get(input.accountId, item.id)?.platformSeen === 1)
@@ -343,10 +578,16 @@ export class Store {
         item.authorId ?? null,
         item.authorUrl ?? null,
         item.durationMs ?? 0,
-        item.awemeType ?? null
+        item.awemeType ?? null,
+        item.diggCount ?? null
       )
-      added += Number(member.run(input.accountId, item.id, Date.now()).changes)
+      const inserted = Number(member.run(input.accountId, item.id, Date.now()).changes)
+      if (inserted) {
+        added++
+        addedWorkIds.push(item.id)
+      }
       mark.run(input.accountId, item.id)
+      restoreVisible.run(item.id)
     }
     if (!input.preserveCheckpoint)
       this.db
@@ -357,6 +598,7 @@ export class Store {
     return {
       received: input.items.length,
       added,
+      addedWorkIds,
       cursor: input.cursor,
       hasMore: input.hasMore,
       previouslyCollected: [...previous.values()].filter(Boolean).length
@@ -471,6 +713,21 @@ export class Store {
           authorIdRefreshCheckpoint: activeAccountId
             ? this.call('authorIdRefreshCheckpoint', { accountId: activeAccountId })
             : null,
+          authorIdRefreshStats: activeAccountId
+            ? this.call('missingAuthorIdStats', { accountId: activeAccountId })
+            : null,
+          unavailableRefreshCheckpoint: activeAccountId
+            ? this.call('unavailableRefreshCheckpoint', { accountId: activeAccountId })
+            : null,
+          unavailableRefreshStats: activeAccountId
+            ? this.call('unavailableRefreshStats', { accountId: activeAccountId })
+            : null,
+          tailCheckCheckpoint: activeAccountId
+            ? this.call('tailCheckCheckpoint', { accountId: activeAccountId })
+            : null,
+          tailCheckStats: activeAccountId
+            ? this.call('tailCheckStats', { accountId: activeAccountId })
+            : null,
           aiAssignmentStats: activeAccountId
             ? this.call('aiAssignmentStats', { accountId: activeAccountId })
             : { likes: 0, favorites: 0 },
@@ -532,7 +789,7 @@ export class Store {
       case 'favoritesTask':
         return this.favorites.task(input.accountId, input.mode)
       case 'favoriteFolders':
-        return this.favorites.folders(input.accountId)
+        return this.favorites.folders(input.accountId, input.includeContainers)
       case 'favoriteHiddenFolderIds':
         return this.favorites.hiddenRemoteFolderIds(input.accountId)
       case 'favoriteLocalFolderCreate':
@@ -541,6 +798,80 @@ export class Store {
         return this.favorites.localFolderEdit(input)
       case 'favoriteLocalFolderDelete':
         return this.favorites.localFolderDelete(input)
+      case 'favoriteDrawers':
+        return this.favorites.drawers(input.accountId)
+      case 'favoriteDrawerCreate':
+        return this.favorites.drawerCreate(input)
+      case 'favoriteDrawerDelete':
+        return this.favorites.drawerDelete(input)
+      case 'favoriteDrawerRename':
+        return this.favorites.drawerRename(input)
+      case 'favoriteDrawerAddFolders':
+        return this.favorites.drawerAddFolders(input)
+      case 'favoriteDrawerRemoveFolders':
+        return this.favorites.drawerRemoveFolders(input)
+      case 'favoriteDrawerImport':
+        return this.favorites.drawerImport(input)
+      case 'favoriteLocalFolderImport':
+        return this.favorites.localFolderImport(input)
+      case 'localFolderRegister':
+        return this.favorites.localFolderRegister(input)
+      case 'localFolderAddWorks':
+        return this.favorites.localFolderAddWorks(input)
+      case 'localFolderSource':
+        return this.favorites.localFolderSource(input)
+      case 'localFolderSync':
+        return this.favorites.localFolderSync(input)
+      case 'localWorkCover':
+        return this.favorites.localWorkCover(input)
+      case 'favoriteLocalMediaRemoveWorks':
+        return this.favorites.removeLocalMediaWorks(input)
+      case 'localWorkDuration': {
+        const duration = Math.round(input.durationMs)
+        if (!input.workId.startsWith('local-') || duration <= 0 || duration > 86_400_000) return null
+        this.db
+          .prepare("UPDATE works SET durationMs=? WHERE id=? AND mediaType='video'")
+          .run(duration, input.workId)
+        return null
+      }
+      case 'localWorkMedia': {
+        const row = this.db
+          .prepare(
+            'SELECT mediaKind,videoPath,videoPaths,imagePaths,coverPath FROM local_works WHERE workId=?'
+          )
+          .get(input.workId) as
+          | {
+              mediaKind: 'video' | 'gallery'
+              videoPath: string | null
+              videoPaths: string
+              imagePaths: string
+              coverPath: string | null
+            }
+          | undefined
+        if (!row) return null
+        const parsePaths = (raw: string): string[] => {
+          try {
+            const parsed = JSON.parse(raw)
+            return Array.isArray(parsed)
+              ? parsed.filter((value): value is string => typeof value === 'string')
+              : []
+          } catch {
+            return []
+          }
+        }
+        const imagePaths = parsePaths(row.imagePaths)
+        let videoPaths = parsePaths(row.videoPaths)
+        if (!videoPaths.length && row.videoPath) videoPaths = [row.videoPath]
+        return {
+          kind: row.mediaKind,
+          videoPath: row.videoPath ?? videoPaths[0] ?? null,
+          videoPaths,
+          imagePaths,
+          coverPath: row.coverPath ?? null
+        }
+      }
+      case 'favoriteDrawerSource':
+        return this.favorites.drawerSource(input)
       case 'favoriteFoldersReconcile':
         return this.favorites.reconcileFolders(input)
       case 'favoriteCloudFolderEdit':
@@ -621,29 +952,86 @@ export class Store {
         return stats
       }
       case 'unclassifiedWorkIds': {
-        const source =
-          input.source === 'likes' ? 'account_items' : input.source === 'favorites' ? 'saved_items' : null
-        if (!source) throw new AppError('INVALID_INPUT', '未知的作品来源。')
+        if (input.source !== 'likes' && input.source !== 'favorites')
+          throw new AppError('INVALID_INPUT', '未知的作品来源。')
+        // Collection imports are not part of the cloud favorite classification.
+        const origin = input.source === 'favorites' ? " AND i.origin='favorite'" : ''
         return (
           this.db
             .prepare(
-              `SELECT i.workId FROM ${source} i WHERE i.accountId=?
+              `SELECT i.workId FROM ${input.source === 'likes' ? 'account_items' : 'saved_items'} i WHERE i.accountId=?${origin}
               AND NOT EXISTS(SELECT 1 FROM saved_members m WHERE m.accountId=i.accountId AND m.workId=i.workId)`
             )
             .all(input.accountId) as { workId: string }[]
         ).map((row) => row.workId)
       }
+      case 'workCover': {
+        const row = this.db.prepare('SELECT coverUrl FROM works WHERE id=?').get(input.workId) as
+          { coverUrl: string | null } | undefined
+        return row?.coverUrl ?? null
+      }
+      case 'setWorkAvailability': {
+        const row = this.db
+          .prepare('SELECT unavailableAt,unavailableCoverCached FROM works WHERE id=?')
+          .get(input.workId) as { unavailableAt: number | null; unavailableCoverCached: number } | undefined
+        if (!row) return false
+        if (input.unavailable) {
+          if (row.unavailableAt != null) {
+            if (!!row.unavailableCoverCached === input.coverCached) return false
+            this.db
+              .prepare('UPDATE works SET unavailableCoverCached=? WHERE id=?')
+              .run(+input.coverCached, input.workId)
+            return true
+          }
+          this.db
+            .prepare('UPDATE works SET unavailableAt=?,unavailableCoverCached=? WHERE id=?')
+            .run(input.at, +input.coverCached, input.workId)
+          return true
+        }
+        if (row.unavailableAt == null) return false
+        this.db
+          .prepare('UPDATE works SET unavailableAt=NULL,unavailableCoverCached=0 WHERE id=?')
+          .run(input.workId)
+        return true
+      }
+      case 'clearUnavailableCovers': {
+        this.db
+          .prepare(
+            'UPDATE works SET unavailableCoverCached=0 WHERE unavailableAt IS NOT NULL AND unavailableCoverCached<>0'
+          )
+          .run()
+        return null
+      }
+      case 'unfillableLikes': {
+        this.account(input.accountId)
+        return Number(
+          (
+            this.db
+              .prepare(
+                `SELECT count(*) AS n FROM account_items a
+                JOIN liked_order_unfillable u ON u.accountId=a.accountId AND u.workId=a.workId
+                WHERE a.accountId=? AND NOT EXISTS(
+                  SELECT 1 FROM liked_order l WHERE l.accountId=a.accountId AND l.workId=a.workId
+                )`
+              )
+              .get(input.accountId) as { n: number }
+          ).n
+        )
+      }
       case 'worksByIds': {
         if (!input.workIds.length) return []
         return this.db
           .prepare(
-            `SELECT id,title,author,authorId,authorUrl,publishedAt,coverUrl,mediaType,isLive,durationMs,awemeType FROM works
+            `SELECT id,title,author,authorId,authorUrl,publishedAt,coverUrl,mediaType,isLive,durationMs,awemeType,diggCount FROM works
             WHERE id IN (${input.workIds.map(() => '?').join(',')})`
           )
           .all(...input.workIds) as unknown as Work[]
       }
       case 'missingCoverWorks': {
         this.account(input.accountId)
+        // Unlike the detail-field backfills this keeps unavailable works: a
+        // cover address that still works can be cached without requesting the
+        // detail endpoint, keeping their covers visible in the library.
         // Gallery and text covers are signed for about two weeks, so a month
         // of headroom picks up every short-lived address exactly once; the
         // caller skips covers already on disk, and long-lived video addresses
@@ -653,7 +1041,7 @@ export class Store {
           .prepare(
             `SELECT w.id,w.title,w.author,w.authorId,w.authorUrl,w.publishedAt,w.coverUrl,w.mediaType,w.isLive,w.durationMs,w.awemeType
             FROM works w
-            WHERE (
+            WHERE w.id NOT LIKE 'local-%' AND (
                 (
                   (w.coverUrl IS NULL OR trim(w.coverUrl)='' OR w.isLive=1)
                   AND NOT EXISTS(
@@ -687,7 +1075,7 @@ export class Store {
           .prepare(
             `SELECT w.id,w.title,w.author,w.authorId,w.authorUrl,w.publishedAt,w.coverUrl,w.mediaType,w.isLive,w.durationMs,w.awemeType
             FROM works w
-            WHERE w.coverUrl IS NOT NULL AND trim(w.coverUrl)<>''
+            WHERE w.id NOT LIKE 'local-%' AND w.coverUrl IS NOT NULL AND trim(w.coverUrl)<>''
               AND instr(w.coverUrl,'x-expires=')>0
               AND CAST(substr(w.coverUrl, instr(w.coverUrl,'x-expires=')+10, 10) AS INTEGER) BETWEEN ? AND ?
               AND (
@@ -705,11 +1093,16 @@ export class Store {
       }
       case 'missingDurationWorks': {
         this.account(input.accountId)
+        // Works already marked unavailable can never supply a duration, so
+        // they stay out of the duration sync; recovery is handled by the
+        // unavailable refresh task.
         return this.db
           .prepare(
             `SELECT w.id,w.title,w.author,w.authorId,w.authorUrl,w.publishedAt,w.coverUrl,w.mediaType,w.isLive,w.durationMs,w.awemeType
             FROM works w
             WHERE w.mediaType='video' AND w.durationMs<=0
+              AND w.id NOT LIKE 'local-%'
+              AND w.unavailableAt IS NULL
               AND (
                 EXISTS(SELECT 1 FROM account_items a WHERE a.accountId=? AND a.workId=w.id)
                 OR EXISTS(SELECT 1 FROM saved_items s WHERE s.accountId=? AND s.workId=w.id)
@@ -721,19 +1114,15 @@ export class Store {
           .map((row) => ({ ...row, isLive: !!row.isLive })) as unknown as Work[]
       }
       // Temporarily widened: the author-ID backfill also repairs cover, video
-      // duration and author profile links from the same detail response.
+      // duration, like count and author profile links from the same detail response.
       case 'missingAuthorIdWorks': {
         this.account(input.accountId)
         return this.db
           .prepare(
-            `SELECT w.id,w.title,w.author,w.authorId,w.authorUrl,w.publishedAt,w.coverUrl,w.mediaType,w.isLive,w.durationMs,w.awemeType
+            `SELECT w.id,w.title,w.author,w.authorId,w.authorUrl,w.publishedAt,w.coverUrl,w.mediaType,w.isLive,w.durationMs,w.awemeType,w.diggCount
             FROM works w
-            WHERE (
-                w.authorId IS NULL OR trim(w.authorId)='' OR length(w.authorId) NOT BETWEEN 8 AND 200
-                OR w.authorId GLOB '*[^A-Za-z0-9_-]*'
-                OR w.coverUrl IS NULL OR trim(w.coverUrl)=''
-                OR (w.mediaType='video' AND w.durationMs<=0)
-              )
+            WHERE ${MISSING_DETAIL_SQL}
+              AND w.unavailableAt IS NULL
               AND (
                 EXISTS(SELECT 1 FROM account_items a WHERE a.accountId=? AND a.workId=w.id)
                 OR EXISTS(SELECT 1 FROM saved_items s WHERE s.accountId=? AND s.workId=w.id)
@@ -743,6 +1132,40 @@ export class Store {
           )
           .all(input.accountId, input.accountId, input.limit, input.offset)
           .map((row) => ({ ...row, isLive: !!row.isLive })) as unknown as Work[]
+      }
+      case 'missingAuthorIdStats': {
+        this.account(input.accountId)
+        const row = this.db
+          .prepare(
+            `SELECT count(*) AS total,
+                sum(CASE WHEN ${MISSING_AUTHOR_ID_SQL} THEN 1 ELSE 0 END) AS authorId,
+                sum(CASE WHEN w.coverUrl IS NULL OR trim(w.coverUrl)='' THEN 1 ELSE 0 END) AS cover,
+                sum(CASE WHEN w.mediaType='video' AND w.durationMs<=0 THEN 1 ELSE 0 END) AS duration,
+                sum(CASE WHEN w.diggCount IS NULL THEN 1 ELSE 0 END) AS diggCount
+              FROM works w
+              WHERE ${MISSING_DETAIL_SQL}
+                AND w.unavailableAt IS NULL
+                AND (
+                  EXISTS(SELECT 1 FROM account_items a WHERE a.accountId=? AND a.workId=w.id)
+                  OR EXISTS(SELECT 1 FROM saved_items s WHERE s.accountId=? AND s.workId=w.id)
+                )`
+          )
+          .get(input.accountId, input.accountId) as
+          | {
+              total: number
+              authorId: number | null
+              cover: number | null
+              duration: number | null
+              diggCount: number | null
+            }
+          | undefined
+        return {
+          total: Number(row?.total ?? 0),
+          authorId: Number(row?.authorId ?? 0),
+          cover: Number(row?.cover ?? 0),
+          duration: Number(row?.duration ?? 0),
+          diggCount: Number(row?.diggCount ?? 0)
+        }
       }
       case 'authorIdRefreshCheckpoint': {
         this.account(input.accountId)
@@ -826,6 +1249,248 @@ export class Store {
       case 'deleteAuthorIdRefreshCheckpoint':
         this.account(input.accountId)
         this.db.prepare('DELETE FROM author_id_refresh_tasks WHERE accountId=?').run(input.accountId)
+        return null
+      case 'unavailableWorks': {
+        this.account(input.accountId)
+        return this.db
+          .prepare(
+            `SELECT w.id,w.title,w.author,w.authorId,w.authorUrl,w.publishedAt,w.coverUrl,w.mediaType,w.isLive,w.durationMs,w.awemeType,w.diggCount
+            FROM works w
+            WHERE w.unavailableAt IS NOT NULL
+              AND (
+                EXISTS(SELECT 1 FROM account_items a WHERE a.accountId=? AND a.workId=w.id)
+                OR EXISTS(SELECT 1 FROM saved_items s WHERE s.accountId=? AND s.workId=w.id)
+              )
+            ORDER BY w.unavailableAt DESC,w.id DESC
+            LIMIT ? OFFSET ?`
+          )
+          .all(input.accountId, input.accountId, input.limit, input.offset)
+          .map((row) => ({ ...row, isLive: !!(row as { isLive: number }).isLive })) as unknown as Work[]
+      }
+      case 'unavailableRefreshStats': {
+        this.account(input.accountId)
+        const row = this.db
+          .prepare(
+            `SELECT count(*) AS total FROM works w
+            WHERE w.unavailableAt IS NOT NULL
+              AND (
+                EXISTS(SELECT 1 FROM account_items a WHERE a.accountId=? AND a.workId=w.id)
+                OR EXISTS(SELECT 1 FROM saved_items s WHERE s.accountId=? AND s.workId=w.id)
+              )`
+          )
+          .get(input.accountId, input.accountId) as { total: number } | undefined
+        return { total: Number(row?.total ?? 0) }
+      }
+      case 'unavailableRefreshCheckpoint': {
+        this.account(input.accountId)
+        const row = this.db
+          .prepare(
+            'SELECT workIds,nextIndex,updated,stillUnavailable,failed,lastRequestAt,pauseReason FROM unavailable_refresh_tasks WHERE accountId=?'
+          )
+          .get(input.accountId) as
+          | {
+              workIds: string
+              nextIndex: number
+              updated: number
+              stillUnavailable: number
+              failed: number
+              lastRequestAt: number
+              pauseReason: UnavailableRefreshCheckpoint['pauseReason']
+            }
+          | undefined
+        if (!row) return null
+        let workIds: unknown
+        try {
+          workIds = JSON.parse(row.workIds)
+        } catch {
+          throw new AppError('DATABASE_CORRUPT', '不可见作品复检断点无法读取；数据库中的进度已保留。')
+        }
+        if (
+          !Array.isArray(workIds) ||
+          workIds.some((id: unknown) => typeof id !== 'string' || !/^\d{1,30}$/.test(id)) ||
+          new Set(workIds).size !== workIds.length ||
+          !Number.isInteger(row.nextIndex) ||
+          row.nextIndex < 0 ||
+          row.nextIndex > workIds.length ||
+          !Number.isInteger(row.updated) ||
+          row.updated < 0 ||
+          !Number.isInteger(row.stillUnavailable) ||
+          row.stillUnavailable < 0 ||
+          !Number.isInteger(row.failed) ||
+          row.failed < 0 ||
+          !Number.isSafeInteger(row.lastRequestAt) ||
+          row.lastRequestAt < 0 ||
+          ![null, 'verification', 'limited', 'manual'].includes(row.pauseReason)
+        )
+          throw new AppError('DATABASE_CORRUPT', '不可见作品复检断点无效；数据库中的进度已保留。')
+        return { accountId: input.accountId, ...row, workIds } as UnavailableRefreshCheckpoint
+      }
+      case 'saveUnavailableRefreshCheckpoint': {
+        const checkpoint = input.checkpoint
+        this.account(checkpoint.accountId)
+        if (
+          checkpoint.workIds.some((id: string) => !/^\d{1,30}$/.test(id)) ||
+          new Set(checkpoint.workIds).size !== checkpoint.workIds.length ||
+          !Number.isInteger(checkpoint.nextIndex) ||
+          checkpoint.nextIndex < 0 ||
+          checkpoint.nextIndex > checkpoint.workIds.length ||
+          !Number.isInteger(checkpoint.updated) ||
+          checkpoint.updated < 0 ||
+          !Number.isInteger(checkpoint.stillUnavailable) ||
+          checkpoint.stillUnavailable < 0 ||
+          !Number.isInteger(checkpoint.failed) ||
+          checkpoint.failed < 0 ||
+          !Number.isSafeInteger(checkpoint.lastRequestAt) ||
+          checkpoint.lastRequestAt < 0 ||
+          ![null, 'verification', 'limited', 'manual'].includes(checkpoint.pauseReason)
+        )
+          throw new AppError('INVALID_INPUT', '不可见作品复检断点无效，未保存。')
+        this.db
+          .prepare(
+            `INSERT INTO unavailable_refresh_tasks(accountId,workIds,nextIndex,updated,stillUnavailable,failed,lastRequestAt,pauseReason,updatedAt)
+            VALUES(?,?,?,?,?,?,?,?,?) ON CONFLICT(accountId) DO UPDATE SET
+            workIds=excluded.workIds,nextIndex=excluded.nextIndex,updated=excluded.updated,
+            stillUnavailable=excluded.stillUnavailable,failed=excluded.failed,
+            lastRequestAt=excluded.lastRequestAt,pauseReason=excluded.pauseReason,updatedAt=excluded.updatedAt`
+          )
+          .run(
+            checkpoint.accountId,
+            JSON.stringify(checkpoint.workIds),
+            checkpoint.nextIndex,
+            checkpoint.updated,
+            checkpoint.stillUnavailable,
+            checkpoint.failed,
+            checkpoint.lastRequestAt,
+            checkpoint.pauseReason,
+            Date.now()
+          )
+        return null
+      }
+      case 'deleteUnavailableRefreshCheckpoint':
+        this.account(input.accountId)
+        this.db.prepare('DELETE FROM unavailable_refresh_tasks WHERE accountId=?').run(input.accountId)
+        return null
+      case 'likedOrderTailVisible': {
+        this.account(input.accountId)
+        return this.db
+          .prepare(
+            `SELECT w.id,w.title,w.author,w.authorId,w.authorUrl,w.publishedAt,w.coverUrl,w.mediaType,w.isLive,w.durationMs,w.awemeType,w.diggCount
+            FROM account_items a JOIN works w ON w.id=a.workId
+            WHERE a.accountId=? AND w.unavailableAt IS NULL
+              AND NOT EXISTS(SELECT 1 FROM liked_order l WHERE l.accountId=a.accountId AND l.workId=a.workId)
+              AND NOT EXISTS(SELECT 1 FROM liked_order_tail_confirmed c WHERE c.accountId=a.accountId AND c.workId=a.workId)
+            ORDER BY w.id DESC
+            LIMIT ? OFFSET ?`
+          )
+          .all(input.accountId, input.limit, input.offset)
+          .map((row) => ({ ...row, isLive: !!(row as { isLive: number }).isLive })) as unknown as Work[]
+      }
+      case 'tailCheckStats': {
+        this.account(input.accountId)
+        const row = this.db
+          .prepare(
+            `SELECT count(*) AS total FROM account_items a JOIN works w ON w.id=a.workId
+            WHERE a.accountId=? AND w.unavailableAt IS NULL
+              AND NOT EXISTS(SELECT 1 FROM liked_order l WHERE l.accountId=a.accountId AND l.workId=a.workId)
+              AND NOT EXISTS(SELECT 1 FROM liked_order_tail_confirmed c WHERE c.accountId=a.accountId AND c.workId=a.workId)`
+          )
+          .get(input.accountId) as { total: number } | undefined
+        return { total: Number(row?.total ?? 0) }
+      }
+      case 'tailCheckCheckpoint': {
+        this.account(input.accountId)
+        const row = this.db
+          .prepare(
+            'SELECT workIds,nextIndex,unavailable,failed,lastRequestAt,pauseReason FROM liked_order_tail_tasks WHERE accountId=?'
+          )
+          .get(input.accountId) as
+          | {
+              workIds: string
+              nextIndex: number
+              unavailable: number
+              failed: number
+              lastRequestAt: number
+              pauseReason: TailCheckCheckpoint['pauseReason']
+            }
+          | undefined
+        if (!row) return null
+        let workIds: unknown
+        try {
+          workIds = JSON.parse(row.workIds)
+        } catch {
+          throw new AppError('DATABASE_CORRUPT', '队尾作品检查断点无法读取；数据库中的进度已保留。')
+        }
+        if (
+          !Array.isArray(workIds) ||
+          workIds.some((id: unknown) => typeof id !== 'string' || !/^\d{1,30}$/.test(id)) ||
+          new Set(workIds).size !== workIds.length ||
+          !Number.isInteger(row.nextIndex) ||
+          row.nextIndex < 0 ||
+          row.nextIndex > workIds.length ||
+          !Number.isInteger(row.unavailable) ||
+          row.unavailable < 0 ||
+          !Number.isInteger(row.failed) ||
+          row.failed < 0 ||
+          !Number.isSafeInteger(row.lastRequestAt) ||
+          row.lastRequestAt < 0 ||
+          ![null, 'verification', 'limited', 'manual'].includes(row.pauseReason)
+        )
+          throw new AppError('DATABASE_CORRUPT', '队尾作品检查断点无效；数据库中的进度已保留。')
+        return { accountId: input.accountId, ...row, workIds } as TailCheckCheckpoint
+      }
+      case 'saveTailCheckCheckpoint': {
+        const checkpoint = input.checkpoint
+        this.account(checkpoint.accountId)
+        if (
+          checkpoint.workIds.some((id: string) => !/^\d{1,30}$/.test(id)) ||
+          new Set(checkpoint.workIds).size !== checkpoint.workIds.length ||
+          !Number.isInteger(checkpoint.nextIndex) ||
+          checkpoint.nextIndex < 0 ||
+          checkpoint.nextIndex > checkpoint.workIds.length ||
+          !Number.isInteger(checkpoint.unavailable) ||
+          checkpoint.unavailable < 0 ||
+          !Number.isInteger(checkpoint.failed) ||
+          checkpoint.failed < 0 ||
+          !Number.isSafeInteger(checkpoint.lastRequestAt) ||
+          checkpoint.lastRequestAt < 0 ||
+          ![null, 'verification', 'limited', 'manual'].includes(checkpoint.pauseReason)
+        )
+          throw new AppError('INVALID_INPUT', '队尾作品检查断点无效，未保存。')
+        this.db
+          .prepare(
+            `INSERT INTO liked_order_tail_tasks(accountId,workIds,nextIndex,unavailable,failed,lastRequestAt,pauseReason,updatedAt)
+            VALUES(?,?,?,?,?,?,?,?) ON CONFLICT(accountId) DO UPDATE SET
+            workIds=excluded.workIds,nextIndex=excluded.nextIndex,unavailable=excluded.unavailable,
+            failed=excluded.failed,lastRequestAt=excluded.lastRequestAt,pauseReason=excluded.pauseReason,
+            updatedAt=excluded.updatedAt`
+          )
+          .run(
+            checkpoint.accountId,
+            JSON.stringify(checkpoint.workIds),
+            checkpoint.nextIndex,
+            checkpoint.unavailable,
+            checkpoint.failed,
+            checkpoint.lastRequestAt,
+            checkpoint.pauseReason,
+            Date.now()
+          )
+        return null
+      }
+      case 'deleteTailCheckCheckpoint':
+        this.account(input.accountId)
+        this.db.prepare('DELETE FROM liked_order_tail_tasks WHERE accountId=?').run(input.accountId)
+        return null
+      case 'markTailCheckConfirmed':
+        this.account(input.accountId)
+        this.db
+          .prepare(
+            'INSERT OR IGNORE INTO liked_order_tail_confirmed(accountId,workId,confirmedAt) VALUES(?,?,?)'
+          )
+          .run(input.accountId, input.workId, Date.now())
+        return null
+      case 'clearTailCheckConfirmed':
+        this.account(input.accountId)
+        this.db.prepare('DELETE FROM liked_order_tail_confirmed WHERE accountId=?').run(input.accountId)
         return null
       case 'durationRefreshCheckpoint': {
         this.account(input.accountId)
@@ -1003,12 +1668,25 @@ export class Store {
             .run(input.accountId, input.work.id, Date.now(), input.work.id)
           return null
         })
+      case 'invalidateCoverUrl':
+        // A stored address can keep a valid signature yet disappear from the
+        // CDN (HTTP 404). Clearing it puts the work back into missingCoverWorks
+        // so the next cover refresh asks the detail endpoint for a fresh one.
+        return this.transaction(() => {
+          this.db
+            .prepare(
+              `DELETE FROM cover_refresh_completed WHERE workId IN
+                (SELECT id FROM works WHERE coverUrl=?)`
+            )
+            .run(input.url)
+          return this.db.prepare('UPDATE works SET coverUrl=NULL WHERE coverUrl=?').run(input.url)
+        })
       case 'updateWork':
         // Detail responses only fill an empty cover: the collection list stays
         // the source of the stored (portrait) cover so the cache key is stable.
         this.db
           .prepare(
-            `UPDATE works SET title=?,author=?,publishedAt=?,coverUrl=CASE WHEN coverUrl IS NULL OR trim(coverUrl)='' THEN ? ELSE coverUrl END,mediaType=CASE WHEN ?='text' OR mediaType='text' THEN 'text' ELSE ? END,isLive=?,authorId=coalesce(?,authorId),authorUrl=coalesce(?,authorUrl),durationMs=CASE WHEN ?>0 THEN ? ELSE durationMs END,awemeType=coalesce(?,awemeType) WHERE id=?`
+            `UPDATE works SET title=?,author=?,publishedAt=?,coverUrl=CASE WHEN coverUrl IS NULL OR trim(coverUrl)='' THEN ? ELSE coverUrl END,mediaType=CASE WHEN ?='text' OR mediaType='text' THEN 'text' ELSE ? END,isLive=?,authorId=coalesce(?,authorId),authorUrl=coalesce(?,authorUrl),durationMs=CASE WHEN ?>0 THEN ? ELSE durationMs END,awemeType=coalesce(?,awemeType),diggCount=coalesce(?,diggCount) WHERE id=?`
           )
           .run(
             input.work.title,
@@ -1023,6 +1701,7 @@ export class Store {
             input.work.durationMs ?? 0,
             input.work.durationMs ?? 0,
             input.work.awemeType ?? null,
+            input.work.diggCount ?? null,
             input.work.id
           )
         return null
@@ -1109,6 +1788,23 @@ export class Store {
         return this.transaction(() => this.savePage(input))
       case 'collection':
         return this.collection(input.accountId)
+      case 'collectionEstimate': {
+        this.account(input.accountId)
+        const likes = Number(
+          (
+            this.db
+              .prepare('SELECT count(*) AS n FROM account_items WHERE accountId=?')
+              .get(input.accountId) as { n: number }
+          ).n
+        )
+        const value = this.db
+          .prepare('SELECT value FROM settings WHERE key=?')
+          .get(`collectionFullPages:${input.accountId}`)?.value
+        return {
+          likes,
+          lastFullPages: typeof value === 'string' && /^\d{1,6}$/.test(value) ? Number(value) : null
+        }
+      }
       case 'startCollection':
         return this.transaction(() => {
           this.account(input.accountId)
@@ -1151,6 +1847,17 @@ export class Store {
           const resumeBackfill = input.mode === 'update' && previous?.mode === 'incremental' && saved?.hasMore
           const head = input.mode === 'incremental' || (input.mode === 'update' && saved && !resumeBackfill)
           this.db.prepare('DELETE FROM collection_tasks WHERE accountId=?').run(input.accountId)
+          const origin =
+            input.mode === 'full' && (input.origin === 'like-order' || input.origin === 'rescan')
+              ? input.origin
+              : null
+          if (origin)
+            this.db
+              .prepare(
+                'INSERT INTO settings(key,value) VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value'
+              )
+              .run(`collectionOrigin:${input.accountId}`, origin)
+          else this.db.prepare('DELETE FROM settings WHERE key=?').run(`collectionOrigin:${input.accountId}`)
           this.db
             .prepare(
               'INSERT INTO collection_tasks(accountId,id,mode,phase,status,cursor,backfillCursor,updatedAt) VALUES(?,?,?,?,?,?,?,?)'
@@ -1226,6 +1933,7 @@ export class Store {
             ...input,
             preserveCheckpoint: task.phase === 'head' && (input.hasMore || task.backfillCursor !== null)
           })
+          recordLikedOrder(this.db, task, input.items)
           let phase = task.phase,
             cursor = input.cursor,
             status: CollectionTask['status'] = 'running',
@@ -1277,7 +1985,34 @@ export class Store {
               task.accountId,
               task.id
             )
-          return this.collection(input.accountId)!
+          // A finished like-order traversal (stored as full mode) saw the whole
+          // likes list, so works still without an order cannot be filled from
+          // the list and stop counting as pending.
+          let unfillableWorkIds: string[] = []
+          if (status === 'completed' && task.mode === 'full') {
+            recordLikedOrderGeneration(this.db, task.id, task.accountId)
+            recordLikedOrderUnfillable(this.db, task.accountId)
+            unfillableWorkIds = (
+              this.db
+                .prepare(
+                  `SELECT a.workId AS id FROM account_items a
+                  WHERE a.accountId=? AND NOT EXISTS(
+                    SELECT 1 FROM liked_order l WHERE l.accountId=a.accountId AND l.workId=a.workId
+                  ) ORDER BY a.workId`
+                )
+                .all(task.accountId) as { id: string }[]
+            ).map((row) => row.id)
+            this.db
+              .prepare(
+                'INSERT INTO settings(key,value) VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value'
+              )
+              .run(`collectionFullPages:${task.accountId}`, String(task.pages + 1))
+          }
+          return {
+            ...this.collection(input.accountId)!,
+            addedWorkIds: result.addedWorkIds,
+            unfillableWorkIds
+          }
         })
       case 'query':
         return this.query(input)
@@ -1290,6 +2025,7 @@ export class Store {
           year: null,
           month: null,
           sort: 'collected',
+          direction: 'desc',
           source: 'all'
         })
         const counts = this.db
@@ -1305,8 +2041,8 @@ export class Store {
           .prepare(
             `SELECT
           (SELECT count(*) FROM account_items WHERE accountId=?) AS likes,
-          (SELECT count(*) FROM saved_items WHERE accountId=?) AS favorites,
-          (SELECT count(*) FROM account_items a JOIN saved_items s ON a.accountId=s.accountId AND a.workId=s.workId WHERE a.accountId=?) AS overlap,
+          (SELECT count(*) FROM saved_items WHERE accountId=? AND origin='favorite') AS favorites,
+          (SELECT count(*) FROM account_items a JOIN saved_items s ON a.accountId=s.accountId AND a.workId=s.workId WHERE a.accountId=? AND s.origin='favorite') AS overlap,
           (SELECT count(*) FROM saved_folders WHERE accountId=?) AS folders`
           )
           .get(input.accountId, input.accountId, input.accountId, input.accountId)!
@@ -1324,6 +2060,7 @@ export class Store {
               year: input.year,
               month: null,
               sort: 'collected',
+              direction: 'desc',
               source: 'all'
             })
           : null
@@ -1380,6 +2117,7 @@ export class Store {
         return null
       case 'queueState':
       case 'queueCreate':
+      case 'queueMode':
       case 'queueResume':
       case 'queueMove':
       case 'queueProgress':
@@ -1404,14 +2142,41 @@ export class Store {
         return this.unlike.call(method, input)
     }
   }
-  private filter(query: Filter): { from: string; params: (string | number)[]; order: string } {
+  private filter(query: Filter): {
+    from: string
+    params: (string | number)[]
+    order: string
+    liked: boolean
+  } {
     const clauses = ['a.accountId=?'],
       params: (string | number)[] = [query.accountId]
-    if (query.search) {
+    const preferences = this.call('appPreferences', {})
+    const searchingById = Boolean(query.search && isPlatformIdSearch(query.search))
+    if (preferences.hideUnavailableWorks && !searchingById) {
+      // Including cached covers hides every unavailable work; otherwise works
+      // whose cover is still cached stay visible.
       clauses.push(
-        "(instr(lower(w.id),lower(?))>0 OR instr(lower(w.title),lower(?))>0 OR instr(lower(w.author),lower(?))>0 OR instr(lower(coalesce(w.authorId,'')),lower(?))>0 OR (trim(coalesce(w.title,''))='' AND instr('未命名作品',lower(?))>0))"
+        preferences.hideUnavailableIncludeCovers
+          ? 'w.unavailableAt IS NULL'
+          : '(w.unavailableAt IS NULL OR w.unavailableCoverCached=1)'
       )
-      params.push(query.search, query.search, query.search, query.search, query.search)
+    }
+    if (query.search) {
+      const ids = searchIdList(query.search)
+      if (ids) {
+        const groups: string[] = []
+        for (let index = 0; index < ids.length; index += 500) {
+          const chunk = ids.slice(index, index + 500)
+          groups.push(`w.id IN (${chunk.map(() => '?').join(',')})`)
+          params.push(...chunk)
+        }
+        clauses.push(`(${groups.join(' OR ')})`)
+      } else {
+        clauses.push(
+          "(instr(lower(w.id),lower(?))>0 OR instr(lower(w.title),lower(?))>0 OR instr(lower(w.author),lower(?))>0 OR instr(lower(coalesce(w.authorId,'')),lower(?))>0 OR (trim(coalesce(w.title,''))='' AND instr('未命名作品',lower(?))>0))"
+        )
+        params.push(query.search, query.search, query.search, query.search, query.search)
+      }
     }
     if (query.durationGreaterThanMs !== undefined && query.durationGreaterThanMs !== null) {
       clauses.push("w.mediaType='video' AND w.durationMs>?")
@@ -1431,32 +2196,84 @@ export class Store {
       clauses.push("cast(strftime('%m',w.publishedAt,'unixepoch','localtime') AS INTEGER)=?")
       params.push(query.month)
     }
-    if (query.folderId) {
+    const includeFolders = [
+      ...new Set([...(query.folderId ? [query.folderId] : []), ...(query.folderIds ?? [])])
+    ]
+    const excludeFolders = [...new Set(query.excludeFolderIds ?? [])]
+    const intersectFolders = [...new Set(query.intersectFolderIds ?? [])]
+    if (includeFolders.length || excludeFolders.length || intersectFolders.length) {
       if (query.source !== 'favorites') throw new AppError('INVALID_INPUT', '收藏夹筛选需要收藏来源。')
-      clauses.push(
-        'EXISTS(SELECT 1 FROM saved_members m WHERE m.accountId=a.accountId AND m.workId=w.id AND m.folderId=?)'
-      )
-      params.push(query.folderId)
+      if (includeFolders.length) {
+        clauses.push(
+          `EXISTS(SELECT 1 FROM saved_members m WHERE m.accountId=a.accountId AND m.workId=w.id AND m.folderId IN (${includeFolders.map(() => '?').join(',')}))`
+        )
+        params.push(...includeFolders)
+      }
+      if (excludeFolders.length) {
+        clauses.push(
+          `NOT EXISTS(SELECT 1 FROM saved_members m WHERE m.accountId=a.accountId AND m.workId=w.id AND m.folderId IN (${excludeFolders.map(() => '?').join(',')}))`
+        )
+        params.push(...excludeFolders)
+      }
+      for (const folderId of intersectFolders) {
+        clauses.push(
+          'EXISTS(SELECT 1 FROM saved_members m WHERE m.accountId=a.accountId AND m.workId=w.id AND m.folderId=?)'
+        )
+        params.push(folderId)
+      }
     }
+    const folderScoped = includeFolders.length > 0 || excludeFolders.length > 0 || intersectFolders.length > 0
     const table =
       query.source === 'favorites'
-        ? 'saved_items'
+        ? folderScoped
+          ? 'saved_items'
+          : "(SELECT * FROM saved_items WHERE origin='favorite')"
         : query.source === 'all'
-          ? '(SELECT accountId,workId,max(firstSeen) AS firstSeen FROM (SELECT accountId,workId,firstSeen FROM account_items UNION ALL SELECT accountId,workId,firstSeen FROM saved_items) GROUP BY accountId,workId)'
+          ? "(SELECT accountId,workId,max(firstSeen) AS firstSeen FROM (SELECT accountId,workId,firstSeen FROM account_items UNION ALL SELECT accountId,workId,firstSeen FROM saved_items WHERE origin='favorite') GROUP BY accountId,workId)"
           : 'account_items'
-    const from = `FROM works w JOIN ${table} a ON a.workId=w.id WHERE ${clauses.join(' AND ')}`
+    const liked =
+      query.sort === 'liked' && (!query.source || query.source === 'likes' || query.source === 'favorites')
+    if (liked) ensureLikedFallback(this.db, query.accountId)
+    const from = `FROM works w JOIN ${table} a ON a.workId=w.id ${liked ? likedOrderJoin : ''} WHERE ${clauses.join(' AND ')}`
     return {
       from,
       params,
-      order:
-        query.sort === 'collected'
-          ? 'ORDER BY a.firstSeen DESC,w.id DESC'
-          : 'ORDER BY w.publishedAt DESC,w.id DESC'
+      liked,
+      order: liked
+        ? likedOrderSort(query.direction)
+        : query.sort === 'digg'
+          ? query.direction === 'asc'
+            ? 'ORDER BY (w.diggCount IS NULL),w.diggCount,w.publishedAt,w.id'
+            : 'ORDER BY coalesce(w.diggCount,-1) DESC,w.publishedAt DESC,w.id DESC'
+          : query.sort === 'collected'
+            ? query.direction === 'asc'
+              ? 'ORDER BY a.firstSeen,w.id'
+              : 'ORDER BY a.firstSeen DESC,w.id DESC'
+            : query.sort === 'duration'
+              ? query.direction === 'asc'
+                ? 'ORDER BY (w.durationMs IS NULL OR w.durationMs<=0),w.durationMs,w.publishedAt,w.id'
+                : 'ORDER BY coalesce(w.durationMs,0) DESC,w.publishedAt DESC,w.id DESC'
+              : query.direction === 'asc'
+                ? 'ORDER BY w.publishedAt,w.id'
+                : 'ORDER BY w.publishedAt DESC,w.id DESC'
     }
   }
   private query(query: Query): Replies['query'] {
-    const { from, params, order } = this.filter(query)
-    const total = (this.db.prepare(`SELECT count(*) AS n ${from}`).get(...params) as { n: number }).n
+    const { from, params, order, liked } = this.filter(query)
+    const counts = this.db
+      .prepare(
+        `SELECT count(*) AS n${
+          liked
+            ? ',count(l.workId) AS ranked,coalesce(sum(CASE WHEN l.workId IS NULL AND u.workId IS NOT NULL THEN 1 ELSE 0 END),0) AS unfillable'
+            : ''
+        } ${from}`
+      )
+      .get(...params) as { n: number; ranked?: number; unfillable?: number }
+    const total = counts.n
+    const orderInfo =
+      counts.ranked === undefined
+        ? {}
+        : { unrankedLikes: Math.max(0, total - counts.ranked - (counts.unfillable ?? 0)) }
     const items = this.db
       .prepare(`SELECT w.* ${from} ${order} LIMIT ? OFFSET ?`)
       .all(...params, query.limit, query.offset)
@@ -1476,6 +2293,6 @@ export class Store {
       .all(...yearScope.params)
       .map((row) => Number(row.year))
       .filter((year) => year >= 2000)
-    return { items, total, years } as Replies['query']
+    return { items, total, ...orderInfo, years } as Replies['query']
   }
 }

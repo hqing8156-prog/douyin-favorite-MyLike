@@ -32,6 +32,7 @@ import {
   X
 } from 'lucide-react'
 import type { PlaybackPosition, PlaybackPreferences, UnlikeTask } from '../../shared/contracts'
+import { isLocalWorkId } from '../../shared/contracts'
 import type { TranscriptionProgress } from '../../shared/transcription'
 import { downloadProgressFraction, type DownloadProgress } from '../../shared/download'
 import type { Playback } from './usePlayback'
@@ -91,16 +92,35 @@ const seconds = (value: number) => (Number.isFinite(value) ? Math.max(0, Math.mi
 const TRANSCRIPTION_MIN_DURATION_SECONDS = 4 * 60
 const clock = (value: number) =>
   `${Math.floor(seconds(value) / 60)}:${String(Math.floor(seconds(value) % 60)).padStart(2, '0')}`
-const danmakuSizes = [
-  { value: 'small', label: '小' },
-  { value: 'medium', label: '中' },
-  { value: 'large', label: '大' }
-] as const
-const danmakuRegions = [
-  { value: 'quarter', label: '1/4' },
-  { value: 'half', label: '1/2' },
-  { value: 'full', label: '全屏' }
-] as const
+function DanmakuSlider(props: {
+  label: string
+  display: string
+  value: number
+  min: number
+  max: number
+  step: number
+  onChange: (value: number) => void
+}) {
+  const fill = props.max === props.min ? 0 : ((props.value - props.min) / (props.max - props.min)) * 100
+  return (
+    <div className="danmaku-menu-item">
+      <div className="danmaku-menu-head">
+        <span>{props.label}</span>
+        <span className="danmaku-menu-value">{props.display}</span>
+      </div>
+      <input
+        type="range"
+        aria-label={props.label}
+        min={props.min}
+        max={props.max}
+        step={props.step}
+        value={props.value}
+        style={{ '--fill': `${fill}%` } as CSSProperties}
+        onChange={(event) => props.onChange(Number(event.target.value))}
+      />
+    </div>
+  )
+}
 export function Player({
   playback,
   preferences,
@@ -130,7 +150,8 @@ export function Player({
 }: Props) {
   const { queue, media, error } = playback.view!,
     work = queue.work,
-    scope = playback.key
+    scope = playback.key,
+    localWork = isLocalWorkId(work.id)
   const stage = useRef<HTMLElement>(null),
     video = useRef<HTMLVideoElement>(null),
     poster = useRef<HTMLImageElement>(null),
@@ -139,10 +160,9 @@ export function Player({
     music = useRef<HTMLAudioElement>(null),
     footer = useRef<HTMLElement>(null),
     playerBody = useRef<HTMLDivElement>(null),
-    captionReaderDrag = useRef<number | null>(null),
-    musicVolumeControl = useRef<HTMLDivElement>(null),
-    musicVolumeButton = useRef<HTMLButtonElement>(null)
+    captionReaderDrag = useRef<number | null>(null)
   const [image, setImage] = useState(queue.position.slide),
+    [videoPart, setVideoPart] = useState(0),
     [candidate, setCandidate] = useState(0),
     [mediaError, setMediaError] = useState('')
   const [playing, setPlaying] = useState(!queue.completed && preferences.autoplay),
@@ -157,6 +177,9 @@ export function Player({
     [videoDuration, setVideoDuration] = useState(0),
     [musicWarning, setMusicWarning] = useState('')
   const [coverFailed, setCoverFailed] = useState(false)
+  // 单击播放/暂停延迟一点执行，给双击让路：否则第一击会暂停并露出居中的
+  // 播放按钮，第二击落在按钮上，浏览器就不再派发 dblclick。
+  const mediaClickTimer = useRef<number | null>(null)
   const [captionExpanded, setCaptionExpanded] = useState(false)
   const [captionReaderOpen, setCaptionReaderOpen] = useState(false)
   const [captionReaderWidth, setCaptionReaderWidth] = useState(29)
@@ -174,7 +197,9 @@ export function Player({
   const [downloadProgress, setDownloadProgress] = useState<DownloadProgress | null>(null)
   const currentWorkId = useRef(work.id)
   const [danmakuMenu, setDanmakuMenu] = useState(false)
-  const [musicVolumeOpen, setMusicVolumeOpen] = useState(false)
+  /** Rate shown in the top-left OSD briefly after a playback speed shortcut. */
+  const [speedNotice, setSpeedNotice] = useState<number | null>(null)
+  const speedNoticeTimer = useRef<number | null>(null)
   const commentsButton = useRef<HTMLButtonElement>(null)
   const transcriptRequest = useRef(0)
   const transcriptSegmentsRef = useRef<TranscriptLine[]>([])
@@ -203,6 +228,10 @@ export function Player({
     setRotation(0)
     setDownloadStatus('')
     setDownloadProgress(null)
+    if (mediaClickTimer.current !== null) {
+      window.clearTimeout(mediaClickTimer.current)
+      mediaClickTimer.current = null
+    }
   }, [work.id])
   useEffect(
     () =>
@@ -212,7 +241,6 @@ export function Player({
     []
   )
   useEffect(() => setDanmakuMenu(false), [work.id])
-  useEffect(() => setMusicVolumeOpen(false), [work.id, media?.music])
   useEffect(() => {
     if (!captionReaderOpen) return
     const escape = (event: KeyboardEvent) => {
@@ -224,25 +252,6 @@ export function Player({
     document.addEventListener('keydown', escape)
     return () => document.removeEventListener('keydown', escape)
   }, [captionReaderOpen])
-  useEffect(() => {
-    if (!musicVolumeOpen) return
-    const outside = (event: PointerEvent) => {
-      if (event.target instanceof Node && !musicVolumeControl.current?.contains(event.target))
-        setMusicVolumeOpen(false)
-    }
-    const escape = (event: KeyboardEvent) => {
-      if (event.key === 'Escape') {
-        setMusicVolumeOpen(false)
-        musicVolumeButton.current?.focus()
-      }
-    }
-    document.addEventListener('pointerdown', outside)
-    document.addEventListener('keydown', escape)
-    return () => {
-      document.removeEventListener('pointerdown', outside)
-      document.removeEventListener('keydown', escape)
-    }
-  }, [musicVolumeOpen])
   useEffect(() => {
     if (!danmakuMenu) return
     const outside = (event: PointerEvent) => {
@@ -304,6 +313,10 @@ export function Player({
     }
   }, [work.id, unlikeTask?.id, unlikeTask?.updatedAt, unlikeTask?.source, unlikeTask?.accountId, reportError])
   useEffect(() => {
+    if (isLocalWorkId(work.id)) {
+      setCollected(false)
+      return
+    }
     let current = true
     void call(window.mylike.invoke('favoriteStatus', { accountId: queue.accountId, workId: work.id }))
       .then((state) => {
@@ -314,12 +327,21 @@ export function Player({
       current = false
     }
   }, [queue.accountId, work.id, libraryRevision])
-  const lastVolume = useRef(preferences.volume || 0.7),
-    lastMusicVolume = useRef(preferences.musicVolume || 0.7)
+  const lastVolume = useRef(preferences.volume || 0.7)
+  const lastMusicVolume = useRef(preferences.musicVolume || 0.7)
+  /** Speed remembered by the 1x toggle so it can be restored on the next press. */
+  const lastSpeed = useRef(preferences.speed === 1 ? 1 : preferences.speed)
+  /**
+   * Latest speed target. Key repeats can arrive before React commits the previous
+   * update, so stepped changes must accumulate from this instead of the prop.
+   */
+  const speedRef = useRef(preferences.speed)
+  speedRef.current = preferences.speed
   const hint = (id: ShortcutAction, text: string) =>
     preferences.shortcuts[id] === 'None' ? text : `${text} (${keyLabel(preferences.shortcuts[id])})`
   const playingRef = useRef(playing),
     imageRef = useRef(image),
+    videoPartRef = useRef(videoPart),
     elapsed = useRef(queue.position.seconds),
     lastTick = useRef(performance.now()),
     endedOnce = useRef(queue.completed),
@@ -331,23 +353,43 @@ export function Player({
   const disposed = useRef(new WeakSet<HTMLMediaElement>())
   const seekPointer = useRef(false),
     pendingSeek = useRef<number | null>(null),
-    seekInFlight = useRef(false)
+    seekInFlight = useRef(false),
+    /** Fraction of a live slide to seek once its freshly mounted <video> has metadata. */
+    pendingGallerySeek = useRef<number | null>(null)
   playingRef.current = playing
   imageRef.current = image
+  videoPartRef.current = videoPart
   const mediaType = media?.work.mediaType ?? work.mediaType,
     // Text works open as a scrollable reader instead of a one-slide gallery.
     article = mediaType === 'text',
     gallery = mediaType === 'gallery',
+    videoPartCount = !article && !gallery ? (media?.videoParts?.length ?? 0) : 0,
+    // 图集里只要有一张实况照片就存在实况原声。纯图集没有实况原声，左右
+    // 两个音量条共用同一个数值（volume），改一处另一处跟着变；实况图集里
+    // 左侧只调背景音乐（musicVolume），右侧 volume 是实况原声 + 背景音乐
+    // 的总音量（背景音乐再乘以 musicVolume）。
+    hasLivePhoto =
+      gallery &&
+      !!media &&
+      media.images.some((item, index) => !!(media.local?.images?.[index]?.liveUrl || item.liveUrl)),
+    sharedGalleryVolume = gallery && !hasLivePhoto,
+    musicControlVolume = sharedGalleryVolume ? preferences.volume : preferences.musicVolume,
+    musicOutputVolume = sharedGalleryVolume
+      ? preferences.volume
+      : gallery
+        ? preferences.musicVolume * preferences.volume
+        : preferences.musicVolume,
     slide = media?.images[image],
     // Playback prefers the local cache (mylike://media) when the work was
     // pre-cached; remote URLs stay in media.videos/images/music for downloads,
     // transcription and fallbacks.
     remoteVideoSource = media?.videos[candidate],
+    localVideoSource = videoPartCount > 0 ? media?.videoParts?.[videoPart] : undefined,
     source = gallery
       ? media?.local?.images?.[image]?.liveUrl || slide?.liveUrl
       : article
         ? undefined
-        : media?.local?.videos?.[candidate] || remoteVideoSource,
+        : media?.local?.videos?.[candidate] || localVideoSource || remoteVideoSource,
     slideImageUrl = media?.local?.images?.[image]?.url || slide?.url,
     musicSource = media?.local?.music || media?.music,
     coverUrl = media?.work.coverUrl || work.coverUrl,
@@ -520,7 +562,7 @@ export function Player({
           : video.current && video.current.readyState >= 1
             ? seconds(video.current.currentTime)
             : seconds(resumeVideo.current),
-      slide: gallery ? imageRef.current : 0,
+      slide: gallery ? imageRef.current : videoPartCount > 1 ? videoPartRef.current : 0,
       musicSeconds:
         music.current && music.current.readyState >= 1
           ? seconds(music.current.currentTime)
@@ -566,10 +608,11 @@ export function Player({
     }
   }
   const changeSlide = (index: number, manual = false) => {
-    const changed = index !== imageRef.current
+    const changed = index !== imageRef.current,
+      live = !!(media?.local?.images?.[index]?.liveUrl || media?.images[index]?.liveUrl)
     if (manual) setSlidePinned(true)
     liveHold.current = null
-    setLiveStill(!!media?.images[index]?.liveUrl)
+    pendingGallerySeek.current = null
     elapsed.current = 0
     setGalleryElapsed(0)
     resumeVideo.current = 0
@@ -578,6 +621,69 @@ export function Player({
     if (changed) setReady(false)
     setMediaError('')
     lastTick.current = performance.now()
+    if (!changed && live && video.current) {
+      // Re-selecting the slide already on stage (its progress segment, or the
+      // same index from a drag): the source does not change, so nothing
+      // remounts or auto-plays the <video>. Show the resting still and wait
+      // for an end that never arrives. Rewind and replay the clip here.
+      setLiveStill(true)
+      video.current.currentTime = 0
+      if (playingRef.current && !queue.completed) {
+        setLiveStill(false)
+        void video.current.play().catch(() => {})
+      }
+      return
+    }
+    setLiveStill(live)
+  }
+  /** Switch between same-name video segments of one local video work. */
+  const changeVideoPart = (index: number) => {
+    const count = media?.videoParts?.length ?? 0
+    if (index < 0 || index >= count || index === videoPartRef.current) return
+    elapsed.current = 0
+    resumeVideo.current = 0
+    setVideoTime(0)
+    setVideoPart(index)
+    videoPartRef.current = index
+    setReady(false)
+    setMediaError('')
+    lastTick.current = performance.now()
+  }
+  /** Jump the live clip to a fraction of its duration from a progress-bar click or drag. */
+  const seekLiveTo = (fraction: number) => {
+    const element = video.current,
+      clamped = Math.max(0, Math.min(1, fraction))
+    if (!element || element.readyState < 1 || !Number.isFinite(element.duration) || element.duration <= 0) {
+      // A freshly selected clip has no timing yet; onLoadedMetadata applies it.
+      pendingGallerySeek.current = clamped
+      return
+    }
+    pendingGallerySeek.current = null
+    liveHold.current = null
+    lastTick.current = performance.now()
+    const target = Math.min(clamped * element.duration, Math.max(0, element.duration - 0.05))
+    element.currentTime = target
+    setLiveStill(false)
+    setGalleryElapsed(seconds(target))
+    setVideoTime(seconds(target))
+    if (playingRef.current && !queue.completed) void element.play().catch(() => {})
+  }
+  /** Progress bar selection: change slides; only the active live slide scrubs to the pointer. */
+  const selectGallerySlide = (index: number, fraction?: number) => {
+    const live = !!(media?.local?.images?.[index]?.liveUrl || media?.images[index]?.liveUrl)
+    if (index !== imageRef.current) {
+      // Another slide (live or still) always starts from its beginning; the
+      // pointer's position inside its segment belongs to the slide already on
+      // stage, not the one being switched to.
+      changeSlide(index, true)
+      return
+    }
+    if (live && fraction !== undefined) {
+      setSlidePinned(true)
+      seekLiveTo(fraction)
+      return
+    }
+    changeSlide(index, true)
   }
   const end = () => {
     if (endedOnce.current || !playback.isCurrent(scope)) return
@@ -590,6 +696,12 @@ export function Player({
     setCandidate(0)
     setMediaError('')
     setMusicWarning('')
+    const part = Math.min(
+      Math.max(0, queue.position.slide),
+      Math.max(0, (media?.videoParts?.length ?? 1) - 1)
+    )
+    setVideoPart(part)
+    videoPartRef.current = part
     if (!media) {
       setReady(false)
       setLiveStill(false)
@@ -624,10 +736,10 @@ export function Player({
       video.current.playbackRate = preferences.speed
     }
     if (music.current) {
-      music.current.volume = preferences.musicVolume
+      music.current.volume = musicOutputVolume
       music.current.playbackRate = preferences.speed
     }
-  }, [preferences.volume, preferences.musicVolume, preferences.speed, source, media])
+  }, [preferences.volume, preferences.musicVolume, preferences.speed, source, media, musicOutputVolume])
   useEffect(() => {
     seekPointer.current = false
     pendingSeek.current = null
@@ -811,7 +923,7 @@ export function Player({
     commentsButton.current?.focus()
   }
   const toggleComments = () => {
-    if (clean || !playback.isCurrent(scope)) return
+    if (clean || localWork || !playback.isCurrent(scope)) return
     if (commentsOpen) {
       closeComments()
       return
@@ -839,7 +951,7 @@ export function Player({
     setClean(value)
   }
   const openFavorite = () => {
-    if (unlikeBusy || favoriteOpen) return
+    if (localWork || unlikeBusy || favoriteOpen) return
     if (collected) {
       unlike('favorites')
       return
@@ -848,7 +960,7 @@ export function Player({
     setFavoriteOpen(true)
   }
   const openFavoriteFolders = () => {
-    if (unlikeBusy || favoriteOpen) return
+    if (localWork || unlikeBusy || favoriteOpen) return
     setFavoriteOpen(true)
   }
   const downloadCurrentWork = async () => {
@@ -899,14 +1011,52 @@ export function Player({
     playback.retry()
   }
   const toggleMute = () => {
-    // The shortcut and toolbar button mute every audible track; gallery music
-    // has its own volume, but a global mute must silence it too.
-    if (preferences.volume > 0 || preferences.musicVolume > 0) {
-      if (preferences.volume > 0) lastVolume.current = preferences.volume
-      if (preferences.musicVolume > 0) lastMusicVolume.current = preferences.musicVolume
-      updatePreferences({ volume: 0, musicVolume: 0 })
-    } else updatePreferences({ volume: lastVolume.current, musicVolume: lastMusicVolume.current })
+    // 右侧音量是总音量：静音只清零总音量，实况原声与背景音乐一起静音；
+    // 背景音乐自己的音量（musicVolume）保留，恢复时回到之前的水平。
+    if (preferences.volume > 0) {
+      lastVolume.current = preferences.volume
+      updatePreferences({ volume: 0 })
+    } else updatePreferences({ volume: lastVolume.current })
   }
+  const toggleMusicMute = () => {
+    // 左侧背景音乐图标：纯图集与右侧共用 volume，直接复用总音量静音；
+    // 实况图集/文章只静音背景音乐（musicVolume），恢复时回到之前的水平。
+    if (sharedGalleryVolume) {
+      toggleMute()
+      return
+    }
+    if (preferences.musicVolume > 0) {
+      lastMusicVolume.current = preferences.musicVolume
+      updatePreferences({ musicVolume: 0 })
+    } else updatePreferences({ musicVolume: lastMusicVolume.current })
+  }
+  // 双击画面切换全屏。双击用 click 的 detail 判断，而不是 dblclick：
+  // 第一击被延迟后两次点击始终落在同一画面上，浏览器才会把连续点击计成双击。
+  const handleMediaClick = (event: { currentTarget?: EventTarget | null; detail?: number }) => {
+    const detail = event.detail ?? 1
+    if (detail > 2) return
+    if (detail === 2) {
+      if (mediaClickTimer.current !== null) {
+        window.clearTimeout(mediaClickTimer.current)
+        mediaClickTimer.current = null
+      }
+      fullscreen()
+      return
+    }
+    if (mediaClickTimer.current !== null) return
+    mediaClickTimer.current = window.setTimeout(() => {
+      mediaClickTimer.current = null
+      if (playingRef.current) pause()
+      else play()
+    }, 260)
+  }
+  useEffect(
+    () => () => {
+      if (mediaClickTimer.current !== null) window.clearTimeout(mediaClickTimer.current)
+      if (speedNoticeTimer.current !== null) window.clearTimeout(speedNoticeTimer.current)
+    },
+    []
+  )
   useEffect(() => {
     if (!preferences.pauseOnBlur) return
     const blur = () => pause()
@@ -924,9 +1074,40 @@ export function Player({
       play()
     }
   }
+  const announceSpeed = (rate: number) => {
+    setSpeedNotice(rate)
+    if (speedNoticeTimer.current !== null) window.clearTimeout(speedNoticeTimer.current)
+    speedNoticeTimer.current = window.setTimeout(() => {
+      speedNoticeTimer.current = null
+      setSpeedNotice(null)
+    }, 1200)
+  }
   const cycleSpeed = () => {
     const rates = [0.75, 1, 1.25, 1.5, 1.75, 2]
-    updatePreferences({ speed: rates.find((rate) => rate > preferences.speed) ?? rates[0]! })
+    const next = rates.find((rate) => rate > preferences.speed) ?? rates[0]!
+    updatePreferences({ speed: next })
+    announceSpeed(next)
+  }
+  const changeSpeed = (delta: number) => {
+    const current = Math.round(speedRef.current * 10) / 10
+    const next = Math.min(3, Math.max(0.5, Math.round((current + delta) * 10) / 10))
+    announceSpeed(next)
+    if (next === current) return
+    speedRef.current = next
+    updatePreferences({ speed: next })
+  }
+  const toggleSpeed = () => {
+    const current = Math.round(speedRef.current * 10) / 10
+    if (current === 1) {
+      speedRef.current = lastSpeed.current
+      updatePreferences({ speed: lastSpeed.current })
+      announceSpeed(lastSpeed.current)
+    } else {
+      lastSpeed.current = current
+      speedRef.current = 1
+      updatePreferences({ speed: 1 })
+      announceSpeed(1)
+    }
   }
   usePlayerShortcuts(
     preferences.shortcuts,
@@ -944,6 +1125,9 @@ export function Player({
       clean: () => setClean(!clean),
       continuous: () => updatePreferences({ continuous: !preferences.continuous }),
       rateCycle: cycleSpeed,
+      rateDown: () => changeSpeed(-0.1),
+      rateUp: () => changeSpeed(0.1),
+      rateReset: toggleSpeed,
       mute: toggleMute,
       original: toggleComments,
       favorite: openFavorite,
@@ -1054,6 +1238,11 @@ export function Player({
       )}
       <div className="player-body" ref={playerBody}>
         <div className="stage" data-rotation={rotation} style={stageZoomStyle}>
+          {speedNotice !== null && (
+            <div className="speed-notice" role="status" key={speedNotice}>
+              {Number.isInteger(speedNotice) ? speedNotice.toFixed(1) : speedNotice}x
+            </div>
+          )}
           {unavailableCover && (
             <>
               <div
@@ -1117,14 +1306,29 @@ export function Player({
               className={liveStill ? 'live-resting' : undefined}
               aria-label="当前视频"
               aria-hidden={gallery && liveStill}
-              onClick={() => (playingRef.current ? pause() : play())}
-              onDoubleClick={fullscreen}
+              onClick={handleMediaClick}
               autoPlay={playing && !queue.completed}
-              loop={!gallery && !preferences.continuous}
+              loop={!gallery && !preferences.continuous && videoPartCount <= 1}
               playsInline
               onLoadedMetadata={(event) => {
                 const element = event.currentTarget
                 setVideoDuration(seconds(element.duration))
+                const pendingFraction = gallery ? pendingGallerySeek.current : null
+                if (pendingFraction !== null) {
+                  pendingGallerySeek.current = null
+                  liveHold.current = null
+                  const duration = element.duration
+                  const target =
+                    Number.isFinite(duration) && duration > 0
+                      ? Math.min(pendingFraction * duration, Math.max(0, duration - 0.05))
+                      : 0
+                  element.currentTime = target
+                  setLiveStill(false)
+                  setGalleryElapsed(seconds(element.currentTime))
+                  setVideoTime(seconds(element.currentTime))
+                  setReady(true)
+                  return
+                }
                 const seekTo = gallery
                   ? Math.min(elapsed.current, element.duration || 0)
                   : resumeVideo.current
@@ -1189,13 +1393,32 @@ export function Player({
                   lastTick.current = performance.now()
                   if (poster.current?.complete && poster.current.naturalWidth > 0) setLiveStill(true)
                   else event.currentTarget.currentTime = 0
-                } else if (!gallery && preferences.continuous) end()
+                } else if (!gallery) {
+                  if (videoPartCount > 1) {
+                    if (videoPartRef.current + 1 < videoPartCount) {
+                      changeVideoPart(videoPartRef.current + 1)
+                      return
+                    }
+                    if (!preferences.continuous) {
+                      changeVideoPart(0)
+                      return
+                    }
+                  }
+                  if (preferences.continuous) end()
+                }
               }}
               onError={() => {
                 resumeVideo.current = seconds(video.current?.currentTime ?? resumeVideo.current)
                 if (media && !gallery && candidate + 1 < media.videos.length) {
                   setCandidate(candidate + 1)
                   setReady(false)
+                } else if (
+                  media &&
+                  !gallery &&
+                  videoPartCount > 1 &&
+                  videoPartRef.current + 1 < videoPartCount
+                ) {
+                  changeVideoPart(videoPartRef.current + 1)
                 } else {
                   setMediaError('媒体地址不可用或解码失败。请刷新地址重试。')
                   pause()
@@ -1211,8 +1434,7 @@ export function Player({
               src={slideImageUrl}
               alt={`实况第 ${image + 1} 张静态照片`}
               aria-hidden={!liveStill}
-              onClick={() => (playingRef.current ? pause() : play())}
-              onDoubleClick={fullscreen}
+              onClick={handleMediaClick}
               onLoad={() => {
                 if (liveHold.current !== null) setLiveStill(true)
               }}
@@ -1236,7 +1458,7 @@ export function Player({
               className="gallery-image"
               src={slideImageUrl}
               alt={`图集第 ${image + 1} 张`}
-              onClick={() => (playingRef.current ? pause() : play())}
+              onClick={handleMediaClick}
               onLoad={() => setReady(true)}
               onError={() => {
                 setMediaError('图片未能加载，请刷新地址重试。')
@@ -1298,7 +1520,8 @@ export function Player({
               video={video}
               items={danmakuItems}
               opacity={preferences.danmakuOpacity}
-              size={preferences.danmakuSize}
+              fontSize={preferences.danmakuFontSize}
+              bold={preferences.danmakuBold}
               speed={preferences.danmakuSpeed}
               region={preferences.danmakuRegion}
               rotation={rotation}
@@ -1335,6 +1558,28 @@ export function Player({
                 title={hint('seekForward', '下一张')}
                 disabled={image === media.images.length - 1}
                 onClick={() => changeSlide(image + 1, true)}
+              >
+                <ChevronRight />
+              </button>
+            </>
+          )}
+          {media && videoPartCount > 1 && (
+            <>
+              <button
+                className="gallery-arrow previous-image"
+                aria-label="上一段"
+                title="上一段"
+                disabled={videoPart === 0}
+                onClick={() => changeVideoPart(videoPart - 1)}
+              >
+                <ChevronLeft />
+              </button>
+              <button
+                className="gallery-arrow next-image"
+                aria-label="下一段"
+                title="下一段"
+                disabled={videoPart === videoPartCount - 1}
+                onClick={() => changeVideoPart(videoPart + 1)}
               >
                 <ChevronRight />
               </button>
@@ -1377,11 +1622,13 @@ export function Player({
               <span>
                 {image + 1} / {media.images.length}
               </span>
-              {slidePinned && (
-                <button title="恢复轮播" onClick={carousel}>
-                  恢复轮播
-                </button>
-              )}
+            </div>
+          )}
+          {!gallery && media && videoPartCount > 1 && (
+            <div className="gallery-status">
+              <span>
+                第 {videoPart + 1} / {videoPartCount} 段
+              </span>
             </div>
           )}
           {stageZoom > 1 && (
@@ -1581,7 +1828,10 @@ export function Player({
             count={media.images.length}
             active={image}
             progress={source ? (videoDuration > 0 ? galleryElapsed / videoDuration : 0) : galleryElapsed / 3}
-            select={(index) => changeSlide(index, true)}
+            live={media.images.map(
+              (item, index) => !!(media.local?.images?.[index]?.liveUrl || item.liveUrl)
+            )}
+            select={selectGallerySlide}
           />
         )}
         {!gallery && !article && (
@@ -1633,6 +1883,93 @@ export function Player({
                 {clock(videoTime)} / {clock(displayDuration)}
               </span>
             )}
+            {!article && !localWork && (
+              <div className="danmaku-control-wrap" ref={danmakuControl}>
+                <button
+                  className="danmaku-control"
+                  aria-label={preferences.danmaku ? '关闭弹幕' : '开启弹幕'}
+                  aria-pressed={danmakuEnabled}
+                  disabled={!danmakuAvailable}
+                  title={
+                    danmakuAvailable
+                      ? `${preferences.danmaku ? '关闭' : '开启'}弹幕（${danmakuInfo!.count.toLocaleString('zh-CN')} 条）；右键调整字号、区域和速度`
+                      : '当前作品暂无弹幕'
+                  }
+                  onClick={() => updatePreferences({ danmaku: !preferences.danmaku })}
+                  onContextMenu={(event) => {
+                    event.preventDefault()
+                    event.stopPropagation()
+                    if (danmakuAvailable) setDanmakuMenu((open) => !open)
+                  }}
+                >
+                  弹
+                </button>
+                {danmakuMenu && danmakuAvailable && (
+                  <div className="danmaku-menu" role="dialog" aria-label="弹幕设置">
+                    <div className="danmaku-menu-item">
+                      <div className="danmaku-menu-head">
+                        <span>字号</span>
+                        <span className="danmaku-menu-head-values">
+                          <span className="danmaku-menu-value">{preferences.danmakuFontSize}</span>
+                          <button
+                            type="button"
+                            className="danmaku-bold-toggle"
+                            aria-pressed={preferences.danmakuBold}
+                            onClick={() => updatePreferences({ danmakuBold: !preferences.danmakuBold })}
+                          >
+                            粗体
+                          </button>
+                        </span>
+                      </div>
+                      <input
+                        type="range"
+                        aria-label="弹幕字号"
+                        min="12"
+                        max="36"
+                        step="1"
+                        value={preferences.danmakuFontSize}
+                        style={
+                          {
+                            '--fill': `${((preferences.danmakuFontSize - 12) / 24) * 100}%`
+                          } as CSSProperties
+                        }
+                        onChange={(event) =>
+                          updatePreferences({ danmakuFontSize: Number(event.target.value) })
+                        }
+                      />
+                    </div>
+                    <DanmakuSlider
+                      label="不透明度"
+                      display={`${Math.round(preferences.danmakuOpacity * 100)}%`}
+                      value={preferences.danmakuOpacity}
+                      min={0.2}
+                      max={1}
+                      step={0.05}
+                      onChange={(danmakuOpacity) => updatePreferences({ danmakuOpacity })}
+                    />
+                    <DanmakuSlider
+                      label="显示区域"
+                      display={`${Math.round(preferences.danmakuRegion * 100)}%`}
+                      value={preferences.danmakuRegion}
+                      min={0.1}
+                      max={1}
+                      step={0.05}
+                      onChange={(danmakuRegion) => updatePreferences({ danmakuRegion })}
+                    />
+                    <DanmakuSlider
+                      label="速度"
+                      display={`${preferences.danmakuSpeed}x`}
+                      value={preferences.danmakuSpeed}
+                      min={0.5}
+                      max={2}
+                      step={0.25}
+                      onChange={(danmakuSpeed) => updatePreferences({ danmakuSpeed })}
+                    />
+                    <p className="danmaku-menu-hint">左键「弹」快速开关</p>
+                  </div>
+                )}
+              </div>
+            )}
             {currentChapter && !article && (!gallery || source) && (
               <span
                 className="player-current-chapter"
@@ -1643,32 +1980,31 @@ export function Player({
             )}
             {(gallery || article) && media?.music && (
               <>
-                <div className="gallery-music-volume" ref={musicVolumeControl}>
+                <div className="gallery-music-volume">
                   <button
-                    ref={musicVolumeButton}
-                    aria-label="背景音乐音量"
-                    aria-expanded={musicVolumeOpen}
-                    title="背景音乐音量"
-                    onClick={() => setMusicVolumeOpen((open) => !open)}
-                    onDoubleClick={() => updatePreferences({ musicVolume: 0 })}
+                    aria-label={musicControlVolume === 0 ? '恢复背景音乐音量' : '静音背景音乐'}
+                    aria-pressed={musicControlVolume === 0}
+                    title={musicControlVolume === 0 ? '恢复背景音乐音量' : '静音背景音乐'}
+                    onClick={toggleMusicMute}
                   >
-                    {preferences.musicVolume === 0 ? <VolumeX size={17} /> : <Volume2 size={17} />}
+                    {musicControlVolume === 0 ? <VolumeX size={17} /> : <Volume2 size={17} />}
                   </button>
-                  {musicVolumeOpen && (
-                    <div className="gallery-music-volume-popover" role="group" aria-label="背景音乐音量">
-                      <input
-                        aria-label="背景音乐音量"
-                        aria-orientation="vertical"
-                        type="range"
-                        min="0"
-                        max="1"
-                        step=".05"
-                        value={preferences.musicVolume}
-                        style={{ '--volume-progress': `${preferences.musicVolume * 100}%` } as CSSProperties}
-                        onChange={(event) => updatePreferences({ musicVolume: Number(event.target.value) })}
-                      />
-                    </div>
-                  )}
+                  <div className="gallery-music-volume-popover" role="group" aria-label="背景音乐音量">
+                    <input
+                      aria-label="背景音乐音量"
+                      aria-orientation="vertical"
+                      type="range"
+                      min="0"
+                      max="1"
+                      step=".05"
+                      value={musicControlVolume}
+                      style={{ '--volume-progress': `${musicControlVolume * 100}%` } as CSSProperties}
+                      onChange={(event) => {
+                        const value = Number(event.target.value)
+                        updatePreferences(sharedGalleryVolume ? { volume: value } : { musicVolume: value })
+                      }}
+                    />
+                  </div>
                 </div>
                 <div className="gallery-music-seek">
                   <SeekBar
@@ -1687,7 +2023,10 @@ export function Player({
               </>
             )}
           </div>
-          <span className="player-queue-position" title={queue.mode === 'shuffle' ? '洗牌播放' : '顺序播放'}>
+          <span
+            className="player-queue-position"
+            title={queue.mode === 'shuffle' ? '洗牌播放' : queue.mode === 'reverse' ? '倒序播放' : '顺序播放'}
+          >
             {queue.index + 1} / {queue.total}
           </span>
           <div className="player-tools">
@@ -1695,6 +2034,19 @@ export function Player({
               <span className="music-warning" role="status">
                 {musicWarning}
               </span>
+            )}
+            {gallery && (
+              <label
+                className="carousel-control"
+                title={
+                  slidePinned
+                    ? '手动翻图后停留，已取消勾选；勾选后继续自动轮播'
+                    : '取消勾选后停留，不自动翻页'
+                }
+              >
+                <input type="checkbox" checked={!slidePinned} onChange={() => carousel()} />
+                轮播
+              </label>
             )}
             {!article && (
               <label className="continuous-control" title={hint('continuous', '关闭时循环当前作品')}>
@@ -1728,7 +2080,7 @@ export function Player({
                 <RotateCw size={19} />
               </button>
             )}
-            {(queue.source === 'likes' || queue.source === 'favorites') && media && (
+            {(queue.source === 'likes' || queue.source === 'favorites') && media && !localWork && (
               <button
                 className={`download-control${downloadStatus ? ' is-downloaded' : ''}${downloadBusy ? ' is-downloading' : ''}`}
                 aria-label={
@@ -1793,7 +2145,7 @@ export function Player({
                 <HeartOff size={19} />
               </button>
             )}
-            {(!queue.source || queue.source === 'likes' || queue.source === 'favorites') && (
+            {!localWork && (!queue.source || queue.source === 'likes' || queue.source === 'favorites') && (
               <button
                 className={`favorite-control${collected ? ' is-collected' : ''}`}
                 aria-label={collected ? '取消当前收藏' : '收藏当前作品'}
@@ -1819,76 +2171,7 @@ export function Player({
                 <Star size={19} fill="currentColor" />
               </button>
             )}
-            {!article && (
-              <div className="danmaku-control-wrap" ref={danmakuControl}>
-                <button
-                  className="danmaku-control"
-                  aria-label={preferences.danmaku ? '关闭弹幕' : '开启弹幕'}
-                  aria-pressed={danmakuEnabled}
-                  disabled={!danmakuAvailable}
-                  title={
-                    danmakuAvailable
-                      ? `${preferences.danmaku ? '关闭' : '开启'}弹幕（${danmakuInfo!.count.toLocaleString('zh-CN')} 条）；右键调整字号、区域和速度`
-                      : '当前作品暂无弹幕'
-                  }
-                  onClick={() => updatePreferences({ danmaku: !preferences.danmaku })}
-                  onContextMenu={(event) => {
-                    event.preventDefault()
-                    event.stopPropagation()
-                    if (danmakuAvailable) setDanmakuMenu((open) => !open)
-                  }}
-                >
-                  弹
-                </button>
-                {danmakuMenu && danmakuAvailable && (
-                  <div className="danmaku-menu" role="dialog" aria-label="弹幕设置">
-                    <div className="danmaku-menu-row">
-                      <span>字号</span>
-                      <div className="danmaku-menu-options">
-                        {danmakuSizes.map((option) => (
-                          <button
-                            key={option.value}
-                            aria-pressed={preferences.danmakuSize === option.value}
-                            onClick={() => updatePreferences({ danmakuSize: option.value })}
-                          >
-                            {option.label}
-                          </button>
-                        ))}
-                      </div>
-                    </div>
-                    <div className="danmaku-menu-row">
-                      <span>显示区域</span>
-                      <div className="danmaku-menu-options">
-                        {danmakuRegions.map((option) => (
-                          <button
-                            key={option.value}
-                            aria-pressed={preferences.danmakuRegion === option.value}
-                            onClick={() => updatePreferences({ danmakuRegion: option.value })}
-                          >
-                            {option.label}
-                          </button>
-                        ))}
-                      </div>
-                    </div>
-                    <div className="danmaku-menu-row">
-                      <span>速度</span>
-                      <input
-                        aria-label="弹幕速度"
-                        type="range"
-                        min="0.5"
-                        max="2"
-                        step="0.25"
-                        value={preferences.danmakuSpeed}
-                        onChange={(event) => updatePreferences({ danmakuSpeed: Number(event.target.value) })}
-                      />
-                      <span className="danmaku-menu-value">{preferences.danmakuSpeed}x</span>
-                    </div>
-                    <p className="danmaku-menu-hint">左键「弹」快速开关</p>
-                  </div>
-                )}
-              </div>
-            )}
-            {!article && !gallery && source && (
+            {!article && !gallery && source && !localWork && (
               <button
                 className="transcript-control"
                 aria-label={
@@ -1906,15 +2189,17 @@ export function Player({
                 <FileText size={19} />
               </button>
             )}
-            <button
-              ref={commentsButton}
-              aria-label="查看评论"
-              aria-pressed={commentsOpen}
-              title={hint('original', '查看评论')}
-              onClick={toggleComments}
-            >
-              <MessageCircle size={19} />
-            </button>
+            {!localWork && (
+              <button
+                ref={commentsButton}
+                aria-label="查看评论"
+                aria-pressed={commentsOpen}
+                title={hint('original', '查看评论')}
+                onClick={toggleComments}
+              >
+                <MessageCircle size={19} />
+              </button>
+            )}
             <button
               aria-label="显示播放队列"
               title={hint('queue', '播放队列')}
@@ -1933,16 +2218,12 @@ export function Player({
             {!article && (
               <label title="音量">
                 <button
-                  aria-label={preferences.volume === 0 && preferences.musicVolume === 0 ? '恢复音量' : '静音'}
+                  aria-label={preferences.volume === 0 ? '恢复音量' : '静音'}
                   title={hint('mute', '静音 / 恢复音量')}
                   onClick={toggleMute}
-                  onDoubleClick={() => updatePreferences({ volume: 0, musicVolume: 0 })}
+                  onDoubleClick={() => updatePreferences({ volume: 0 })}
                 >
-                  {preferences.volume === 0 && preferences.musicVolume === 0 ? (
-                    <VolumeX size={17} />
-                  ) : (
-                    <Volume2 size={17} />
-                  )}
+                  {preferences.volume === 0 ? <VolumeX size={17} /> : <Volume2 size={17} />}
                 </button>
                 <input
                   aria-label="音量"

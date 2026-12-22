@@ -1,6 +1,10 @@
 import type { WindowState } from '../shared/preferences'
 type Area = { x: number; y: number; width: number; height: number }
 
+/** Narrowest window that still fits every player control on one row. */
+export const MIN_WINDOW_WIDTH = 800
+export const MIN_WINDOW_HEIGHT = 640
+
 /** Keep a remembered window visible after monitor removal, DPI changes or corrupt settings. */
 export function restoreWindowState(raw: WindowState | null, areas: Area[]): WindowState | null {
   if (!raw || !areas.length || ![raw.x, raw.y, raw.width, raw.height].every(Number.isFinite)) return null
@@ -12,8 +16,8 @@ export function restoreWindowState(raw: WindowState | null, areas: Area[]): Wind
         raw.y + 40 < a.y + a.height &&
         raw.y + 40 >= a.y
     ) ?? areas[0]!
-  const width = Math.min(Math.max(raw.width, 920), area.width)
-  const height = Math.min(Math.max(raw.height, 640), area.height)
+  const width = Math.min(Math.max(raw.width, MIN_WINDOW_WIDTH), area.width)
+  const height = Math.min(Math.max(raw.height, MIN_WINDOW_HEIGHT), area.height)
   return {
     x: Math.round(Math.min(Math.max(raw.x, area.x), area.x + area.width - width)),
     y: Math.round(Math.min(Math.max(raw.y, area.y), area.y + area.height - height)),

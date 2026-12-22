@@ -41,6 +41,12 @@ export function usePlayerShortcuts(
         !!target &&
         ['Space', 'Enter'].includes(event.code) &&
         !!target.closest('button, summary, [type=checkbox], [type=radio]')
+      // Holding the speed-step keys repeats them; every other shortcut fires once per press.
+      const repeatableSpeed =
+        event.repeat &&
+        (Object.keys(shortcuts) as ShortcutAction[]).some(
+          (id) => (id === 'rateDown' || id === 'rateUp') && shortcuts[id] === event.code
+        )
       if (
         event.defaultPrevented ||
         root.current?.closest('[inert]') ||
@@ -50,7 +56,7 @@ export function usePlayerShortcuts(
         event.metaKey ||
         event.altKey ||
         event.shiftKey ||
-        event.repeat ||
+        (event.repeat && !repeatableSpeed) ||
         (editing && !rangeNavigation) ||
         activating ||
         (target && target.closest('[role=combobox], [role=listbox], [role=menu]'))

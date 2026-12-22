@@ -12,6 +12,8 @@ export type Operation =
   | 'favorites'
   | 'folders'
   | 'folderItems'
+  | 'mixList'
+  | 'mixItems'
   | 'comments'
   | 'commentReplies'
   | 'danmaku'
@@ -47,6 +49,8 @@ async function requestInPage(request: PageRequest) {
     favorites: '/aweme/v1/web/aweme/listcollection/',
     folders: '/aweme/v1/web/collects/list/',
     folderItems: '/aweme/v1/web/collects/video/list/',
+    mixList: '/aweme/v1/web/mix/listcollection/',
+    mixItems: '/aweme/v1/web/mix/aweme/',
     favoriteAdd: '/aweme/v1/web/aweme/collect/',
     favoriteRemove: '/aweme/v1/web/aweme/collect/',
     favoriteFolderAdd: '/aweme/v1/web/collects/video/move/',
@@ -129,14 +133,20 @@ async function requestInPage(request: PageRequest) {
       ? {}
       : request.parameters)
   })
-  const collection = ['favorites', 'folders', 'folderItems'].includes(request.operation)
+  const collection = ['favorites', 'folders', 'folderItems', 'mixList', 'mixItems'].includes(
+    request.operation
+  )
   const commentRead = request.operation === 'comments' || request.operation === 'commentReplies'
   const danmakuRead = request.operation === 'danmaku'
-  const referrer = collection
-    ? 'https://www.douyin.com/user/self?from_tab_name=main&showTab=favorite_collection'
-    : commentRead || danmakuRead
-      ? 'https://www.douyin.com/video/' + (request.parameters.aweme_id ?? request.parameters.item_id ?? '')
-      : undefined
+  const referrer =
+    request.operation === 'mixItems'
+      ? 'https://www.douyin.com/'
+      : collection
+        ? 'https://www.douyin.com/user/self?from_tab_name=main&showTab=favorite_collection'
+        : commentRead || danmakuRead
+          ? 'https://www.douyin.com/video/' +
+            (request.parameters.aweme_id ?? request.parameters.item_id ?? '')
+          : undefined
   if (danmakuRead) {
     params.set('app_name', 'aweme')
     params.set('format', 'json')

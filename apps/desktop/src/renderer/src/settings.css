@@ -418,7 +418,8 @@
 }
 .settings-content .data-maintenance .panel-actions > .data-maintenance-primary {
   grid-column: 3;
-  min-width: 94px;
+  /* 与上方两个 6 字按钮（6em + 左右 padding 26px + 边框 2px）保持同宽 */
+  min-width: calc(6em + 28px);
   white-space: nowrap;
 }
 .settings-content .data-maintenance .panel-actions > button:not(.icon-button):not(.data-maintenance-primary) {
@@ -426,9 +427,20 @@
   min-width: 94px;
   white-space: nowrap;
 }
+/* 同一区块有两个主按钮（补齐点赞顺序 + 检查队尾作品）时，额外占一列避免重叠 */
+.settings-content .data-maintenance .panel-actions.panel-actions-split {
+  grid-template-columns: auto 36px auto auto;
+}
+.settings-content
+  .data-maintenance
+  .panel-actions.panel-actions-split
+  > .data-maintenance-primary
+  ~ .data-maintenance-primary {
+  grid-column: 4;
+}
 .settings-content .data-maintenance > .settings-description,
 .settings-content .data-maintenance > .task-error {
-  margin: 12px 0 0;
+  margin: 5px 0 0;
 }
 .cache-detail-head {
   display: flex;

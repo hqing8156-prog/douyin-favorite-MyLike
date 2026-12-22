@@ -18,11 +18,19 @@ export function purgeAccountRows(db: DatabaseSync, accountId: string): void {
     'saved_updates',
     'collection_tasks',
     'author_id_refresh_tasks',
+    'unavailable_refresh_tasks',
+    'liked_order_tail_tasks',
+    'liked_order_tail_confirmed',
     'duration_refresh_tasks',
     'cover_refresh_tasks',
     'cover_refresh_completed',
+    'liked_order_unfillable',
+    'liked_fallback_keys',
     'checkpoints',
     'playback_queues',
+    'favorite_drawer_sources',
+    'favorite_drawer_members',
+    'favorite_drawers',
     'saved_members',
     'saved_items',
     'saved_folders',
@@ -33,6 +41,9 @@ export function purgeAccountRows(db: DatabaseSync, accountId: string): void {
   db.prepare('DELETE FROM accounts WHERE id=?').run(accountId)
   db.prepare('DELETE FROM settings WHERE key=?').run(`runtime:${accountId}`)
   db.prepare('DELETE FROM settings WHERE key=?').run(`collectionTail:${accountId}`)
+  db.prepare('DELETE FROM settings WHERE key=?').run(`collectionOrigin:${accountId}`)
+  db.prepare('DELETE FROM settings WHERE key=?').run(`collectionFullPages:${accountId}`)
+  db.prepare('DELETE FROM settings WHERE key=?').run(`likedOrderGeneration:${accountId}`)
   const references = ['account_items', 'saved_items', 'saved_members']
     .filter((table) => tables.has(table))
     .map((table) => `NOT EXISTS(SELECT 1 FROM ${table} a WHERE a.workId=works.id)`)
@@ -63,7 +74,7 @@ export function purgeAccountBackups(folder: string, accountId: string): void {
         if (source.prepare('PRAGMA quick_check').get()?.quick_check !== 'ok')
           throw new Error('Invalid backup')
         const version = Number(source.prepare('PRAGMA user_version').get()?.user_version)
-        if (version < 1 || version > 17) throw new Error('Unsupported backup version')
+        if (version < 1 || version > 28) throw new Error('Unsupported backup version')
         if (!source.prepare('SELECT 1 FROM accounts WHERE id=?').get(accountId)) continue
         staged.push({ original, temporary })
         source.prepare('VACUUM INTO ?').run(temporary)

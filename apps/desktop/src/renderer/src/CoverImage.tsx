@@ -8,9 +8,11 @@ import { mediaUrlExpired } from '../../shared/media-url'
  * remote signed URLs expire, local copies keep the list readable.
  */
 export const cachedCoverUrl = (url: string, accountId?: string | null): string =>
-  `mylike://cover/?url=${encodeURIComponent(url)}${
-    accountId ? `&account=${encodeURIComponent(accountId)}` : ''
-  }`
+  url.startsWith('mylike://')
+    ? url
+    : `mylike://cover/?url=${encodeURIComponent(url)}${
+        accountId ? `&account=${encodeURIComponent(accountId)}` : ''
+      }`
 
 export function CoverImage({
   url,

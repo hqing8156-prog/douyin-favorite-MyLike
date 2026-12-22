@@ -30,6 +30,7 @@ const query = {
   year: null,
   month: null,
   sort: 'published' as const,
+  direction: 'desc' as const,
   offset: 0,
   limit: 60
 }
@@ -95,7 +96,7 @@ it('commits success with local removal atomically and retains another account pl
   const { store, file } = setup()
   store.call('queueCreate', {
     accountId: 'a',
-    source: { type: 'ids', ids: ['1'], sort: 'published' },
+    source: { type: 'ids', ids: ['1'], sort: 'published', direction: 'desc' },
     mode: 'sequence'
   })
   create(store)
@@ -318,7 +319,7 @@ it('atomically removes a confirmed collection from all folders, preserving likes
   expect(pendingBefore).toBeGreaterThan(0)
   const queue = store.call('queueCreate', {
     accountId: 'a',
-    source: { type: 'ids', source: 'favorites', ids: ['1'], sort: 'published' },
+    source: { type: 'ids', source: 'favorites', ids: ['1'], sort: 'published', direction: 'desc' },
     mode: 'sequence'
   })
   expect(queue.source).toBe('favorites')

@@ -37,7 +37,7 @@ let app: ElectronApplication, page: Page, profile: string
 // portrait.webm: project-generated Canvas/MediaRecorder geometry sample. Fixtures are not distributed.
 const workId = '7381234567890123456'
 
-async function launch(heading = '喜欢的内容') {
+async function launch(heading = '喜欢') {
   app = await electron.launch({
     ...(process.env.MYLIKE_EXECUTABLE ? { executablePath: process.env.MYLIKE_EXECUTABLE } : {}),
     args: [
@@ -526,19 +526,20 @@ async function installPlatform(accountId: string, slow?: 'identity' | 'page') {
                     images: Array.from(
                       { length: (globalThis as any).__mylikeGalleryImageCount ?? 2 },
                       (_, index) =>
-                        index === 0
+                        (index === 0 || (globalThis as any).__mylikeGalleryAllLive) &&
+                        !(globalThis as any).__mylikeGalleryNoLive
                           ? {
                               url_list: [
                                 (globalThis as any).__mylikeMissingPhoto
                                   ? 'https://fixture.douyinpic.com/missing.svg'
-                                  : 'https://fixture.douyinpic.com/1.svg'
+                                  : `https://fixture.douyinpic.com/${(index % 2) + 1}.svg`
                               ],
                               video: {
                                 play_addr: {
                                   url_list: [
                                     (globalThis as any).__mylikeMissingPhoto
                                       ? 'https://fixture.douyinvod.com/missing.mp4'
-                                      : 'https://fixture.douyinvod.com/live.mp4'
+                                      : `https://fixture.douyinvod.com/live${index === 0 ? '' : `-${index}`}.mp4`
                                   ]
                                 }
                               }
@@ -785,7 +786,7 @@ test('exports every work in the selected favorite folder without selecting indiv
   const items = (await invoke('query', { accountId, source: 'favorites', folderId: folder.id })).data.items
   const directory = join(profile, 'selected-favorite-downloads')
   expect((await invoke('appPreferences', { preferences: { downloadPath: directory } })).ok).toBe(true)
-  await page.getByRole('button', { name: '收藏的内容', exact: true }).click()
+  await page.getByRole('button', { name: '收藏', exact: true }).click()
   await expect(page.locator('.list-caption')).toContainText('3 条内容')
   await chooseOption('收藏夹筛选', '待下载 · 3')
   await expect(page.getByRole('button', { name: '下载此收藏夹', exact: true })).toBeEnabled()
@@ -811,7 +812,7 @@ test('downloads a favorite folder into a named folder with flat gallery images',
   await invoke('favoriteFolderAddWorks', { accountId, addFolderIds: [folder.id], workIds: ids })
   const directory = join(profile, 'favorite-gallery-downloads')
   expect((await invoke('appPreferences', { preferences: { downloadPath: directory } })).ok).toBe(true)
-  await page.getByRole('button', { name: '收藏的内容', exact: true }).click()
+  await page.getByRole('button', { name: '收藏', exact: true }).click()
   await expect(page.locator('.list-caption')).toContainText('1 条内容')
   await chooseOption('收藏夹筛选', '考公 · 1')
   await page.getByRole('button', { name: '下载此收藏夹', exact: true }).click()
@@ -842,7 +843,7 @@ test('omits the sequence suffix when a favorite folder gallery has one image', a
     await invoke('favoriteFolderAddWorks', { accountId, addFolderIds: [folder.id], workIds: ids })
     const directory = join(profile, 'favorite-single-gallery-downloads')
     expect((await invoke('appPreferences', { preferences: { downloadPath: directory } })).ok).toBe(true)
-    await page.getByRole('button', { name: '收藏的内容', exact: true }).click()
+    await page.getByRole('button', { name: '收藏', exact: true }).click()
     await expect(page.locator('.list-caption')).toContainText('1 条内容')
     await chooseOption('收藏夹筛选', '考公 · 1')
     await page.getByRole('button', { name: '下载此收藏夹', exact: true }).click()
@@ -869,7 +870,7 @@ test('pauses and resumes a favorite folder export from the task center', async (
     await invoke('favoriteFolderAddWorks', { accountId, addFolderIds: [folder.id], workIds: ids })
     const directory = join(profile, 'favorite-pause-downloads')
     expect((await invoke('appPreferences', { preferences: { downloadPath: directory } })).ok).toBe(true)
-    await page.getByRole('button', { name: '收藏的内容', exact: true }).click()
+    await page.getByRole('button', { name: '收藏', exact: true }).click()
     await expect(page.locator('.list-caption')).toContainText('3 条内容')
     await chooseOption('收藏夹筛选', '暂停测试 · 3')
     await page.getByRole('button', { name: '下载此收藏夹', exact: true }).click()
@@ -908,7 +909,7 @@ test('cancels a favorite folder export from the task center', async () => {
     await invoke('favoriteFolderAddWorks', { accountId, addFolderIds: [folder.id], workIds: ids })
     const directory = join(profile, 'favorite-cancel-downloads')
     expect((await invoke('appPreferences', { preferences: { downloadPath: directory } })).ok).toBe(true)
-    await page.getByRole('button', { name: '收藏的内容', exact: true }).click()
+    await page.getByRole('button', { name: '收藏', exact: true }).click()
     await expect(page.locator('.list-caption')).toContainText('3 条内容')
     await chooseOption('收藏夹筛选', '终止测试 · 3')
     await page.getByRole('button', { name: '下载此收藏夹', exact: true }).click()
@@ -943,7 +944,7 @@ test('auto-retries failed favorite folder downloads and keeps the card on failur
     await invoke('favoriteFolderAddWorks', { accountId, addFolderIds: [folder.id], workIds: ids })
     const directory = join(profile, 'favorite-retry-downloads')
     expect((await invoke('appPreferences', { preferences: { downloadPath: directory } })).ok).toBe(true)
-    await page.getByRole('button', { name: '收藏的内容', exact: true }).click()
+    await page.getByRole('button', { name: '收藏', exact: true }).click()
     await expect(page.locator('.list-caption')).toContainText('1 条内容')
     await chooseOption('收藏夹筛选', '自动重试 · 1')
     await page.getByRole('button', { name: '下载此收藏夹', exact: true }).click()
@@ -1194,7 +1195,7 @@ async function prepareScrollableLibrary(splitTypes = false) {
       try {
         db.exec('PRAGMA foreign_keys=ON; BEGIN IMMEDIATE;')
         db.prepare(
-          'INSERT INTO saved_items SELECT accountId,workId,firstSeen FROM account_items WHERE accountId=?'
+          'INSERT INTO saved_items(accountId,workId,firstSeen) SELECT accountId,workId,firstSeen FROM account_items WHERE accountId=?'
         ).run(accountId)
         // Name the columns explicitly: migrations add columns (for example
         // saved_folders.syncedAt), so a positional insert would break.
@@ -1290,15 +1291,221 @@ test('creates an isolated SQLite profile, persists accounts and theme, and loads
   await expect(page.locator('html')).toHaveAttribute('data-theme', 'light')
 })
 
+test('organizes favorite folders into cabinets with drawers, folder links and merged browsing', async () => {
+  test.setTimeout(testTimeout(120_000))
+  const { accountId, ids } = await prepareQueue(3)
+  const upper = (await invoke('favoriteFolderCreateLocal', { accountId, title: '上肢', private: true })).data
+  const lower = (await invoke('favoriteFolderCreateLocal', { accountId, title: '下肢', private: true })).data
+  expect(
+    (await invoke('favoriteFolderAddWorks', { accountId, addFolderIds: [upper.id], workIds: [ids[0]] })).ok
+  ).toBe(true)
+  expect(
+    (
+      await invoke('favoriteFolderAddWorks', {
+        accountId,
+        addFolderIds: [lower.id],
+        workIds: [ids[1], ids[0]]
+      })
+    ).ok
+  ).toBe(true)
+
+  const core = (await invoke('favoriteFolderCreateLocal', { accountId, title: '核心', private: true })).data
+  expect(
+    (await invoke('favoriteFolderAddWorks', { accountId, addFolderIds: [core.id], workIds: [ids[2]] })).ok
+  ).toBe(true)
+
+  await page.getByRole('button', { name: '收藏柜', exact: true }).click()
+  await expect(page.getByRole('heading', { name: '收藏柜', exact: true })).toBeVisible()
+  await expect(page.getByText('还没有抽屉')).toBeVisible()
+  await page.getByRole('button', { name: '新建抽屉', exact: true }).click()
+  await page.getByRole('combobox', { name: '选择已有收藏夹作为抽屉', exact: true }).click()
+  await page.getByRole('option').filter({ hasText: '核心' }).click()
+  await page.getByRole('button', { name: '创建抽屉', exact: true }).click()
+  await expect(page.locator('.notice[role="status"]')).toContainText('已新建抽屉“核心”')
+  const drawerCard = page.getByRole('button', { name: '打开抽屉 核心' })
+  await expect(drawerCard).toContainText('0 个收藏夹 · 共 1 条')
+  await drawerCard.click()
+  await expect(page.getByRole('heading', { name: '核心', exact: true })).toBeVisible()
+  expect(
+    await page.evaluate(() => {
+      const header = document.querySelector('.page-header')!
+      const heading = header.querySelector('h1')!
+      const style = getComputedStyle(header)
+      return {
+        inset: Math.abs(
+          Math.round(
+            heading.getBoundingClientRect().left -
+              header.getBoundingClientRect().left -
+              parseFloat(style.paddingLeft)
+          )
+        ),
+        fontSize: getComputedStyle(heading).fontSize
+      }
+    })
+  ).toEqual({ inset: 0, fontSize: '22px' })
+  await page.getByRole('button', { name: '收藏柜', exact: true }).click()
+  await expect(page.getByRole('heading', { name: '收藏柜', exact: true })).toBeVisible()
+  await drawerCard.click()
+  await expect(page.getByRole('heading', { name: '核心', exact: true })).toBeVisible()
+
+  await page.getByRole('button', { name: '管理', exact: true }).click()
+  const dialog = page.locator('dialog.drawer-dialog')
+  await expect(dialog).toBeVisible()
+  await dialog.getByRole('checkbox', { name: '上肢', exact: true }).check()
+  await dialog.getByRole('checkbox', { name: '下肢', exact: true }).check()
+  await dialog.getByRole('button', { name: '添加所选', exact: true }).click()
+  await expect(dialog.getByRole('button', { name: '移除子收藏夹 上肢' })).toBeVisible()
+  await expect(dialog.getByRole('button', { name: '移除子收藏夹 下肢' })).toBeVisible()
+  await dialog.getByRole('button', { name: '关闭管理抽屉' }).click()
+
+  await expect(page.getByRole('button', { name: '打开子收藏夹 上肢' })).toBeVisible()
+  await expect(page.getByRole('button', { name: '打开子收藏夹 下肢' })).toBeVisible()
+  await expect(page.locator('.list-caption')).toContainText('1 条内容')
+  await expect(page.locator('.list-caption span').first()).toHaveAttribute('title', '独有内容')
+  await expect(page.locator('.work-card')).toHaveCount(1)
+  await expect(page.getByRole('button', { name: '下载此抽屉', exact: true })).toBeVisible()
+  await expect(page.getByRole('button', { name: '顺序播放', exact: true })).toBeVisible()
+  await expect(page.getByRole('button', { name: '洗牌播放', exact: true })).toBeVisible()
+  await expect(page.getByRole('button', { name: '视频时长筛选：未启用', exact: true })).toBeVisible()
+  await expect(page.getByRole('combobox', { name: '年份筛选', exact: true })).toBeVisible()
+  await expect(page.getByRole('combobox', { name: '月份筛选', exact: true })).toBeVisible()
+  await expect(page.getByRole('combobox', { name: '排序方式', exact: true })).toBeVisible()
+  await expect(page.getByRole('button', { name: '合并展示', exact: true })).toBeVisible()
+
+  await page.getByRole('button', { name: '合并展示', exact: true }).click()
+  await expect(page.locator('.list-caption')).toContainText('3 条内容')
+  await expect(page.locator('.work-card')).toHaveCount(3)
+  await expect(page.getByRole('searchbox', { name: '搜索内容', exact: true })).toBeVisible()
+  await expect(page.getByRole('button', { name: '下载此抽屉', exact: true })).toBeVisible()
+  await expect(page.getByRole('button', { name: '顺序播放', exact: true })).toBeVisible()
+  await expect(page.getByRole('button', { name: '洗牌播放', exact: true })).toBeVisible()
+  await expect(page.getByRole('combobox', { name: '年份筛选', exact: true })).toBeVisible()
+  await expect(page.getByRole('combobox', { name: '月份筛选', exact: true })).toBeVisible()
+  await expect(page.getByRole('combobox', { name: '排序方式', exact: true })).toBeVisible()
+  await page.getByRole('searchbox', { name: '搜索内容', exact: true }).fill('不存在的关键词xyz')
+  await expect(page.getByRole('heading', { name: '没有匹配内容' })).toBeVisible()
+  await page.getByRole('button', { name: '清空筛选', exact: true }).click()
+  await expect(page.locator('.work-card')).toHaveCount(3)
+  await expect(page.getByRole('button', { name: '交集', exact: true })).toHaveCount(0)
+  await expect(page.getByRole('button', { name: '管理', exact: true })).toHaveCount(0)
+
+  await page.getByRole('button', { name: '返回抽屉视图', exact: true }).click()
+  await expect(page.getByRole('button', { name: '打开子收藏夹 上肢' })).toBeVisible()
+  await page.getByRole('button', { name: '交集', exact: true }).click()
+  await expect(page.getByRole('checkbox', { name: '核心（抽屉本体）' })).toBeVisible()
+  await expect(page.locator('.cabinet-section-head')).toContainText('再选择 2 个收藏夹')
+  await page.getByRole('checkbox', { name: '上肢', exact: true }).check()
+  await expect(page.locator('.cabinet-section-head')).toContainText('再选择 1 个收藏夹')
+  await page.getByRole('checkbox', { name: '下肢', exact: true }).check()
+  await expect(page.locator('.list-caption')).toContainText('1 条内容')
+  await expect(page.locator('.list-caption span').first()).toHaveAttribute('title', '交集内容 · 上肢 ∩ 下肢')
+  await expect(page.locator('.work-card')).toHaveCount(1)
+  await expect(page.getByRole('button', { name: '下载此抽屉', exact: true })).toBeVisible()
+  await expect(page.getByRole('button', { name: '顺序播放', exact: true })).toBeVisible()
+  await expect(page.getByRole('button', { name: '洗牌播放', exact: true })).toBeVisible()
+  await expect(page.getByRole('button', { name: '视频时长筛选：未启用', exact: true })).toBeVisible()
+  await expect(page.getByRole('combobox', { name: '年份筛选', exact: true })).toBeVisible()
+  await expect(page.getByRole('combobox', { name: '月份筛选', exact: true })).toBeVisible()
+  await expect(page.getByRole('combobox', { name: '排序方式', exact: true })).toBeVisible()
+  await page.getByRole('button', { name: '批量选择', exact: true }).click()
+  await expect(page.locator('.batch-bar')).toContainText('已选 0 条')
+  await expect(page.getByRole('button', { name: '导出所选内容', exact: true })).toBeVisible()
+  await expect(page.getByRole('button', { name: '选择全部筛选结果', exact: true })).toBeVisible()
+  await expect(page.getByRole('button', { name: '清空选择', exact: true })).toBeVisible()
+  await expect(page.getByRole('button', { name: '从收藏夹中移除', exact: true })).toBeVisible()
+  await expect(page.getByRole('button', { name: '移动到其他收藏夹', exact: true })).toBeVisible()
+  await expect(page.getByRole('button', { name: '取消抖音收藏', exact: true })).toBeVisible()
+  await page.locator('.work-select').check()
+  await expect(page.locator('.batch-bar')).toContainText('已选 1 条')
+  await page.getByRole('button', { name: '清空选择', exact: true }).click()
+  await expect(page.locator('.batch-bar')).toHaveCount(0)
+
+  await page.getByRole('button', { name: '返回抽屉视图', exact: true }).click()
+  await expect(page.locator('.list-caption')).toContainText('1 条内容')
+  await page.getByRole('button', { name: '打开子收藏夹 上肢' }).click()
+  await expect(page.getByRole('button', { name: '收藏', exact: true })).toHaveAttribute(
+    'aria-current',
+    'page'
+  )
+  await expect(page.getByRole('combobox', { name: '收藏夹筛选', exact: true })).toContainText('上肢 · 1')
+  await expect(page.locator('.list-caption')).toContainText('1 条内容')
+  await expect(page.getByRole('combobox', { name: '排序方式', exact: true })).toBeVisible()
+
+  await page.getByRole('button', { name: '收藏柜', exact: true }).click()
+  await expect(drawerCard).toBeVisible()
+  await drawerCard.click()
+  await expect(page.locator('.list-caption')).toContainText('1 条内容')
+  await expect(page.locator('.work-card')).toHaveCount(1)
+  await expect(page.locator('.list-caption .list-actions button')).toHaveCSS('font-size', '11px')
+  await page.getByRole('button', { name: '批量选择', exact: true }).click()
+  await expect(page.locator('.batch-bar')).toContainText('已选 0 条')
+  await page.locator('.work-select').check()
+  await expect(page.locator('.work-item.is-selected')).toHaveCount(1)
+  await expect(page.locator('.batch-bar')).toContainText('已选 1 条')
+  await page.getByRole('button', { name: '从收藏夹中移除', exact: true }).click()
+  await expect(page.locator('.notice[role="status"]')).toContainText('已从“核心”移出 1 条作品')
+  await expect(page.getByRole('heading', { name: '没有独属于抽屉的内容' })).toBeVisible()
+
+  await page.getByRole('button', { name: '合并展示', exact: true }).click()
+  await expect(page.locator('.list-caption')).toContainText('2 条内容')
+  await page.getByRole('button', { name: '批量选择', exact: true }).click()
+  await expect(page.locator('.batch-bar')).toContainText('已选 0 条')
+  await expect(page.getByRole('button', { name: '导出所选内容', exact: true })).toBeVisible()
+  await expect(page.getByRole('button', { name: '选择全部筛选结果', exact: true })).toBeVisible()
+  await expect(page.getByRole('button', { name: '清空选择', exact: true })).toBeVisible()
+  await expect(page.getByRole('button', { name: '取消抖音收藏', exact: true })).toBeVisible()
+  await page.locator('.work-select').first().check()
+  await expect(page.locator('.batch-bar')).toContainText('已选 1 条')
+  await page.getByRole('button', { name: '从收藏夹中移除', exact: true }).click()
+  await expect(page.locator('.notice[role="status"]')).toContainText(
+    '已从抽屉“核心”包含的收藏夹中移出 1 条作品'
+  )
+  await expect(page.locator('.list-caption')).toContainText('1 条内容')
+
+  await invoke('favoriteFolderCreateLocal', { accountId, title: '其他', private: true })
+  await page.getByRole('button', { name: '批量选择', exact: true }).click()
+  await page.locator('.work-select').first().check()
+  await page.getByRole('button', { name: '移动到其他收藏夹', exact: true }).click()
+  const moveDialog = page.getByRole('dialog', { name: '移动到其他收藏夹', exact: true })
+  await expect(moveDialog).toBeVisible()
+  await expect(moveDialog.getByRole('checkbox')).toHaveCount(1)
+  await moveDialog.getByRole('checkbox', { name: '加入 其他', exact: true }).check()
+  await moveDialog.getByRole('button', { name: '更新 1 条作品的收藏夹', exact: true }).click()
+  await expect(page.locator('.notice[role="status"]')).toContainText('已更新 1 条作品的收藏夹')
+  await expect(page.locator('.list-caption')).toContainText('0 条内容')
+})
+
+test('adds the playing work to a drawer from the player favorite picker', async () => {
+  test.setTimeout(testTimeout(90_000))
+  const { accountId, ids } = await prepareQueue(1)
+  const drawer = (await invoke('favoriteDrawerCreate', { accountId, title: '功能性训练', folderId: null }))
+    .data
+  await page.getByRole('button', { name: '顺序播放', exact: true }).click()
+  await readyVideo()
+  await page.getByRole('button', { name: '暂停播放', exact: true }).click()
+  await page.getByRole('button', { name: '收藏当前作品', exact: true }).click()
+  const dialog = page.getByRole('dialog', { name: '选择收藏夹', exact: true })
+  const drawerRow = dialog.locator('.favorite-folder-row:not(.favorite-default)').first()
+  await expect(drawerRow).toContainText('功能性训练')
+  await expect(drawerRow).toContainText('抽屉')
+  const checkbox = dialog.getByRole('checkbox', { name: '功能性训练', exact: true })
+  await checkbox.check()
+  await dialog.getByRole('button', { name: '保存', exact: true }).click()
+  await expect(dialog).toHaveCount(0)
+  expect((await invoke('favoriteFolderMemberships', { accountId, workIds: ids })).data).toEqual(
+    expect.arrayContaining([expect.objectContaining({ folderId: drawer.id, count: 1 })])
+  )
+})
+
 test('collapses the sidebar to a rail that keeps the main tabs and stays collapsed after restart', async () => {
   const width = () => page.locator('.sidebar-region').evaluate((node) => node.getBoundingClientRect().width)
   await expect.poll(width).toBeGreaterThan(200)
   await page.getByRole('button', { name: '收起侧边栏' }).click()
   await expect.poll(width).toBeLessThan(80)
   await expect.poll(width).toBeGreaterThan(50)
-  await expect(page.getByRole('button', { name: '喜欢的内容' })).toBeVisible()
-  await page.getByRole('button', { name: '喜欢的内容' }).click()
-  await expect(page.getByRole('button', { name: '喜欢的内容' })).toHaveAttribute('aria-current', 'page')
+  await expect(page.getByRole('button', { name: '喜欢' })).toBeVisible()
+  await page.getByRole('button', { name: '喜欢' }).click()
+  await expect(page.getByRole('button', { name: '喜欢' })).toHaveAttribute('aria-current', 'page')
   await expect(page.getByRole('button', { name: '展开侧边栏' })).toBeVisible()
   await expect.poll(async () => (await invoke('snapshot')).data.appPreferences.sidebarCollapsed).toBe(true)
   await page.getByRole('button', { name: '展开侧边栏' }).click()
@@ -1308,7 +1515,7 @@ test('collapses the sidebar to a rail that keeps the main tabs and stays collaps
   await app.close()
   await launch()
   await expect.poll(width).toBeLessThan(80)
-  await expect(page.getByRole('button', { name: '喜欢的内容' })).toBeVisible()
+  await expect(page.getByRole('button', { name: '喜欢' })).toBeVisible()
   await page.getByRole('button', { name: '展开侧边栏' }).click()
   await expect.poll(width).toBeGreaterThan(200)
 })
@@ -1339,7 +1546,7 @@ test('executes main-world requests in a hidden account session, saves pages and 
         .map((win) => win.isVisible())
     )
   ).toEqual([false])
-  await page.getByRole('button', { name: '喜欢的内容', exact: true }).click()
+  await page.getByRole('button', { name: '喜欢', exact: true }).click()
   await expect(page.getByRole('button', { name: /测试视频：喜欢的日常/ })).toBeVisible()
   await screenshot(info.outputPath('library-with-content.png'))
   await installMedia()
@@ -1896,7 +2103,7 @@ test('persists playback position and preferences across restart and suppresses r
   await expect
     .poll(async () => (await invoke('snapshot')).data.playbackPreferences.shortcuts.playPause)
     .toBe('KeyK')
-  await page.getByRole('button', { name: '喜欢的内容', exact: true }).click()
+  await page.getByRole('button', { name: '喜欢', exact: true }).click()
   await page.getByRole('button', { name: '顺序播放', exact: true }).click()
   await readyVideo()
   await page.keyboard.press('k')
@@ -2221,7 +2428,7 @@ test('mixes live original audio with gallery music and controls both through pau
     )
   await expect.poll(sound).toEqual([
     { volume: preferences.volume, muted: false, paused: false, rate: 1 },
-    { volume: preferences.volume, muted: false, paused: false, rate: 1 }
+    { volume: preferences.musicVolume * preferences.volume, muted: false, paused: false, rate: 1 }
   ])
   await page.keyboard.press('n')
   await expect.poll(async () => (await sound()).map((v) => v.volume)).toEqual([0, 0])
@@ -2233,6 +2440,96 @@ test('mixes live original audio with gallery music and controls both through pau
   await expect.poll(async () => (await sound()).map((v) => v.paused)).toEqual([true, true])
   await page.getByRole('button', { name: '开始播放', exact: true }).click()
   await expect.poll(async () => (await sound()).map((v) => v.paused)).toEqual([false, false])
+  // 实况图集：悬浮左侧背景音乐图标展开音量条，只调背景音乐（musicVolume），实况原声不变。
+  const musicVolumeButton = page.locator('.gallery-music-volume button')
+  await musicVolumeButton.hover()
+  await page.getByRole('slider', { name: '背景音乐音量', exact: true }).focus()
+  await page.keyboard.press('ArrowLeft')
+  await expect
+    .poll(async () => (await invoke('snapshot')).data.playbackPreferences.musicVolume)
+    .toBeLessThan(preferences.musicVolume)
+  const loweredMusic = (await invoke('snapshot')).data.playbackPreferences.musicVolume
+  await expect
+    .poll(async () => (await sound()).map((v) => v.volume))
+    .toEqual([preferences.volume, loweredMusic * preferences.volume])
+  // 单击左侧音量图标只静音/恢复背景音乐，实况原声（总音量）不受影响。
+  await musicVolumeButton.click()
+  await expect.poll(async () => (await invoke('snapshot')).data.playbackPreferences.musicVolume).toBe(0)
+  await expect.poll(async () => (await sound()).map((v) => v.volume)).toEqual([preferences.volume, 0])
+  await expect(page.getByRole('button', { name: '恢复背景音乐音量', exact: true })).toBeVisible()
+  await musicVolumeButton.click()
+  await expect
+    .poll(async () => (await invoke('snapshot')).data.playbackPreferences.musicVolume)
+    .toBe(loweredMusic)
+  await expect
+    .poll(async () => (await sound()).map((v) => v.volume))
+    .toEqual([preferences.volume, loweredMusic * preferences.volume])
+  // 右侧总音量（volume）同时缩放实况原声与背景音乐。
+  await page.getByRole('slider', { name: '音量', exact: true }).focus()
+  await page.keyboard.press('ArrowLeft')
+  await expect
+    .poll(async () => (await invoke('snapshot')).data.playbackPreferences.volume)
+    .toBeLessThan(preferences.volume)
+  const loweredMaster = (await invoke('snapshot')).data.playbackPreferences.volume
+  await expect
+    .poll(async () => (await sound()).map((v) => v.volume))
+    .toEqual([loweredMaster, loweredMusic * loweredMaster])
+})
+
+test('shares one volume value between both gallery volume controls when the gallery has no live photo', async () => {
+  await app.evaluate(() => {
+    ;(globalThis as any).__mylikeGalleryNoLive = true
+  })
+  await prepareQueue(1, true)
+  const preferences = (await invoke('snapshot')).data.playbackPreferences
+  await page.getByRole('button', { name: '顺序播放', exact: true }).click()
+  await expect(page.locator('audio')).toHaveCount(1)
+  // 纯图集只有背景音乐：左侧背景音乐音量与右侧音量共用同一个数值，改一处另一处跟着变。
+  const musicVolume = () => page.locator('audio').evaluate((node) => (node as HTMLAudioElement).volume)
+  const sliderValue = async (name: string) =>
+    Number(await page.getByRole('slider', { name, exact: true }).inputValue())
+  await expect.poll(musicVolume).toBe(preferences.volume)
+  const musicVolumeButton = page.locator('.gallery-music-volume button')
+  await musicVolumeButton.hover()
+  await expect.poll(() => sliderValue('背景音乐音量')).toBe(preferences.volume)
+  await expect.poll(() => sliderValue('音量')).toBe(preferences.volume)
+  await page.getByRole('slider', { name: '背景音乐音量', exact: true }).focus()
+  await page.keyboard.press('ArrowLeft')
+  await expect
+    .poll(async () => (await invoke('snapshot')).data.playbackPreferences.volume)
+    .toBeLessThan(preferences.volume)
+  const lowered = (await invoke('snapshot')).data.playbackPreferences.volume
+  await expect.poll(musicVolume).toBe(lowered)
+  await expect.poll(() => sliderValue('音量')).toBe(lowered)
+  await page.getByRole('slider', { name: '音量', exact: true }).focus()
+  await page.keyboard.press('ArrowLeft')
+  await expect
+    .poll(async () => (await invoke('snapshot')).data.playbackPreferences.volume)
+    .toBeLessThan(lowered)
+  const loweredAgain = (await invoke('snapshot')).data.playbackPreferences.volume
+  await expect.poll(musicVolume).toBe(loweredAgain)
+  await expect.poll(() => sliderValue('背景音乐音量')).toBe(loweredAgain)
+  // 共用的数值：单击左侧图标切换静音并恢复到之前的音量。
+  await musicVolumeButton.click()
+  await expect.poll(async () => (await invoke('snapshot')).data.playbackPreferences.volume).toBe(0)
+  await expect.poll(musicVolume).toBe(0)
+  await musicVolumeButton.click()
+  await expect.poll(async () => (await invoke('snapshot')).data.playbackPreferences.volume).toBe(loweredAgain)
+  await expect.poll(musicVolume).toBe(loweredAgain)
+})
+
+test('single-clicking a regular video toggles playback and double-clicking enters fullscreen', async () => {
+  await prepareQueue(1)
+  await page.getByRole('button', { name: '顺序播放', exact: true }).click()
+  await readyVideo(0)
+  const video = page.locator('video')
+  await video.click()
+  await expect(page.getByRole('button', { name: '继续播放媒体', exact: true })).toBeVisible()
+  await page.getByRole('button', { name: '继续播放媒体', exact: true }).click()
+  await expect(page.getByRole('button', { name: '暂停播放', exact: true })).toBeVisible()
+  await expect.poll(() => video.evaluate((node) => !(node as HTMLVideoElement).paused)).toBe(true)
+  await video.dblclick()
+  await expect.poll(() => page.evaluate(() => !!document.fullscreenElement)).toBe(true)
 })
 
 test('keeps the gallery volume popup aligned with its button as side panels open', async () => {
@@ -2244,10 +2541,10 @@ test('keeps the gallery volume popup aligned with its button as side panels open
   await page.getByRole('button', { name: '顺序播放', exact: true }).click()
   await readyVideo(0)
 
-  const volumeButton = page.getByRole('button', { name: '背景音乐音量', exact: true })
+  const volumeButton = page.locator('.gallery-music-volume button')
   const slider = page.getByRole('slider', { name: '背景音乐音量', exact: true })
   const expectPopupAligned = async () => {
-    await volumeButton.click()
+    await volumeButton.hover()
     await expect(slider).toBeVisible()
     const [buttonBox, sliderBox] = await Promise.all([volumeButton.boundingBox(), slider.boundingBox()])
     expect(buttonBox).toBeTruthy()
@@ -2686,7 +2983,7 @@ test('expands the playlist on the side selected in settings', async () => {
   await expect
     .poll(async () => (await invoke('snapshot')).data.playbackPreferences.queuePanelSide)
     .toBe('left')
-  await page.getByRole('button', { name: '喜欢的内容', exact: true }).click()
+  await page.getByRole('button', { name: '喜欢', exact: true }).click()
   await page.getByRole('button', { name: '顺序播放', exact: true }).click()
   await readyVideo()
   await page.getByRole('button', { name: '显示播放队列', exact: true }).click()
@@ -2793,7 +3090,7 @@ test('keeps the same fullscreen container through buttons, queue jumps, wheel, a
     await changeVideo(() => page.getByRole('button', { name: '重新播放当前作品', exact: true }).click(), 5)
     await stillFullscreen()
     await page.getByRole('button', { name: '返回内容库', exact: true }).click()
-    await expect(page.getByRole('heading', { name: '喜欢的内容', exact: true })).toBeVisible()
+    await expect(page.getByRole('heading', { name: '喜欢', exact: true })).toBeVisible()
     expect(await page.evaluate(() => !!document.fullscreenElement)).toBe(false)
     await expect(page.locator('video,audio')).toHaveCount(0)
   } finally {
@@ -2851,7 +3148,7 @@ test('puts search above playback actions, removes decorative copy and returns sm
       sample()
     })
     await page.getByRole('button', { name: '返回内容库', exact: true }).click()
-    await expect(page.getByRole('heading', { name: '喜欢的内容', exact: true })).toBeVisible()
+    await expect(page.getByRole('heading', { name: '喜欢', exact: true })).toBeVisible()
     const samples = await page.evaluate(
       () => (window as any).__returnFrames as { width: number; opacity: number }[]
     )
@@ -2900,7 +3197,7 @@ test('cycles galleries with live holds and three-second static images, looping m
   expect(arrows.previous).toBeLessThan(50)
   expect(arrows.next).toBeGreaterThan(arrows.width - 50)
   await screenshot(info.outputPath('gallery-pinned.png'))
-  await page.getByRole('button', { name: '恢复轮播', exact: true }).click()
+  await page.getByRole('checkbox', { name: '轮播', exact: true }).click()
   await expect.poll(async () => (await invoke('snapshot')).data.playback.index, { timeout: 15000 }).toBe(1)
 })
 
@@ -3237,7 +3534,7 @@ test('overlays expandable captions, selects speeds with a popup and highlights t
     const main = BrowserWindow.getAllWindows().find((win) =>
       win.webContents.getURL().startsWith('mylike://ui/')
     )!
-    main.setSize(920, 640)
+    main.setSize(800, 640)
     main.webContents.setZoomFactor(1.5)
   })
   await speed.click()
@@ -3305,7 +3602,7 @@ test('opens long captions in a resizable side reader when selected', async () =>
   await expect
     .poll(async () => (await invoke('snapshot')).data.playbackPreferences.captionExpansionMode)
     .toBe('side')
-  await page.getByRole('button', { name: '喜欢的内容', exact: true }).click()
+  await page.getByRole('button', { name: '喜欢', exact: true }).click()
   await prepareQueue(1, false, false, '侧栏宽度应该可以拖动调整。'.repeat(100))
   await page.getByRole('button', { name: '顺序播放', exact: true }).click()
   await readyVideo()
@@ -3372,11 +3669,15 @@ test('opens text works as a scrollable reading view without playback chrome', as
   // The body uses the whole reading column instead of being clamped to two lines.
   const widths = await page.evaluate(() => {
     const sheet = document.querySelector('.article-sheet')!.getBoundingClientRect(),
+      body = document.querySelector('.article-body')!.getBoundingClientRect(),
       paragraph = document.querySelector('.article-paragraph')!.getBoundingClientRect()
-    return { sheet: sheet.width, paragraph: paragraph.width }
+    return { sheet: sheet.width, body: body.width, paragraph: paragraph.width }
   })
-  expect(Math.abs(widths.sheet - widths.paragraph)).toBeLessThan(1)
-  await expect(page.getByRole('button', { name: '暂停播放', exact: true })).toHaveCount(0)
+  expect(Math.abs(widths.body - widths.paragraph)).toBeLessThan(1)
+  expect(widths.sheet).toBeGreaterThan(widths.body)
+  // 文字作品共用播放页：底部的播放/暂停按钮保留（用来控制背景音乐），
+  // 但不会有视频进度条或图集分段进度条。
+  await expect(page.getByRole('button', { name: /^(暂停播放|开始播放)$/ })).toHaveCount(1)
   await expect(page.locator('.seek-bar')).toHaveCount(0)
   await expect(page.locator('.gallery-progress')).toHaveCount(0)
   await article.locator('.article-head').hover()
@@ -3427,7 +3728,7 @@ test('fills the app with media, collapses navigation without reloading video, an
   })
   for (const [width, height] of [
     [1280, 880],
-    [920, 640]
+    [800, 640]
   ]) {
     await app.evaluate(
       ({ BrowserWindow }, size) =>
@@ -3593,7 +3894,7 @@ for (const kind of ['video', 'image', 'live'] as const) {
         const win = BrowserWindow.getAllWindows().find((w) =>
           w.webContents.getURL().startsWith('mylike://ui/')
         )!
-        win.setSize(920, 640)
+        win.setSize(800, 640)
         win.webContents.setZoomFactor(zoom)
       }, zoom)
       await check()
@@ -3672,7 +3973,7 @@ test('cancels an unfinished media request when leaving playback without waiting 
     )
     .toBe(true)
   await page.getByRole('button', { name: '返回内容库', exact: true }).click()
-  await expect(page.getByRole('heading', { name: '喜欢的内容' })).toBeVisible()
+  await expect(page.getByRole('heading', { name: '喜欢' })).toBeVisible()
   await expect.poll(async () => (await invoke('snapshot')).data.busy, { timeout: 3000 }).toBe(false)
   await expect(page.locator('video,audio')).toHaveCount(0)
 })
@@ -3708,7 +4009,7 @@ test('keeps dashboard totals independent of filters, plays the whole account and
   expect((await invoke('libraryOverview', { accountId })).error.code).toBe('ACCOUNT_CHANGED')
   await page.getByRole('button', { name: '切换主题', exact: true }).click()
   await expect(page.locator('html')).toHaveAttribute('data-theme', 'light')
-  await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0]!.setSize(920, 640))
+  await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0]!.setSize(800, 640))
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth + 1)).toBe(true)
   await screenshot(info.outputPath('dashboard-light-small.png'))
 })
@@ -3802,7 +4103,7 @@ test('matches custom window controls to light mode and playback, scopes collecti
   await expect(page.getByRole('group', { name: '数据占用', exact: true })).toContainText(/MB/)
   await expect(page.getByRole('group', { name: '其中实况', exact: true })).toHaveCount(0)
   await screenshot(info.outputPath('dashboard-usage-light.png'))
-  await page.getByRole('button', { name: '喜欢的内容', exact: true }).click()
+  await page.getByRole('button', { name: '喜欢', exact: true }).click()
   await expect(page.locator('.page-header .collection-controls')).toBeVisible()
   await screenshot(info.outputPath('library-light.png'))
   await page.getByRole('button', { name: '顺序播放', exact: true }).click()
@@ -3851,7 +4152,7 @@ test('uses themed dropdowns with keyboard selection, disabled options and bounde
   await app.evaluate(({ BrowserWindow }) =>
     BrowserWindow.getAllWindows()
       .find((win) => win.webContents.getURL().startsWith('mylike://ui/'))!
-      .setSize(920, 640)
+      .setSize(800, 640)
   )
   const month = page.getByRole('combobox', { name: '月份筛选', exact: true })
   await month.focus()
@@ -3910,10 +4211,10 @@ test('uses themed dropdowns with keyboard selection, disabled options and bounde
       .find((win) => win.webContents.getURL().startsWith('mylike://ui/'))!
       .webContents.setZoomFactor(1)
   )
-  await page.getByRole('button', { name: '喜欢的内容', exact: true }).click()
+  await page.getByRole('button', { name: '喜欢', exact: true }).click()
   await month.click()
   await screenshot(info.outputPath('dropdown-light.png'))
-  await page.getByRole('heading', { name: '喜欢的内容', exact: true }).click()
+  await page.getByRole('heading', { name: '喜欢', exact: true }).click()
   await expect(page.getByRole('listbox')).toHaveCount(0)
   await expect(page.locator('select')).toHaveCount(0)
 })
@@ -3958,7 +4259,7 @@ test('keeps the playlist clear of native window controls while resizing, maximiz
       await app.evaluate(
         ({ BrowserWindow }, { id, zoom }) => {
           const win = BrowserWindow.fromId(id)!
-          win.setSize(920, 640)
+          win.setSize(800, 640)
           win.webContents.setZoomFactor(zoom)
         },
         { id: windowId, zoom }
@@ -4034,7 +4335,7 @@ test('provides readable collection actions and resume banner, unified help links
     name: '自定义名称',
     nickname: '测试用户'
   })
-  await page.getByRole('button', { name: '喜欢的内容', exact: true }).click()
+  await page.getByRole('button', { name: '喜欢', exact: true }).click()
 })
 
 test('synchronizes favorite folders through the page SDK, restores folder cursors after restart and plays only the chosen folder', async ({}, info) => {
@@ -4069,7 +4370,7 @@ test('synchronizes favorite folders through the page SDK, restores folder cursor
   )
   await taskClassifyDialog.getByRole('button', { name: '取消', exact: true }).click()
   await expect(page.locator('dialog.ai-classify-dialog')).toHaveCount(0)
-  await page.getByRole('button', { name: '收藏的内容', exact: true }).click()
+  await page.getByRole('button', { name: '收藏', exact: true }).click()
   const favoriteControls = page.getByRole('group', { name: '收藏采集操作', exact: true })
   await expect(favoriteControls).toBeVisible()
   await expect(favoriteControls.getByRole('button')).toHaveText(['更新顶部', '向下采集', '停止'])
@@ -4145,7 +4446,7 @@ test('synchronizes favorite folders through the page SDK, restores folder cursor
     status: 'paused'
   })
   expect(await app.evaluate(() => (globalThis as any).__favoriteRequests?.length ?? 0)).toBe(0)
-  await page.getByRole('button', { name: '收藏的内容', exact: true }).click()
+  await page.getByRole('button', { name: '收藏', exact: true }).click()
   await page.getByRole('button', { name: '向下采集', exact: true }).click()
   await expect
     .poll(async () => (await invoke('snapshot')).data.favorites, { timeout: 20000 })
@@ -4191,7 +4492,7 @@ test('synchronizes favorite folders through the page SDK, restores folder cursor
   await expect(taskProgress).toContainText('失败')
   await expect(taskProgress).toContainText('读取设置失败')
   await expect(taskProgress).toContainText('请先在设置中填写 DeepSeek API Key')
-  await page.getByRole('button', { name: '收藏的内容', exact: true }).click()
+  await page.getByRole('button', { name: '收藏', exact: true }).click()
   expect(
     (await invoke('query', { accountId, source: 'favorites', folderId: '9007199254740993999' })).data.items
       .map((work: any) => work.id)
@@ -4213,7 +4514,7 @@ test('synchronizes favorite folders through the page SDK, restores folder cursor
   await page.getByRole('button', { name: '返回内容库', exact: true }).click()
   await chooseOption('收藏夹筛选', '音乐 · 1')
   await expect(page.locator('.list-caption')).toContainText('1 条内容')
-  await page.getByRole('button', { name: '喜欢的内容', exact: true }).click()
+  await page.getByRole('button', { name: '喜欢', exact: true }).click()
   await expect(page.locator('.list-caption')).toContainText('3 条内容')
   expect((await invoke('libraryOverview', { accountId })).data.total).toBe(5)
 })
@@ -4271,7 +4572,7 @@ test('persists general and playback settings, restores a visible window, and pro
   await expect
     .poll(async () => (await invoke('snapshot')).data.appPreferences.syncFavoritesToCloud)
     .toBe(true)
-  await page.getByRole('button', { name: '收藏的内容', exact: true }).click()
+  await page.getByRole('button', { name: '收藏', exact: true }).click()
   await expect(page.getByRole('button', { name: /写回云端/ })).toBeVisible()
   await expect(page.getByRole('button', { name: /写回云端/ })).toBeEnabled()
   await page.getByRole('button', { name: /写回云端/ }).click()
@@ -4295,7 +4596,7 @@ test('persists general and playback settings, restores a visible window, and pro
   expect(geometry.contentRight).toBeLessThanOrEqual(geometry.viewport + 1)
   await app.evaluate(({ BrowserWindow }) => {
     const win = BrowserWindow.getAllWindows()[0]!
-    win.setBounds({ width: 920, height: 640 })
+    win.setBounds({ width: 800, height: 640 })
     win.webContents.setZoomFactor(1.5)
   })
   await expect
@@ -4347,7 +4648,7 @@ test('persists general and playback settings, restores a visible window, and pro
     .click()
   await screenshot(info.outputPath('settings-general.png'))
   const workArea = await app.evaluate(({ screen }) => screen.getPrimaryDisplay().workArea)
-  const width = Math.min(1100, Math.max(920, workArea.width - 120))
+  const width = Math.min(800, workArea.width)
   const height = Math.min(780, Math.max(640, workArea.height - 100))
   await app.evaluate(({ BrowserWindow }, bounds) => BrowserWindow.getAllWindows()[0]!.setBounds(bounds), {
     x: workArea.x + Math.floor(Math.max(0, workArea.width - width) / 2),
@@ -4389,7 +4690,7 @@ test('selects and selects all favorite folders in the cloud writeback dialog', a
     title: '待写回的本地夹',
     private: true
   })
-  await page.getByRole('button', { name: '收藏的内容', exact: true }).click()
+  await page.getByRole('button', { name: '收藏', exact: true }).click()
 
   const writeback = page.getByRole('button', { name: /写回云端/ })
   await expect(writeback).toBeEnabled()
@@ -4439,7 +4740,7 @@ test('shows a read-only per-folder diff in the writeback dialog without changing
   await expect(favorite).toHaveCount(0)
   await page.getByRole('button', { name: '返回内容库', exact: true }).click()
   await invoke('appPreferences', { preferences: { syncFavoritesToCloud: true } })
-  await page.getByRole('button', { name: '收藏的内容', exact: true }).click()
+  await page.getByRole('button', { name: '收藏', exact: true }).click()
   await page.getByRole('button', { name: /写回云端/ }).click()
   const dialog = page.getByRole('dialog', { name: '选择写回范围' })
   const checkbox = dialog.getByRole('checkbox', { name: '写回收藏夹 差异本地夹', exact: true })
@@ -4493,7 +4794,7 @@ test('shows both sides of a cloud folder diff in the writeback dialog', async ({
   await expect(favorite).toHaveCount(0)
   await page.getByRole('button', { name: '返回内容库', exact: true }).click()
   await invoke('appPreferences', { preferences: { syncFavoritesToCloud: true } })
-  await page.getByRole('button', { name: '收藏的内容', exact: true }).click()
+  await page.getByRole('button', { name: '收藏', exact: true }).click()
   await page.getByRole('button', { name: /写回云端/ }).click()
   const dialog = page.getByRole('dialog', { name: '选择写回范围' })
   await dialog.getByRole('button', { name: '查看 音乐 的差异', exact: true }).click()
@@ -4681,7 +4982,7 @@ test('allows playback while the missing-thumbnail task is running', async () => 
   await expect.poll(() => app.evaluate(() => typeof (globalThis as any).__releaseHeldMedia)).toBe('function')
   expect((await invoke('snapshot')).data.coverRefresh).toMatchObject({ status: 'running' })
 
-  await page.getByRole('button', { name: '喜欢的内容', exact: true }).click()
+  await page.getByRole('button', { name: '喜欢', exact: true }).click()
   await expect(page.getByRole('button', { name: '顺序播放', exact: true })).toBeEnabled()
   await page.getByRole('button', { name: '顺序播放', exact: true }).click()
   await expect(page.getByRole('button', { name: '返回内容库', exact: true })).toBeVisible()
@@ -4851,6 +5152,19 @@ test('uses focused player shortcuts and keeps inputs and unlike confirmation pro
   await expect(page.getByRole('button', { name: '倍速', exact: true })).toHaveText('1.25x')
   for (let i = 0; i < 4; i++) await page.keyboard.press('v')
   await expect(page.getByRole('button', { name: '倍速', exact: true })).toHaveText('0.75x')
+  await page.keyboard.press('BracketLeft')
+  await expect(page.getByRole('button', { name: '倍速', exact: true })).toHaveText('0.65x')
+  await page.keyboard.press('BracketRight')
+  await expect(page.getByRole('button', { name: '倍速', exact: true })).toHaveText('0.75x')
+  await page.keyboard.press('Backslash')
+  await expect(page.getByRole('button', { name: '倍速', exact: true })).toHaveText('倍速')
+  await page.keyboard.press('Backslash')
+  await expect(page.getByRole('button', { name: '倍速', exact: true })).toHaveText('0.75x')
+  await page.evaluate(() => {
+    for (let i = 0; i < 3; i++)
+      window.dispatchEvent(new KeyboardEvent('keydown', { code: 'BracketLeft', repeat: true, bubbles: true }))
+  })
+  await expect(page.getByRole('button', { name: '倍速', exact: true })).toHaveText('0.5x')
   await page.keyboard.press('a')
   await expect(page.locator('.continuous-control input')).not.toBeChecked()
   await page.keyboard.press('ArrowDown')
@@ -4899,9 +5213,9 @@ test('uses focused player shortcuts and keeps inputs and unlike confirmation pro
   await page.getByRole('button', { name: '设置', exact: true }).click()
   await page.getByLabel('失焦时暂停', { exact: true }).check()
   await page.getByRole('button', { name: '快捷键', exact: true }).click()
-  await expect(page.locator('#settings-shortcuts [role=combobox]')).toHaveCount(15)
+  await expect(page.locator('#settings-shortcuts [role=combobox]')).toHaveCount(18)
   await screenshot(info.outputPath('settings-shortcuts.png'))
-  await page.getByRole('button', { name: '喜欢的内容', exact: true }).click()
+  await page.getByRole('button', { name: '喜欢', exact: true }).click()
   await page.getByRole('button', { name: '继续回看', exact: true }).click()
   await readyVideo()
   await page.evaluate(() => window.dispatchEvent(new Event('blur')))
@@ -4922,11 +5236,14 @@ test('uses gallery shortcuts to pin and resume slides while disabling wheel navi
   await page.getByRole('button', { name: '顺序播放', exact: true }).click()
   await expect(page.getByRole('button', { name: '继续播放媒体', exact: true })).toBeVisible()
   await expect(page.locator('.gallery-status')).toContainText('1 / 2')
+  // 轮播选项在图集中常驻，自动轮播时保持勾选。
+  await expect(page.getByRole('checkbox', { name: '轮播', exact: true })).toBeChecked()
   await page.keyboard.press('ArrowRight')
   await expect(page.locator('.gallery-status')).toContainText('2 / 2')
-  await expect(page.getByRole('button', { name: '恢复轮播', exact: true })).toBeVisible()
-  await page.getByRole('button', { name: '恢复轮播', exact: true }).click()
-  await expect(page.getByRole('button', { name: '恢复轮播', exact: true })).toBeHidden()
+  // 手动翻图取消勾选并停留，重新勾选恢复自动轮播。
+  await expect(page.getByRole('checkbox', { name: '轮播', exact: true })).not.toBeChecked()
+  await page.getByRole('checkbox', { name: '轮播', exact: true }).click()
+  await expect(page.getByRole('checkbox', { name: '轮播', exact: true })).toBeChecked()
   await page.locator('.stage img.gallery-image').click()
   await expect(page.getByRole('button', { name: '继续播放媒体', exact: true })).toBeVisible()
   await page.keyboard.press('ArrowLeft')
@@ -4959,7 +5276,125 @@ test('selects gallery slides by dragging across the progress bar', async () => {
   await page.mouse.up()
 
   await expect(page.locator('.gallery-status')).toContainText('2 / 2')
-  await expect(page.getByRole('button', { name: '恢复轮播', exact: true })).toBeVisible()
+  await expect(page.getByRole('checkbox', { name: '轮播', exact: true })).not.toBeChecked()
+})
+
+test('replays a live slide when its own progress segment is clicked', async () => {
+  await prepareQueue(2, true)
+  await page.getByRole('button', { name: '顺序播放', exact: true }).click()
+  await readyVideo()
+  // Let the live clip get well past the start so a rewind is unambiguous.
+  await expect
+    .poll(() => page.locator('video').evaluate((node) => (node as HTMLVideoElement).currentTime))
+    .toBeGreaterThan(1.5)
+  const bounds = (await page.locator('.gallery-progress').boundingBox())!
+  await page.mouse.click(bounds.x + 4, bounds.y + bounds.height / 2)
+  await expect(page.locator('.gallery-status')).toContainText('1 / 2')
+  // Selecting the active slide changes nothing to remount, so the clip has to
+  // be rewound in place; the still photo must not stay on stage.
+  await expect
+    .poll(() =>
+      page.locator('video').evaluate((node) => {
+        const video = node as HTMLVideoElement
+        return !video.paused && !video.ended && video.currentTime < 1.2
+      })
+    )
+    .toBe(true)
+  await expect(page.locator('video')).not.toHaveClass('live-resting')
+  await expect
+    .poll(() => page.locator('video').evaluate((node) => (node as HTMLVideoElement).currentTime))
+    .toBeGreaterThan(0.6)
+})
+
+test('seeks the live clip to the clicked position inside its progress segment', async () => {
+  await prepareQueue(2, true)
+  await page.getByRole('button', { name: '顺序播放', exact: true }).click()
+  await readyVideo()
+  await page.getByRole('button', { name: '暂停播放', exact: true }).click()
+  const segment = page.locator('.gallery-progress-segment').first()
+  const bounds = (await segment.boundingBox())!
+  const y = bounds.y + bounds.height / 2
+  const videoState = () =>
+    page.locator('video').evaluate((node) => {
+      const video = node as HTMLVideoElement
+      return { time: video.currentTime, duration: video.duration, paused: video.paused }
+    })
+  const nearFraction = async (fraction: number, paused: boolean) => {
+    const state = await videoState()
+    return state.paused === paused && Math.abs(state.time - state.duration * fraction) < (paused ? 0.25 : 1)
+  }
+  // Clicking 60% into the live segment jumps the clip there while paused.
+  await page.mouse.click(bounds.x + bounds.width * 0.6, y)
+  await expect.poll(() => nearFraction(0.6, true)).toBe(true)
+  await expect(page.locator('video')).not.toHaveClass('live-resting')
+  await expect(page.locator('.gallery-status')).toContainText('1 / 2')
+  // Dragging inside the live segment scrubs it instead of changing slides.
+  await page.mouse.move(bounds.x + bounds.width * 0.2, y)
+  await page.mouse.down()
+  await page.mouse.move(bounds.x + bounds.width * 0.8, y, { steps: 5 })
+  await page.mouse.up()
+  await expect.poll(() => nearFraction(0.8, true)).toBe(true)
+  await expect(page.locator('.gallery-status')).toContainText('1 / 2')
+  // Playing from 25%: the clip resumes from the clicked point and keeps playing.
+  await page.mouse.click(bounds.x + bounds.width * 0.25, y)
+  await expect.poll(() => nearFraction(0.25, true)).toBe(true)
+  await page.getByRole('button', { name: '开始播放', exact: true }).click()
+  await expect
+    .poll(async () => {
+      const state = await videoState()
+      return !state.paused && state.time > state.duration * 0.25 + 0.2
+    })
+    .toBe(true)
+  // A click while playing also jumps without freezing on the still photo.
+  await page.mouse.click(bounds.x + bounds.width * 0.5, y)
+  await expect.poll(() => nearFraction(0.5, false)).toBe(true)
+  await expect(page.locator('video')).not.toHaveClass('live-resting')
+  const still = (await page.locator('.gallery-progress-segment').nth(1).boundingBox())!
+  await page.mouse.click(still.x + still.width * 0.5, y)
+  await expect(page.locator('.gallery-status')).toContainText('2 / 2')
+})
+
+test('starts another live slide from its beginning when its progress segment is clicked', async () => {
+  await app.evaluate(() => {
+    ;(globalThis as any).__mylikeGalleryAllLive = true
+  })
+  await prepareQueue(2, true)
+  await page.getByRole('button', { name: '顺序播放', exact: true }).click()
+  await readyVideo()
+  await page.evaluate(() => {
+    ;(window as any).__liveSwitchStart = null
+    document.addEventListener(
+      'playing',
+      (event) => {
+        const video = event.target as HTMLVideoElement
+        if (
+          video.getAttribute('src') === 'https://fixture.douyinvod.com/live-1.mp4' &&
+          (window as any).__liveSwitchStart === null
+        )
+          (window as any).__liveSwitchStart = video.currentTime
+      },
+      true
+    )
+  })
+  const second = page.locator('.gallery-progress-segment').nth(1)
+  const bounds = (await second.boundingBox())!
+  // Click 70% into the other live segment: the switch starts the clip at 0,
+  // not at the pointer's position inside that segment.
+  await page.mouse.click(bounds.x + bounds.width * 0.7, bounds.y + bounds.height / 2)
+  await expect(page.locator('.gallery-status')).toContainText('2 / 2')
+  await expect
+    .poll(() => page.evaluate(() => (window as any).__liveSwitchStart as number | null))
+    .not.toBeNull()
+  expect(await page.evaluate(() => (window as any).__liveSwitchStart as number)).toBeLessThan(0.5)
+  await expect(page.locator('video')).not.toHaveClass('live-resting')
+  await expect
+    .poll(() =>
+      page.locator('video').evaluate((node) => {
+        const video = node as HTMLVideoElement
+        return video.getAttribute('src') === 'https://fixture.douyinvod.com/live-1.mp4' && !video.paused
+      })
+    )
+    .toBe(true)
 })
 
 test('shows gallery playback progress only on the active slide, including after replaying it', async () => {
@@ -4981,7 +5416,7 @@ test('shows gallery playback progress only on the active slide, including after 
     )
   await expect(segments).toHaveCount(4)
   await expect(page.locator('.gallery-music-seek .seek-bar')).toHaveCount(1)
-  await expect(page.locator('.player-shell.is-active .player-main-controls button')).toHaveCount(4)
+  await expect(page.locator('.player-shell.is-active .player-main-controls button')).toHaveCount(5)
   const barWidths = await Promise.all([
     page.locator('.gallery-progress').evaluate((node) => node.getBoundingClientRect().width),
     page.locator('.gallery-music-seek .seek-bar').evaluate((node) => node.getBoundingClientRect().width)
@@ -5022,7 +5457,9 @@ test('shows gallery playback progress only on the active slide, including after 
   expect(
     Math.abs(queuePositionBox!.x + queuePositionBox!.width / 2 - (controlsBox!.x + controlsBox!.width / 2))
   ).toBeLessThan(2)
-  expect(statusBox!.y).toBeLessThan(stageBox!.y + 100)
+  // Page counter sits in the stage's bottom-right corner, clear of the title-bar controls above.
+  expect(statusBox!.y + statusBox!.height).toBeGreaterThan(stageBox!.y + stageBox!.height - 60)
+  expect(statusBox!.y).toBeGreaterThan(stageBox!.y + stageBox!.height / 2)
   expect(statusBox!.x).toBeGreaterThan(stageBox!.x + stageBox!.width / 2)
   expect(
     await page
@@ -5066,7 +5503,7 @@ test('shows gallery playback progress only on the active slide, including after 
 
   await page.getByRole('button', { name: '继续播放媒体', exact: true }).click()
   await expect.poll(async () => (await progressValues())[3]).not.toBe('0%')
-  await page.getByRole('button', { name: '恢复轮播', exact: true }).click()
+  await page.getByRole('checkbox', { name: '轮播', exact: true }).click()
   await expect.poll(async () => (await progressValues())[3]).not.toBe('0%')
   expect(await progressValues()).toEqual(['100%', '100%', '100%', expect.any(String)])
 
@@ -5074,10 +5511,10 @@ test('shows gallery playback progress only on the active slide, including after 
   await expect(page.getByRole('button', { name: '继续播放媒体', exact: true })).toBeVisible()
   await page.getByRole('tab', { name: '第 4 张', exact: true }).click()
   await expect(page.locator('.gallery-status')).toContainText('4 / 4')
-  await expect(page.getByRole('button', { name: '恢复轮播', exact: true })).toBeVisible()
+  await expect(page.getByRole('checkbox', { name: '轮播', exact: true })).not.toBeChecked()
   await expect.poll(progressValues).toEqual(['100%', '100%', '100%', '0%'])
   await page.getByRole('button', { name: '继续播放媒体', exact: true }).click()
-  await page.getByRole('button', { name: '恢复轮播', exact: true }).click()
+  await page.getByRole('checkbox', { name: '轮播', exact: true }).click()
   await expect.poll(async () => (await progressValues())[3]).not.toBe('0%')
   expect(await progressValues()).toEqual(['100%', '100%', '100%', expect.any(String)])
 })
@@ -5106,7 +5543,7 @@ test('shows compact task cards with direct controls and clear errors at small si
   await invoke('theme', { theme: 'light' })
   await app.evaluate(({ BrowserWindow }) => {
     const w = BrowserWindow.getAllWindows().find((w) => w.webContents.getURL().startsWith('mylike://ui/'))!
-    w.setSize(920, 640)
+    w.setSize(800, 640)
     w.webContents.setZoomFactor(1.5)
   })
   await expect
@@ -5137,7 +5574,7 @@ test('shows a concise dashboard with publication years and recent works', async 
   const firstYear = yearChart.locator('.chart-column').first()
   const yearLabel = ((await firstYear.getAttribute('aria-label')) ?? '').match(/^(\d{4}) 年/)?.[1]
   await firstYear.click()
-  await expect(page.getByRole('heading', { name: '喜欢的内容', exact: true })).toBeVisible()
+  await expect(page.getByRole('heading', { name: '喜欢', exact: true })).toBeVisible()
   await expect(page.getByRole('combobox', { name: '年份筛选' })).toContainText(`${yearLabel} 年`)
   await expect(page.locator('.work-card').first()).toBeVisible()
   await page.getByRole('button', { name: '仪表盘', exact: true }).click()
@@ -5145,11 +5582,11 @@ test('shows a concise dashboard with publication years and recent works', async 
   await expect(yearChart).toContainText('按发布月份')
   await expect(yearChart.locator('.chart-column')).toHaveCount(12)
   await yearChart.locator('.chart-column').first().click()
-  await expect(page.getByRole('heading', { name: '喜欢的内容', exact: true })).toBeVisible()
+  await expect(page.getByRole('heading', { name: '喜欢', exact: true })).toBeVisible()
   await expect(page.getByRole('combobox', { name: '年份筛选' })).toContainText(`${yearLabel} 年`)
   await expect(page.getByRole('combobox', { name: '月份筛选' })).toContainText('1 月')
-  await page.getByRole('button', { name: '收藏的内容', exact: true }).click()
-  await expect(page.getByRole('heading', { name: '收藏的内容', exact: true })).toBeVisible()
+  await page.getByRole('button', { name: '收藏', exact: true }).click()
+  await expect(page.getByRole('heading', { name: '收藏', exact: true })).toBeVisible()
 })
 
 test('automatically appends likes, favorites and folder pages without rereading previous pages', async ({}, info) => {
@@ -5170,7 +5607,7 @@ test('automatically appends likes, favorites and folder pages without rereading 
       { source, folderId }
     )
   for (const source of ['likes', 'favorites']) {
-    if (source === 'favorites') await page.getByRole('button', { name: '收藏的内容', exact: true }).click()
+    if (source === 'favorites') await page.getByRole('button', { name: '收藏', exact: true }).click()
     await expect(page.locator('.list-caption')).toContainText('145 条内容')
     await expect(page.getByRole('button', { name: '加载更多内容', exact: true })).toHaveCount(0)
     const initial = (await offsets(source)).filter((offset) => offset === 0).length
@@ -5209,6 +5646,67 @@ test('automatically appends likes, favorites and folder pages without rereading 
   await expect(page.locator('.list-caption')).toContainText('7 条内容')
   await expect(page.locator('.library-load-status')).toHaveText('已显示全部内容')
   expect(await offsets('favorites', '9007199254740993988')).toEqual([0])
+})
+
+test('switches content lists between paged and continuous scroll', async ({}, info) => {
+  test.setTimeout(testTimeout(90000))
+  await prepareScrollableLibrary()
+  const likesOffsets = () =>
+    app.evaluate(() =>
+      ((globalThis as any).__libraryQueries as { source: string; offset: number }[])
+        .filter((row) => row.source === 'likes')
+        .map((row) => row.offset)
+    )
+  await page.getByRole('button', { name: '设置', exact: true }).click()
+  await chooseOption('内容列表浏览方式', '分页')
+  await expect.poll(async () => (await invoke('snapshot')).data.appPreferences.libraryMode).toBe('paged')
+  await app.evaluate(() => {
+    ;(globalThis as any).__libraryQueries.length = 0
+  })
+  await page.getByRole('button', { name: '喜欢', exact: true }).click()
+  await expect(page.locator('.list-caption')).toContainText('145 条内容')
+  // 按发布时间排序时不分页：下方的分页条隐藏，继续以连续滚动加载
+  await expect(page.locator('.library-pagination')).toHaveCount(0)
+  await expect(page.locator('.library-load-status')).toBeVisible()
+  await chooseOption('排序方式', '按点赞量 ↓')
+  await app.evaluate(() => {
+    ;(globalThis as any).__libraryQueries.length = 0
+  })
+  await expect(page.locator('.library-pagination')).toBeVisible()
+  await expect(page.locator('.library-page-numbers button[aria-current="page"]')).toHaveText('1')
+  await expect.poll(likesOffsets).toEqual([0])
+  await expect(page.locator('.library-load-status')).toHaveCount(0)
+  await scrollLibraryToEnd()
+  await page.waitForTimeout(600)
+  expect(await likesOffsets()).toEqual([0])
+  await page.getByRole('button', { name: '下一页', exact: true }).click()
+  await expect(page.locator('.library-page-numbers button[aria-current="page"]')).toHaveText('2')
+  await expect.poll(likesOffsets).toEqual([0, 60])
+  await expect(page.locator('.work-card').first()).toBeVisible()
+  await page.getByRole('button', { name: '下一页', exact: true }).click()
+  await expect(page.locator('.library-page-numbers button[aria-current="page"]')).toHaveText('3')
+  await expect.poll(likesOffsets).toEqual([0, 60, 120])
+  await expect(page.getByRole('button', { name: '下一页', exact: true })).toBeDisabled()
+  const jumpField = page.getByRole('spinbutton', { name: '跳转到页码' })
+  await jumpField.fill('1')
+  await jumpField.press('Enter')
+  await expect(page.locator('.library-page-numbers button[aria-current="page"]')).toHaveText('1')
+  await expect.poll(likesOffsets).toEqual([0, 60, 120, 0])
+  await screenshot(info.outputPath('library-paged.png'))
+  await page.getByRole('button', { name: '设置', exact: true }).click()
+  await chooseOption('内容列表浏览方式', '连续滚动')
+  await expect.poll(async () => (await invoke('snapshot')).data.appPreferences.libraryMode).toBe('scroll')
+  await app.evaluate(() => {
+    ;(globalThis as any).__libraryQueries.length = 0
+  })
+  await page.getByRole('button', { name: '喜欢', exact: true }).click()
+  await expect(page.locator('.list-caption')).toContainText('145 条内容')
+  await expect(page.locator('.library-page-numbers button[aria-current="page"]')).toHaveText('1')
+  await scrollLibraryToEnd()
+  await expect.poll(likesOffsets).toContain(60)
+  await scrollLibraryToEnd()
+  await expect.poll(likesOffsets).toContain(120)
+  await expect(page.locator('.library-load-status')).toHaveText('已显示全部内容')
 })
 
 test('keeps loaded cards after a next-page error and retries only when requested', async ({}, info) => {
@@ -5345,7 +5843,7 @@ test('marks safe title and sidebar drag regions while keeping controls interacti
   await page.keyboard.press('Escape')
   await expect.poll(() => page.evaluate(() => !!document.fullscreenElement)).toBe(false)
   await page.keyboard.press('Escape')
-  await expect(page.getByRole('heading', { name: '喜欢的内容', exact: true })).toBeVisible()
+  await expect(page.getByRole('heading', { name: '喜欢', exact: true })).toBeVisible()
 })
 
 test('reports task history read failures without an empty-state claim and allows an explicit retry', async () => {
@@ -6128,13 +6626,13 @@ for (const outcome of ['overlap', 'terminal-empty']) {
         const win = BrowserWindow.getAllWindows().find((win) =>
           win.webContents.getURL().startsWith('mylike://ui/')
         )!
-        win.setSize(920, 640)
+        win.setSize(800, 640)
         win.webContents.setZoomFactor(1.5)
       })
       await expect
         .poll(() => page.locator('.task-center').evaluate((node) => node.scrollWidth - node.clientWidth))
         .toBeLessThanOrEqual(1)
-      await page.getByRole('button', { name: '喜欢的内容', exact: true }).click()
+      await page.getByRole('button', { name: '喜欢', exact: true }).click()
       await expect(page.getByRole('button', { name: '更新顶部', exact: true })).toBeVisible()
       expect(
         await page.locator('.main-area').evaluate((node) => node.scrollWidth - node.clientWidth)
@@ -6249,10 +6747,10 @@ test('guides a verified empty account to collection and keeps a breathing task i
   await screenshot(info.outputPath('logged-in-empty-dark.png'))
   await page.getByRole('button', { name: '切换主题' }).click()
   await screenshot(info.outputPath('logged-in-empty-light.png'))
-  await page.getByRole('button', { name: '收藏的内容', exact: true }).click()
+  await page.getByRole('button', { name: '收藏', exact: true }).click()
   await expect(page.getByRole('heading', { name: '开始收录收藏', exact: true })).toBeVisible()
   await expect(page.getByRole('button', { name: '开始同步', exact: true })).toBeEnabled()
-  await page.getByRole('button', { name: '喜欢的内容', exact: true }).click()
+  await page.getByRole('button', { name: '喜欢', exact: true }).click()
   await app.evaluate(() => {
     ;(globalThis as any).__mylikeLongCollection = true
     ;(globalThis as any).__mylikeHoldLikesAt = '0'
@@ -6996,7 +7494,7 @@ test('adds liked work to multiple favorite folders through the page SDK and pres
   expect((await invoke('query', { accountId, source: 'likes' })).data.total).toBe(3)
   await page.keyboard.press('Escape')
   await page.getByRole('button', { name: '返回内容库', exact: true }).click()
-  await page.getByRole('button', { name: '收藏的内容', exact: true }).click()
+  await page.getByRole('button', { name: '收藏', exact: true }).click()
   await expect(page.locator('.list-caption')).toContainText('1 条内容')
   await chooseOption('收藏夹筛选', '旅行 · 1')
   await expect(page.locator('.list-caption')).toContainText('1 条内容')
@@ -7030,7 +7528,7 @@ test('keeps a favorite local while cloud writeback is disabled and pushes it on 
 
   await invoke('appPreferences', { preferences: { syncFavoritesToCloud: true } })
   await page.getByRole('button', { name: '返回内容库', exact: true }).click()
-  await page.getByRole('button', { name: '收藏的内容', exact: true }).click()
+  await page.getByRole('button', { name: '收藏', exact: true }).click()
   await page.getByRole('button', { name: /写回云端/ }).click()
   const writeback = page.getByRole('dialog', { name: '选择写回范围' })
   await writeback.getByRole('button', { name: '全选', exact: true }).click()
@@ -7093,7 +7591,7 @@ test('creates private favorite folders, protects modal inputs and persists a cus
   ).toEqual(['favoriteFolderCreate', 'favoriteAdd', 'favoriteFolderAdd'])
   await invoke('appPreferences', { preferences: { syncFavoritesToCloud: true } })
   await page.getByRole('button', { name: '返回内容库', exact: true }).click()
-  await page.getByRole('button', { name: '收藏的内容', exact: true }).click()
+  await page.getByRole('button', { name: '收藏', exact: true }).click()
   await page.getByRole('button', { name: /写回云端/ }).click()
   const writeback = page.getByRole('dialog', { name: '选择写回范围' })
   // The folder was created in the cloud and the work was written there directly,
@@ -7228,7 +7726,7 @@ test('finishes empty favorite folders with null or omitted terminal arrays after
   await app.evaluate(() => {
     ;(globalThis as any).__favoriteNullTerminals = true
   })
-  await page.getByRole('button', { name: '收藏的内容', exact: true }).click()
+  await page.getByRole('button', { name: '收藏', exact: true }).click()
   await page.getByRole('button', { name: '向下采集', exact: true }).click()
   await expect
     .poll(async () => (await invoke('snapshot')).data.favorites, { timeout: 60000 })
@@ -7460,7 +7958,7 @@ async function prepareCollectedQueue(count = 3) {
     if (index + 1 < count) await page.getByRole('button', { name: '下一条', exact: true }).click()
   }
   await page.getByRole('button', { name: '返回内容库', exact: true }).click()
-  await page.getByRole('button', { name: '收藏的内容', exact: true }).click()
+  await page.getByRole('button', { name: '收藏', exact: true }).click()
   await expect(page.locator('.list-caption')).toContainText(`${count} 条内容`)
   await app.evaluate(() => {
     ;(globalThis as any).__favoriteWrites = []
@@ -7657,7 +8155,7 @@ test('defers a malformed favorite folder, completes other folders and retries on
   await app.evaluate(() => {
     ;(globalThis as any).__favoriteBrokenFolder = true
   })
-  await page.getByRole('button', { name: '收藏的内容', exact: true }).click()
+  await page.getByRole('button', { name: '收藏', exact: true }).click()
   await page.getByRole('button', { name: '向下采集', exact: true }).click()
   await expect
     .poll(async () => (await invoke('snapshot')).data.favorites, { timeout: 70000 })
@@ -7735,7 +8233,7 @@ test('updates head favorites from the UI while preserving a paused folder cursor
     ;(globalThis as any).__favoriteHeadNew = true
   })
   const before = (await invoke('snapshot')).data.favorites
-  await page.getByRole('button', { name: '收藏的内容', exact: true }).click()
+  await page.getByRole('button', { name: '收藏', exact: true }).click()
   await page.getByRole('button', { name: '更新顶部', exact: true }).click()
   await expect
     .poll(async () => (await invoke('snapshot')).data.favoritesUpdate, { timeout: 20000 })

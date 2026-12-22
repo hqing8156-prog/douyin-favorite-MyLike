@@ -7,7 +7,9 @@ import { AppError } from './errors'
 import { metadataBytes } from './storage/usage'
 
 export class DataMaintenance {
-  async info(backupFolder: string): Promise<Omit<DataInfo, 'coverCacheBytes' | 'mediaCache'>> {
+  async info(
+    backupFolder: string
+  ): Promise<Omit<DataInfo, 'coverCacheBytes' | 'mediaCache' | 'unfillableLikes'>> {
     const folder = app.getPath('userData')
     const size = async (file: string) => {
       try {
@@ -46,7 +48,9 @@ export class DataMaintenance {
       throw new AppError('OPEN_FOLDER_FAILED', '无法打开数据目录，请稍后重试。')
     return null
   }
-  async openLog(name: 'cover-refresh' | 'duration-refresh' | 'author-id-refresh'): Promise<null> {
+  async openLog(
+    name: 'cover-refresh' | 'duration-refresh' | 'author-id-refresh' | 'like-order' | 'unavailable-refresh'
+  ): Promise<null> {
     const folder = join(app.getPath('userData'), 'logs')
     await mkdir(folder, { recursive: true })
     const file = join(folder, `${name}.log`)

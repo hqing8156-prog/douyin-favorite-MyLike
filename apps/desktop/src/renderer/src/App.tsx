@@ -5,6 +5,8 @@ import { Copy, Minus, PanelLeftOpen, Square, X } from 'lucide-react'
 import {
   MAX_BATCH_SIZE,
   type Diagnostics,
+  type Filter,
+  type QueueMode,
   type SenseVoiceDownloadProgress,
   type Snapshot,
   type UpdateDownloadProgress,
@@ -16,6 +18,7 @@ import { call, CommandError, type Tab } from './api'
 import type { ExportTaskState } from './export-task'
 import { Sidebar } from './Sidebar'
 import { LibraryView } from './LibraryView'
+import { CabinetsPage } from './CabinetsPage'
 import { LibrarySearch } from './LibrarySearch'
 import { ConnectionPanel } from './ConnectionPanel'
 import { SettingsPanel } from './SettingsPanel'
@@ -41,6 +44,9 @@ export function App() {
   const [windowMaximized, setWindowMaximized] = useState(false)
   const [tab, setTab] = useState<Tab>('library')
   const [settingsSearch, setSettingsSearch] = useState('')
+  const [cabinetHeaderHost, setCabinetHeaderHost] = useState<HTMLDivElement | null>(null)
+  const cabinetHeaderRef = useCallback((node: HTMLDivElement | null) => setCabinetHeaderHost(node), [])
+  const [cabinetResetToken, setCabinetResetToken] = useState(0)
   const [folderId, setFolderId] = useState<string | null>(null)
   const [revision, setRevision] = useState(0)
   const [operation, setOperation] = useState('')
@@ -85,6 +91,8 @@ export function App() {
     accountId: string
     fromFolderId: string
     ids: string[]
+    scopeFolderIds?: string[]
+    clear?: () => void
   } | null>(null)
   const [addFavoriteTarget, setAddFavoriteTarget] = useState<{
     accountId: string
@@ -95,6 +103,7 @@ export function App() {
     ids: string[]
     source: 'likes' | 'favorites'
     mode: 'single' | 'batch'
+    clear?: () => void
   } | null>(null)
   const snapshotSequence = useRef(0)
   const dataKey = useRef('')
@@ -109,18 +118,22 @@ export function App() {
     tab === 'dashboard' && (!playback.view || presentation.leaving)
   )
   const preferences = usePlaybackPreferences(snapshot?.playbackPreferences, setError)
+  const libraryMode = snapshot?.appPreferences.libraryMode ?? 'scroll'
   const likesLibrary = useLibrary(
     accountId,
     (!playback.view || presentation.leaving) && tab === 'library',
     revision,
-    setError
+    setError,
+    undefined,
+    libraryMode
   )
   const favoritesLibrary = useLibrary(
     accountId,
     (!playback.view || presentation.leaving) && tab === 'favorites',
     revision,
     setError,
-    { source: 'favorites', folderId }
+    { source: 'favorites', folderId },
+    libraryMode
   )
   const favoriteFolders = useFavoriteFolders(accountId, revision, setError)
   useEffect(
@@ -364,7 +377,7 @@ export function App() {
       call(window.mylike.invoke('collectionAction', { accountId, source: 'likes', action: 'down' }))
     )
   const back = presentation.exit
-  const startQueue = (mode: 'sequence' | 'shuffle', work?: Work) => {
+  const startQueue = (mode: QueueMode, work?: Work) => {
     presentation.rememberFocus()
     void perform('准备播放队列', () =>
       playback.start(
@@ -373,6 +386,7 @@ export function App() {
               type: 'ids',
               ids: [...library.selection.ids],
               sort: library.sort,
+              direction: library.direction,
               source: tab === 'favorites' ? 'favorites' : 'likes'
             }
           : { type: 'filter', filter: library.filter },
@@ -380,6 +394,10 @@ export function App() {
         work?.id
       )
     )
+  }
+  const startQueueFromFilter = (filter: Filter, mode: QueueMode, work?: Work) => {
+    presentation.rememberFocus()
+    void perform('准备播放队列', () => playback.start({ type: 'filter', filter }, mode, work?.id))
   }
   const startExport = async (options: {
     title: string
@@ -580,22 +598,21 @@ export function App() {
       totalBytes: null
     })
   }
-  const downloadSelectedWorks = () => {
-    if (!accountId || !library.selection.ids.size || exportActive) return
-    const ids = [...library.selection.ids]
+  const exportSelectedWorks = (ids: string[]) => {
+    if (!accountId || !ids.length || exportActive) return
     void startExport({ title: '导出所选内容', ids }).catch((e) =>
       setError(e instanceof Error ? e.message : '导出失败。')
     )
   }
-  const downloadFavoriteFolder = () => {
-    if (!accountId || !folderId || exportActive) return
-    const folderTitle = favoriteFolders.folders.find((folder) => folder.id === folderId)?.title ?? '收藏夹'
+  const downloadSelectedWorks = () => exportSelectedWorks([...library.selection.ids])
+  const downloadFilter = (filter: Filter, folderTitle: string, kind: '收藏夹' | '抽屉') => {
+    if (!accountId || exportActive) return
     void (async () => {
       setError('')
       try {
         const ids = await call(
           window.mylike.invoke('matchingIds', {
-            ...favoritesLibrary.filter,
+            ...filter,
             search: '',
             mediaType: 'all',
             durationGreaterThanMs: null,
@@ -604,13 +621,13 @@ export function App() {
           })
         )
         if (!ids.length) {
-          setNotice('该收藏夹中没有可导出的作品。')
+          setNotice(`该${kind}中没有可导出的作品。`)
           return
         }
         if (ids.length > MAX_BATCH_SIZE)
-          throw new Error(`收藏夹有 ${ids.length} 条作品，单次最多导出 ${MAX_BATCH_SIZE} 条。`)
+          throw new Error(`${kind}有 ${ids.length} 条作品，单次最多导出 ${MAX_BATCH_SIZE} 条。`)
         await startExport({
-          title: `下载收藏夹「${folderTitle}」`,
+          title: `下载${kind}「${folderTitle}」`,
           ids,
           folder: folderTitle,
           galleryLayout: 'flat'
@@ -620,13 +637,26 @@ export function App() {
       }
     })()
   }
+  const downloadFavoriteFolder = () => {
+    if (!accountId || !folderId || exportActive) return
+    const folderTitle = favoriteFolders.folders.find((folder) => folder.id === folderId)?.title ?? '收藏夹'
+    downloadFilter(favoritesLibrary.filter, folderTitle, '收藏夹')
+  }
   const startFromDashboard = (work?: Work) => {
     presentation.rememberFocus()
     void perform('准备播放队列', () =>
       playback.start(
         {
           type: 'filter',
-          filter: { search: '', mediaType: 'all', year: null, month: null, sort: 'published', source: 'all' }
+          filter: {
+            search: '',
+            mediaType: 'all',
+            year: null,
+            month: null,
+            sort: 'published',
+            direction: 'desc',
+            source: 'all'
+          }
         },
         work ? 'sequence' : 'shuffle',
         work?.id
@@ -697,7 +727,10 @@ export function App() {
         <Sidebar
           snapshot={snapshot}
           tab={tab}
-          setTab={setTab}
+          setTab={(value) => {
+            if (value === 'cabinets') setCabinetResetToken((n) => n + 1)
+            setTab(value)
+          }}
           back={back}
           busy={busy}
           account={account}
@@ -728,19 +761,24 @@ export function App() {
           <span className="window-drag-space" />
         </div>
         <header className="page-header">
-          <h1>
-            {
+          {tab === 'cabinets' ? (
+            <div className="cabinet-header-host" ref={cabinetHeaderRef} />
+          ) : (
+            <h1>
               {
-                dashboard: '仪表盘',
-                library: '喜欢的内容',
-                favorites: '收藏的内容',
-                tasks: '连接与任务',
-                settings: '应用设置',
-                faq: '常见问题',
-                guide: '使用教程'
-              }[tab]
-            }
-          </h1>
+                {
+                  dashboard: '仪表盘',
+                  library: '喜欢',
+                  favorites: '收藏',
+                  cabinets: '收藏柜',
+                  tasks: '连接与任务',
+                  settings: '应用设置',
+                  faq: '常见问题',
+                  guide: '使用教程'
+                }[tab]
+              }
+            </h1>
+          )}
           {(tab === 'library' || tab === 'favorites') && (
             <LibrarySearch value={library.search} change={library.setSearch} />
           )}
@@ -907,7 +945,8 @@ export function App() {
                   accountId,
                   ids: [...library.selection.ids],
                   mode: 'batch',
-                  source: tab === 'favorites' ? 'favorites' : 'likes'
+                  source: tab === 'favorites' ? 'favorites' : 'likes',
+                  clear: library.selection.clear
                 })
             }}
             remove={() => {
@@ -923,7 +962,8 @@ export function App() {
                     setMoveTarget({
                       accountId,
                       fromFolderId: folderId,
-                      ids: [...library.selection.ids]
+                      ids: [...library.selection.ids],
+                      clear: library.selection.clear
                     })
                   }
                 : undefined
@@ -955,6 +995,79 @@ export function App() {
                 )
               })
             }}
+          />
+        )}
+        {tab === 'cabinets' && (
+          <CabinetsPage
+            accountId={accountId}
+            folders={favoriteFolders.folders}
+            revision={revision}
+            busy={busy}
+            error={error}
+            perform={perform}
+            notice={setNotice}
+            onError={setError}
+            headerHost={cabinetHeaderHost}
+            resetToken={cabinetResetToken}
+            drawerImport={snapshot?.drawerImport ?? null}
+            cancelDrawerImport={() =>
+              accountId &&
+              void perform('停止导入合集', () =>
+                call(window.mylike.invoke('favoriteDrawerImportCancel', { accountId }))
+              )
+            }
+            retryDrawerImport={(mixIds) =>
+              accountId &&
+              void perform('重试失败合集', () =>
+                call(
+                  window.mylike.invoke('favoriteDrawerImportBatch', {
+                    accountId,
+                    mixIds,
+                    retry: true
+                  })
+                )
+              )
+            }
+            dismissDrawerImport={() =>
+              accountId &&
+              void perform('关闭导入提示', () =>
+                call(window.mylike.invoke('favoriteDrawerImportDismiss', { accountId }))
+              )
+            }
+            resume={snapshot?.playback && !snapshot.playback.completed ? snapshot.playback : null}
+            continuePlayback={resumePlayback}
+            dismissPlayback={() =>
+              snapshot?.playback &&
+              void perform('结束上次播放', () =>
+                call(
+                  window.mylike.invoke('queueDismiss', {
+                    accountId: snapshot.playback!.accountId,
+                    queueId: snapshot.playback!.queueId,
+                    revision: snapshot.playback!.revision
+                  })
+                )
+              )
+            }
+            openFolder={(id) => {
+              setFolderId(id)
+              setTab('favorites')
+            }}
+            playFilter={startQueueFromFilter}
+            onDownloadFilter={(filter, title) => downloadFilter(filter, title, '抽屉')}
+            downloadDisabled={exportActive}
+            onExportSelected={exportSelectedWorks}
+            onMoveToFolder={(fromFolderId, workIds, clear, scopeFolderIds) => {
+              if (!accountId || !workIds.length) return
+              setError('')
+              setMoveTarget({ accountId, fromFolderId, ids: workIds, scopeFolderIds, clear })
+            }}
+            onUnlike={(workIds, clear) => {
+              if (!accountId || !workIds.length) return
+              setError('')
+              setUnlikeTarget({ accountId, ids: workIds, source: 'favorites', mode: 'batch', clear })
+            }}
+            copyAuthor={copyAuthor}
+            openAuthor={openAuthor}
           />
         )}
         {tab === 'tasks' && (
@@ -1044,6 +1157,7 @@ export function App() {
             queue={playback.view.queue}
             side={preferences.value.queuePanelSide}
             jump={(index) => queueJump.current(index)}
+            setMode={(mode) => void playback.setMode(mode)}
             close={() => setQueueOpen(false)}
           />
         )}
@@ -1076,7 +1190,7 @@ export function App() {
                     mode: unlikeTarget.mode
                   })
                 )
-                library.selection.clear()
+                unlikeTarget.clear?.() ?? library.selection.clear()
                 setUnlikeTarget(null)
                 if (!playback.view) setTab('tasks')
               }
@@ -1105,6 +1219,7 @@ export function App() {
           workIds={moveTarget.ids}
           folders={favoriteFolders.folders}
           currentFolderId={moveTarget.fromFolderId}
+          scopeFolderIds={moveTarget.scopeFolderIds}
           workCount={moveTarget.ids.length}
           busy={!!operation}
           error={error}
@@ -1120,7 +1235,7 @@ export function App() {
                   workIds: moveTarget.ids
                 })
               )
-              favoritesLibrary.selection.clear()
+              moveTarget.clear?.() ?? favoritesLibrary.selection.clear()
               setMoveTarget(null)
               const added = result.addedFolderTitles.length
                 ? `加入：${result.addedFolderTitles.map((title) => `“${title}”`).join('、')}。`

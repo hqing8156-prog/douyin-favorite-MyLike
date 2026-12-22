@@ -35,7 +35,9 @@ export function responseSummary(
           ? data.danmaku_list
           : operation === 'folders'
             ? data.collects_list
-            : data.aweme_list
+            : operation === 'mixList'
+              ? data.mix_infos
+              : data.aweme_list
     const fieldType = (value: unknown) =>
       value === undefined
         ? '缺失'
@@ -44,8 +46,8 @@ export function responseSummary(
           : Array.isArray(value)
             ? `数组(${value.length})`
             : typeof value
-    const shape = ['favorites', 'folders', 'folderItems'].includes(operation ?? '')
-      ? `${operation === 'folders' ? 'collects_list' : 'aweme_list'}=${fieldType(items)}；has_more=${[0, 1, false, true, '0', '1'].includes(data.has_more) ? String(data.has_more) : fieldType(data.has_more)}；status_code=${String(data.status_code) === '0' ? '0' : fieldType(data.status_code)}`
+    const shape = ['favorites', 'folders', 'folderItems', 'mixList', 'mixItems'].includes(operation ?? '')
+      ? `${operation === 'folders' ? 'collects_list' : operation === 'mixList' ? 'mix_infos' : 'aweme_list'}=${fieldType(items)}；has_more=${[0, 1, false, true, '0', '1'].includes(data.has_more) ? String(data.has_more) : fieldType(data.has_more)}；status_code=${String(data.status_code) === '0' ? '0' : fieldType(data.status_code)}`
       : undefined
     try {
       assertBusinessResponse(data, { operation: operation as Operation | undefined })
@@ -59,7 +61,7 @@ export function responseSummary(
     }
     if (
       items == null &&
-      ['favorites', 'folders', 'folderItems'].includes(operation ?? '') &&
+      ['favorites', 'folders', 'folderItems', 'mixList', 'mixItems'].includes(operation ?? '') &&
       String(data.status_code) === '0' &&
       [0, false, '0'].includes(data.has_more)
     )

@@ -37,7 +37,12 @@ export function PreparedVideo({ element, videoRef, volume, speed, ...props }: Pr
     }
     if (!element) return
     const listeners = Object.entries(events).map(([event, prop]) => {
-      const listener = () => latest.current[prop]?.({ currentTarget: element })
+      // Pass the native event through: handlers read currentTarget, target and
+      // detail, and the synthetic-event fields they do not touch are unused.
+      const listener = (nativeEvent: Event) => {
+        const handler = latest.current[prop] as unknown as ((event: Event) => void) | undefined
+        handler?.(nativeEvent)
+      }
       element.addEventListener(event, listener)
       return () => element.removeEventListener(event, listener)
     })

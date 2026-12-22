@@ -1,5 +1,6 @@
-/* Reading view for text works: the article body fills the stage and scrolls
-   like the web reader, while the player chrome stays outside it. */
+/* Reading view for text works: the article sits on a paper sheet over the
+   stage backdrop and scrolls like the web reader, while the player chrome
+   stays outside it. */
 .article-view {
   position: absolute;
   inset: 0;
@@ -7,12 +8,17 @@
   overflow-y: auto;
   overscroll-behavior: contain;
   scrollbar-gutter: stable;
-  background: var(--player-bg);
-  padding: 52px 32px 56px;
+  background: var(--reader-bg);
+  padding: 56px 32px 88px;
 }
 .article-sheet {
-  width: min(760px, 100%);
+  width: min(840px, 100%);
   margin: 0 auto;
+  padding: 52px 64px 60px;
+  border: 1px solid var(--reader-sheet-line);
+  border-radius: 18px;
+  background: var(--reader-sheet);
+  box-shadow: var(--reader-sheet-shadow);
   /* Pinch / Ctrl+wheel zoom enlarges the article text; the view keeps scrolling. */
   zoom: var(--stage-zoom, 1);
 }
@@ -152,7 +158,11 @@
 }
 @media (max-width: 720px) {
   .article-view {
-    padding: 44px 18px 32px;
+    padding: 28px 12px 80px;
+  }
+  .article-sheet {
+    padding: 30px 22px 36px;
+    border-radius: 14px;
   }
   .article-head h1 {
     font-size: 24px;

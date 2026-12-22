@@ -52,7 +52,11 @@ test('opens the same library in released v2.0.2 and the new package, preserving 
             null
           )
           db.prepare('INSERT INTO account_items VALUES(?,?,?,?)').run(accountId, id, Date.now(), 1)
-          db.prepare('INSERT INTO saved_items VALUES(?,?,?)').run(accountId, id, Date.now())
+          db.prepare('INSERT INTO saved_items(accountId,workId,firstSeen) VALUES(?,?,?)').run(
+            accountId,
+            id,
+            Date.now()
+          )
         }
         db.prepare('INSERT INTO saved_folders VALUES(?,?,?,?,?)').run(
           accountId,

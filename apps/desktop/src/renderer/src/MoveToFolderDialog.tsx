@@ -21,6 +21,7 @@ export function MoveToFolderDialog({
   workIds,
   folders,
   currentFolderId,
+  scopeFolderIds,
   addOnly = false,
   workCount,
   busy,
@@ -32,6 +33,11 @@ export function MoveToFolderDialog({
   workIds: string[]
   folders: FavoriteFolder[]
   currentFolderId: string
+  /**
+   * Every folder the current view draws from (a drawer's own folder plus its
+   * children). They are excluded as targets and moved out together.
+   */
+  scopeFolderIds?: string[]
   addOnly?: boolean
   workCount: number
   busy: boolean
@@ -55,13 +61,18 @@ export function MoveToFolderDialog({
   const [createError, setCreateError] = useState('')
   const [creatingFolder, setCreatingFolder] = useState(false)
   const [createdFolders, setCreatedFolders] = useState<FavoriteFolder[]>([])
+  const excludedIds = useMemo(
+    () => [...new Set(scopeFolderIds?.length ? scopeFolderIds : [currentFolderId])],
+    [scopeFolderIds, currentFolderId]
+  )
+  const excludedSet = useMemo(() => new Set(excludedIds), [excludedIds])
   const targets = useMemo(
     () =>
       [
         ...createdFolders,
         ...folders.filter((folder) => !createdFolders.some((created) => created.id === folder.id))
-      ].filter((folder) => addOnly || folder.id !== currentFolderId),
-    [folders, currentFolderId, addOnly, createdFolders]
+      ].filter((folder) => addOnly || !excludedSet.has(folder.id)),
+    [folders, addOnly, createdFolders, excludedSet]
   )
   const sortedTargets = useMemo(
     () => sortFavoriteFoldersForSelection(targets, folderVisits, existingCounts),
@@ -127,9 +138,14 @@ export function MoveToFolderDialog({
       .map((folder) => folder.id)
     const removeFolderIds = addOnly
       ? []
-      : targets
-          .filter((folder) => !selectedIds.includes(folder.id) && (existingCounts[folder.id] ?? 0) > 0)
-          .map((folder) => folder.id)
+      : [
+          ...new Set([
+            ...targets
+              .filter((folder) => !selectedIds.includes(folder.id) && (existingCounts[folder.id] ?? 0) > 0)
+              .map((folder) => folder.id),
+            ...excludedIds.filter((id) => id !== currentFolderId && !addFolderIds.includes(id))
+          ])
+        ]
     setSubmitting(true)
     try {
       await confirm(addFolderIds, removeFolderIds)

@@ -224,10 +224,24 @@ export class UnlikeStore {
               )
             const row = this.db
               .prepare(
-                `SELECT w.title FROM works w JOIN ${table} a ON a.workId=w.id WHERE a.accountId=? AND w.id=?`
+                `SELECT w.title FROM works w JOIN ${table} a ON a.workId=w.id WHERE a.accountId=? AND w.id=?${
+                  source === 'favorites' ? " AND a.origin='favorite'" : ''
+                }`
               )
               .get(input.accountId, id)
-            if (!row) throw new AppError('WORK_NOT_FOUND', '部分作品已不在当前本地列表，请刷新选择。')
+            if (!row) {
+              const imported =
+                source === 'favorites' &&
+                this.db
+                  .prepare('SELECT 1 FROM saved_items WHERE accountId=? AND workId=?')
+                  .get(input.accountId, id)
+              throw new AppError(
+                'WORK_NOT_FOUND',
+                imported
+                  ? '所选作品是从合集导入的，并没有收藏到抖音，无法取消收藏。'
+                  : '部分作品已不在当前本地列表，请刷新选择。'
+              )
+            }
             return { id, title: String(row.title) }
           })
           const now = Date.now()
@@ -287,7 +301,11 @@ export class UnlikeStore {
             throw new AppError('IDENTITY_MISMATCH', '操作账号身份已变化。')
           if (
             !this.db
-              .prepare(`SELECT 1 FROM ${table} WHERE accountId=? AND workId=?`)
+              .prepare(
+                `SELECT 1 FROM ${table} WHERE accountId=? AND workId=?${
+                  task.source === 'favorites' ? " AND origin='favorite'" : ''
+                }`
+              )
               .get(input.accountId, input.workId)
           )
             throw new AppError('WORK_NOT_FOUND', '作品已从本地列表移除，未发送请求。')

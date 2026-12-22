@@ -46,7 +46,7 @@ function setup(collected = false) {
   })
   const queue = store.call('queueCreate', {
     accountId: 'a',
-    source: { type: 'ids', ids: [work.id, '2'], sort: 'published' },
+    source: { type: 'ids', ids: [work.id, '2'], sort: 'published', direction: 'desc' },
     mode: 'sequence',
     startWorkId: work.id
   })
@@ -234,7 +234,7 @@ it('opens the favorite editor locally without a verified cloud identity when wri
   } as any)
   const queue = store.call('queueCreate', {
     accountId: 'local',
-    source: { type: 'ids', ids: [work.id], sort: 'published' },
+    source: { type: 'ids', ids: [work.id], sort: 'published', direction: 'desc' },
     mode: 'sequence',
     startWorkId: work.id
   })
@@ -1048,6 +1048,7 @@ it('removes selected works from a cloud folder while keeping the default favorit
       year: null,
       month: null,
       sort: 'published',
+      direction: 'desc',
       offset: 0,
       limit: 60
     }).total
@@ -1501,4 +1502,546 @@ it('preserves confirmed folder membership if a paused older synchronization late
   store.call('favoritesUpdate', { accountId: 'a', taskId: 'sync', status: 'running', reason: null })
   save([])
   expect(store.call('favoriteFolders', { accountId: 'a' })).toMatchObject([{ id: '8', localCount: 1 }])
+})
+it('removes works from a drawer local container without a cloud request', async () => {
+  const { service, store, writes } = setup(true)
+  const drawer = store.call('favoriteDrawerCreate', {
+    accountId: 'a',
+    remoteId: 'remote-a',
+    title: '功能性训练',
+    folderId: null
+  })
+  const drawerFolder = {
+    id: drawer.id,
+    title: drawer.title,
+    remoteId: null,
+    localOnly: true,
+    managedLocally: true,
+    remoteCount: 0,
+    localCount: 0,
+    private: true
+  }
+  store.call('favoriteConfirm', {
+    accountId: 'a',
+    remoteId: 'remote-a',
+    work,
+    folder: drawerFolder
+  })
+  expect(store.call('favoriteDrawers', { accountId: 'a' })[0]).toMatchObject({ ownCount: 1 })
+
+  const result = await service.removeFromFolder('a', drawer.id, [work.id])
+
+  expect(result).toEqual({ folderId: drawer.id, folderTitle: drawer.title, removed: 1 })
+  expect(writes()).toHaveLength(0)
+  expect(store.call('favoriteDrawers', { accountId: 'a' })[0]).toMatchObject({ ownCount: 0 })
+})
+
+it('moves works out of a drawer local container into another folder', async () => {
+  const { service, store, writes } = setup(true)
+  store.call('favoriteRememberFolder', {
+    accountId: 'a',
+    remoteId: 'remote-a',
+    folder: { id: '9007199254740993999', title: '旅行', remoteCount: 2, localCount: 0 }
+  })
+  const drawer = store.call('favoriteDrawerCreate', {
+    accountId: 'a',
+    remoteId: 'remote-a',
+    title: '功能性训练',
+    folderId: null
+  })
+  const drawerFolder = {
+    id: drawer.id,
+    title: drawer.title,
+    remoteId: null,
+    localOnly: true,
+    managedLocally: true,
+    remoteCount: 0,
+    localCount: 0,
+    private: true
+  }
+  store.call('favoriteConfirm', {
+    accountId: 'a',
+    remoteId: 'remote-a',
+    work,
+    folder: drawerFolder
+  })
+
+  const result = await service.updateFolderMemberships('a', drawer.id, ['9007199254740993999'], [], [work.id])
+
+  expect(result).toMatchObject({
+    fromFolderTitle: drawer.title,
+    addedFolderTitles: ['旅行'],
+    removedFolderTitles: [drawer.title],
+    updated: 1,
+    cloudSync: false
+  })
+  expect(writes()).toHaveLength(0)
+  expect(store.call('favoriteDrawers', { accountId: 'a' })[0]).toMatchObject({ ownCount: 0 })
+  expect(store.call('favoriteFolderWorkIds', { accountId: 'a', folderId: '9007199254740993999' })).toContain(
+    work.id
+  )
+})
+
+it('imports a collection link page by page into a new local drawer', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'mylike-favorite-actions-'))
+  roots.push(root)
+  const store = new Store(join(root, 'db.sqlite'))
+  stores.push(store)
+  store.call('createAccount', { id: 'a', name: 'a' })
+  store.call('bindAccount', { accountId: 'a', remoteId: 'remote-a', nickname: 'a', avatarUrl: null })
+  const calls: { operation: Operation; parameters: Record<string, string> }[] = []
+  const pages: Record<string, object> = {
+    '0': {
+      status_code: 0,
+      has_more: 1,
+      cursor: '20',
+      mix_info: { mix_id: '7300000000000000001', mix_name: '健身合集', author: { nickname: '作者甲' } },
+      aweme_list: [{ aweme_id: '9000000000000000001', desc: '合集第一集', author: { nickname: '作者甲' } }]
+    },
+    '20': {
+      status_code: 0,
+      has_more: 0,
+      cursor: '40',
+      aweme_list: [{ aweme_id: '9000000000000000002', desc: '合集第二集', author: { nickname: '作者甲' } }]
+    }
+  }
+  const progress: { phase: string; page: number; imported: number }[] = []
+  const shortFailure = (async () => {
+    throw new Error('short links must not hit the network in this fixture')
+  }) as typeof fetch
+  const service = new FavoriteActions(
+    { call: async (method: any, input: any) => store.call(method, input) } as Database,
+    {
+      request: async (_account: string, operation: Operation, parameters: Record<string, string> = {}) => {
+        calls.push({ operation, parameters })
+        if (operation === 'mixItems') return pages[parameters.cursor ?? ''] ?? { status_code: 0 }
+        return { status_code: 0 }
+      }
+    } as any,
+    async (_id, action) => action(() => {}),
+    async (_id, check) => {
+      check()
+      return { ...store.call('accounts', undefined)[0]!, remoteId: 'remote-a' }
+    },
+    () => {},
+    (action) => action(),
+    shortFailure
+  )
+  const result = await service.importDrawerFromLink(
+    'a',
+    '看看这个合集 https://www.douyin.com/collection/7300000000000000001 复制打开抖音',
+    null,
+    {
+      onProgress: (value) => progress.push({ phase: value.phase, page: value.page, imported: value.imported })
+    }
+  )
+  expect(result).toMatchObject({
+    cancelled: false,
+    mixId: '7300000000000000001',
+    mixTitle: '健身合集',
+    added: 2,
+    skipped: 0,
+    pages: 2
+  })
+  expect(result.drawer).toMatchObject({ title: '健身合集', totalCount: 2, ownCount: 2 })
+  expect(calls.map(({ operation, parameters }) => [operation, parameters.cursor])).toEqual([
+    ['mixItems', '0'],
+    ['mixItems', '20']
+  ])
+  expect(progress.at(-1)).toEqual({ phase: 'importing', page: 2, imported: 2 })
+  expect(store.call('favoriteDrawers', { accountId: 'a' })).toHaveLength(1)
+
+  const badLink = await service
+    .importDrawerFromLink('a', 'https://www.douyin.com/user/self?showTab=favorite_collection', null)
+    .catch((error) => error)
+  expect(badLink).toMatchObject({ code: 'INVALID_INPUT' })
+  expect(store.call('favoriteDrawers', { accountId: 'a' })).toHaveLength(1)
+})
+it('stops a collection import when the caller cancels and keeps the imported pages', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'mylike-favorite-actions-'))
+  roots.push(root)
+  const store = new Store(join(root, 'db.sqlite'))
+  stores.push(store)
+  store.call('createAccount', { id: 'a', name: 'a' })
+  store.call('bindAccount', { accountId: 'a', remoteId: 'remote-a', nickname: 'a', avatarUrl: null })
+  let cancelled = false
+  const pages: Record<string, object> = {
+    '0': {
+      status_code: 0,
+      has_more: 1,
+      cursor: '20',
+      mix_info: { mix_id: '7300000000000000001', mix_name: '健身合集' },
+      aweme_list: [{ aweme_id: '9000000000000000001', desc: '第一集', author: { nickname: '作者' } }]
+    },
+    '20': {
+      status_code: 0,
+      has_more: 0,
+      cursor: '40',
+      aweme_list: [{ aweme_id: '9000000000000000002', desc: '第二集', author: { nickname: '作者' } }]
+    }
+  }
+  const service = new FavoriteActions(
+    { call: async (method: any, input: any) => store.call(method, input) } as Database,
+    {
+      request: async (_account: string, operation: Operation, parameters: Record<string, string> = {}) => {
+        if (operation === 'mixItems') {
+          const page = pages[parameters.cursor ?? ''] ?? { status_code: 0 }
+          // Cancel arrives while the second page is being fetched.
+          if (parameters.cursor === '20') cancelled = true
+          return page
+        }
+        return { status_code: 0 }
+      }
+    } as any,
+    async (_id, action) => action(() => {}),
+    async (_id, check) => {
+      check()
+      return { ...store.call('accounts', undefined)[0]!, remoteId: 'remote-a' }
+    },
+    () => {},
+    (action) => action()
+  )
+  const result = await service.importDrawerFromLink(
+    'a',
+    'https://www.douyin.com/collection/7300000000000000001',
+    null,
+    {
+      check: () => {
+        if (cancelled) throw new AppError('CANCELLED', '已停止导入合集。')
+      }
+    }
+  )
+  expect(result).toMatchObject({ cancelled: true, added: 1, pages: 1 })
+  expect(result.drawer).toMatchObject({ title: '健身合集', totalCount: 1 })
+  expect(store.call('favoriteDrawers', { accountId: 'a' })).toHaveLength(1)
+})
+it('refreshes a drawer imported from a collection and adds only new works', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'mylike-favorite-actions-'))
+  roots.push(root)
+  const store = new Store(join(root, 'db.sqlite'))
+  stores.push(store)
+  store.call('createAccount', { id: 'a', name: 'a' })
+  store.call('bindAccount', { accountId: 'a', remoteId: 'remote-a', nickname: 'a', avatarUrl: null })
+  let mixVersion = 1
+  const service = new FavoriteActions(
+    { call: async (method: any, input: any) => store.call(method, input) } as Database,
+    {
+      request: async (_account: string, operation: Operation, parameters: Record<string, string> = {}) => {
+        if (operation !== 'mixItems') return { status_code: 0 }
+        expect(parameters.mix_id).toBe('7300000000000000001')
+        return {
+          status_code: 0,
+          has_more: 0,
+          cursor: '20',
+          mix_info: { mix_id: '7300000000000000001', mix_name: '健身合集' },
+          aweme_list:
+            mixVersion === 1
+              ? [{ aweme_id: '9000000000000000001', desc: '第一集', author: { nickname: '作者' } }]
+              : [
+                  { aweme_id: '9000000000000000001', desc: '第一集', author: { nickname: '作者' } },
+                  { aweme_id: '9000000000000000002', desc: '新增一集', author: { nickname: '作者' } }
+                ]
+        }
+      }
+    } as any,
+    async (_id, action) => action(() => {}),
+    async (_id, check) => {
+      check()
+      return { ...store.call('accounts', undefined)[0]!, remoteId: 'remote-a' }
+    },
+    () => {},
+    (action) => action()
+  )
+  const imported = await service.importDrawerFromLink(
+    'a',
+    'https://www.douyin.com/collection/7300000000000000001',
+    null
+  )
+  const drawerId = imported.drawer!.id
+  expect(store.call('favoriteDrawerSource', { accountId: 'a', drawerId })).toEqual({
+    kind: 'mix',
+    id: '7300000000000000001'
+  })
+
+  mixVersion = 2
+  const refreshed = await service.refreshDrawerFromCollection('a', drawerId)
+  expect(refreshed).toMatchObject({ cancelled: false, added: 1, skipped: 1, pages: 1 })
+  expect(refreshed.drawer).toMatchObject({ id: drawerId, title: '健身合集', totalCount: 2 })
+
+  const manual = store.call('favoriteDrawerCreate', {
+    accountId: 'a',
+    remoteId: 'remote-a',
+    title: '手动抽屉'
+  })
+  await expect(service.refreshDrawerFromCollection('a', manual.id)).rejects.toMatchObject({
+    code: 'INVALID_INPUT'
+  })
+})
+it('imports a collection through the link of one of its works', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'mylike-favorite-actions-'))
+  roots.push(root)
+  const store = new Store(join(root, 'db.sqlite'))
+  stores.push(store)
+  store.call('createAccount', { id: 'a', name: 'a' })
+  store.call('bindAccount', { accountId: 'a', remoteId: 'remote-a', nickname: 'a', avatarUrl: null })
+  const calls: [Operation, string][] = []
+  const service = new FavoriteActions(
+    { call: async (method: any, input: any) => store.call(method, input) } as Database,
+    {
+      request: async (_account: string, operation: Operation, parameters: Record<string, string> = {}) => {
+        calls.push([operation, parameters.aweme_id ?? parameters.cursor ?? ''])
+        if (operation === 'detail')
+          return {
+            status_code: 0,
+            aweme_detail:
+              parameters.aweme_id === '7339921738781723958'
+                ? {
+                    aweme_id: '7339921738781723958',
+                    desc: '合集里的作品',
+                    mix_info: { mix_id: '7300000000000000001', mix_name: '健身合集' }
+                  }
+                : { aweme_id: parameters.aweme_id, desc: '普通作品' }
+          }
+        if (operation === 'mixItems')
+          return {
+            status_code: 0,
+            has_more: 0,
+            cursor: '20',
+            mix_info: { mix_id: '7300000000000000001' },
+            aweme_list: [{ aweme_id: '9000000000000000001', desc: '第一集', author: { nickname: '作者' } }]
+          }
+        return { status_code: 0 }
+      }
+    } as any,
+    async (_id, action) => action(() => {}),
+    async (_id, check) => {
+      check()
+      return { ...store.call('accounts', undefined)[0]!, remoteId: 'remote-a' }
+    },
+    () => {},
+    (action) => action()
+  )
+  const result = await service.importDrawerFromLink(
+    'a',
+    'https://www.douyin.com/video/7339921738781723958',
+    null
+  )
+  expect(result).toMatchObject({
+    cancelled: false,
+    mixId: '7300000000000000001',
+    mixTitle: '健身合集',
+    added: 1,
+    pages: 1
+  })
+  expect(calls[0]).toEqual(['detail', '7339921738781723958'])
+  expect(calls[1]).toEqual(['mixItems', '0'])
+  expect(store.call('favoriteDrawerSource', { accountId: 'a', drawerId: result.drawer!.id })).toEqual({
+    kind: 'mix',
+    id: '7300000000000000001'
+  })
+
+  // A work outside any collection cannot be imported as a collection.
+  await expect(
+    service.importDrawerFromLink('a', 'https://www.douyin.com/video/7339921738781723999', null)
+  ).rejects.toMatchObject({ code: 'INVALID_INPUT' })
+  expect(store.call('favoriteDrawers', { accountId: 'a' })).toHaveLength(1)
+})
+it('lists starred collections and marks those already imported', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'mylike-favorite-actions-'))
+  roots.push(root)
+  const store = new Store(join(root, 'db.sqlite'))
+  stores.push(store)
+  store.call('createAccount', { id: 'a', name: 'a' })
+  store.call('bindAccount', { accountId: 'a', remoteId: 'remote-a', nickname: 'a', avatarUrl: null })
+  const service = new FavoriteActions(
+    { call: async (method: any, input: any) => store.call(method, input) } as Database,
+    {
+      request: async (_account: string, operation: Operation, parameters: Record<string, string> = {}) => {
+        if (operation === 'mixList')
+          return parameters.cursor === '0'
+            ? {
+                status_code: 0,
+                has_more: 1,
+                cursor: '12',
+                mix_infos: [
+                  {
+                    mix_id: '7300000000000000001',
+                    mix_name: '健身合集',
+                    author: { nickname: '作者甲' },
+                    cover_url: { url_list: ['https://p3-pc.douyinpic.com/cover.jpeg'] },
+                    statis: { updated_to_episode: 12, play_vv: 340 }
+                  },
+                  { mix_id: '7300000000000000002', mix_name: '历史合集' }
+                ]
+              }
+            : {
+                status_code: 0,
+                has_more: 0,
+                cursor: '0',
+                mix_infos: [{ mix_id: '7300000000000000003', mix_name: '英语合集' }]
+              }
+        if (operation === 'mixItems')
+          return {
+            status_code: 0,
+            has_more: 0,
+            cursor: '20',
+            mix_info: { mix_id: '7300000000000000001', mix_name: '健身合集' },
+            aweme_list: [{ aweme_id: '9000000000000000001', desc: '第一集', author: { nickname: '作者' } }]
+          }
+        return { status_code: 0 }
+      }
+    } as any,
+    async (_id, action) => action(() => {}),
+    async (_id, check) => {
+      check()
+      return { ...store.call('accounts', undefined)[0]!, remoteId: 'remote-a' }
+    },
+    () => {},
+    (action) => action()
+  )
+  const imported = await service.importDrawerFromLink(
+    'a',
+    'https://www.douyin.com/collection/7300000000000000001',
+    null
+  )
+  expect(imported.drawer?.title).toBe('健身合集')
+  const mixes = await service.listFavoriteMixes('a')
+  expect(mixes.map((mix) => [mix.mixId, mix.title, mix.author, mix.episodeCount])).toEqual([
+    ['7300000000000000001', '健身合集', '作者甲', 12],
+    ['7300000000000000002', '历史合集', '', 0],
+    ['7300000000000000003', '英语合集', '', 0]
+  ])
+  expect(mixes[0]).toMatchObject({
+    coverUrl: 'https://p3-pc.douyinpic.com/cover.jpeg',
+    playCount: 340,
+    importedDrawerId: imported.drawer!.id
+  })
+  expect(mixes[1]!.importedDrawerId ?? null).toBeNull()
+  expect(mixes[2]!.importedDrawerId ?? null).toBeNull()
+})
+it('imports picked collections in a batch, skipping imported ones and suffixing title clashes', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'mylike-favorite-actions-'))
+  roots.push(root)
+  const store = new Store(join(root, 'db.sqlite'))
+  stores.push(store)
+  store.call('createAccount', { id: 'a', name: 'a' })
+  store.call('bindAccount', { accountId: 'a', remoteId: 'remote-a', nickname: 'a', avatarUrl: null })
+  const service = new FavoriteActions(
+    { call: async (method: any, input: any) => store.call(method, input) } as Database,
+    {
+      request: async (_account: string, operation: Operation, parameters: Record<string, string> = {}) => {
+        if (operation !== 'mixItems') return { status_code: 0 }
+        const mixId = parameters.mix_id ?? ''
+        if (mixId === '7300000000000000003') throw new AppError('NETWORK_ERROR', '第三合集读取失败')
+        const episode = mixId === '7300000000000000001' ? '9000000000000000001' : '9000000000000000002'
+        return {
+          status_code: 0,
+          has_more: 0,
+          cursor: '20',
+          mix_info: { mix_id: mixId, mix_name: '健身合集' },
+          aweme_list: [{ aweme_id: episode, desc: '第一集', author: { nickname: '作者' } }]
+        }
+      }
+    } as any,
+    async (_id, action) => action(() => {}),
+    async (_id, check) => {
+      check()
+      return { ...store.call('accounts', undefined)[0]!, remoteId: 'remote-a' }
+    },
+    () => {},
+    (action) => action()
+  )
+  const first = await service.importDrawerFromLink(
+    'a',
+    'https://www.douyin.com/collection/7300000000000000001',
+    null
+  )
+  expect(first.drawer?.title).toBe('健身合集')
+  const progress: { index: number; succeeded: number; skippedCollections: number; failed: number }[] = []
+  const result = await service.importDrawersFromMixes(
+    'a',
+    ['7300000000000000001', '7300000000000000002', '7300000000000000003'],
+    {
+      onProgress: (value) =>
+        progress.push({
+          index: value.batch.index,
+          succeeded: value.batch.succeeded,
+          skippedCollections: value.batch.skippedCollections,
+          failed: value.batch.failed
+        })
+    }
+  )
+  expect(result).toEqual({
+    cancelled: false,
+    succeeded: 1,
+    skippedCollections: 1,
+    added: 1,
+    failures: [{ mixId: '7300000000000000003', title: '合集 000003', message: '第三合集读取失败' }]
+  })
+  expect(progress.at(-1)).toMatchObject({ index: 3, succeeded: 1, skippedCollections: 1, failed: 1 })
+  const drawers = store.call('favoriteDrawers', { accountId: 'a' })
+  expect(drawers.map((drawer) => drawer.title).sort()).toEqual(['健身合集', '健身合集 (2)'].sort())
+  const suffixed = drawers.find((drawer) => drawer.title === '健身合集 (2)')!
+  expect(store.call('favoriteDrawerSource', { accountId: 'a', drawerId: suffixed.id })).toEqual({
+    kind: 'mix',
+    id: '7300000000000000002'
+  })
+})
+it('a retry completes a collection whose drawer stopped partway', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'mylike-favorite-actions-'))
+  roots.push(root)
+  const store = new Store(join(root, 'db.sqlite'))
+  stores.push(store)
+  store.call('createAccount', { id: 'a', name: 'a' })
+  store.call('bindAccount', { accountId: 'a', remoteId: 'remote-a', nickname: 'a', avatarUrl: null })
+  let failSecondPage = true
+  const service = new FavoriteActions(
+    { call: async (method: any, input: any) => store.call(method, input) } as Database,
+    {
+      request: async (_account: string, operation: Operation, parameters: Record<string, string> = {}) => {
+        if (operation !== 'mixItems') return { status_code: 0 }
+        if (parameters.cursor === '0')
+          return {
+            status_code: 0,
+            has_more: 1,
+            cursor: '20',
+            mix_info: { mix_id: '7300000000000000001', mix_name: '健身合集' },
+            aweme_list: [{ aweme_id: '9000000000000000001', desc: '第一集', author: { nickname: '作者' } }]
+          }
+        if (failSecondPage) throw new AppError('NETWORK_ERROR', '第二页读取失败')
+        return {
+          status_code: 0,
+          has_more: 0,
+          cursor: '40',
+          mix_info: { mix_id: '7300000000000000001', mix_name: '健身合集' },
+          aweme_list: [{ aweme_id: '9000000000000000002', desc: '第二集', author: { nickname: '作者' } }]
+        }
+      }
+    } as any,
+    async (_id, action) => action(() => {}),
+    async (_id, check) => {
+      check()
+      return { ...store.call('accounts', undefined)[0]!, remoteId: 'remote-a' }
+    },
+    () => {},
+    (action) => action()
+  )
+  const first = await service.importDrawersFromMixes('a', ['7300000000000000001'])
+  expect(first).toMatchObject({
+    cancelled: false,
+    succeeded: 0,
+    failures: [{ mixId: '7300000000000000001', title: '健身合集', message: '第二页读取失败' }]
+  })
+  expect(store.call('favoriteDrawers', { accountId: 'a' })[0]).toMatchObject({
+    title: '健身合集',
+    totalCount: 1
+  })
+  // A regular batch skips the collection that already has a drawer.
+  const skipped = await service.importDrawersFromMixes('a', ['7300000000000000001'])
+  expect(skipped).toMatchObject({ succeeded: 0, skippedCollections: 1, failures: [] })
+  // Retrying completes the drawer that stopped after its first page.
+  failSecondPage = false
+  const retried = await service.importDrawersFromMixes('a', ['7300000000000000001'], { retry: true })
+  expect(retried).toMatchObject({ succeeded: 1, skippedCollections: 0, added: 1, failures: [] })
+  expect(store.call('favoriteDrawers', { accountId: 'a' })[0]).toMatchObject({ totalCount: 2 })
 })

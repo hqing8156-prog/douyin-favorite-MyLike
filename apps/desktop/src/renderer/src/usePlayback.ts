@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react'
-import type { Media, PlaybackPosition, QueueCreate, QueueState } from '../../shared/contracts'
+import type { Media, PlaybackPosition, QueueCreate, QueueMode, QueueState } from '../../shared/contracts'
 import { call, CommandError } from './api'
 import { VideoWarmup } from './video-warmup'
 
@@ -169,6 +169,26 @@ export function usePlayback(
     const queue = await call(window.mylike.invoke('queueCreate', { accountId, source, mode, startWorkId }))
     if (seq === intent.current) await load(queue, seq)
   }
+  const setMode = async (mode: QueueMode) => {
+    const view = current.current
+    if (!view) return
+    const queue = view.queue
+    try {
+      const next = await call(
+        window.mylike.invoke('queueMode', { accountId: queue.accountId, queueId: queue.queueId, mode })
+      )
+      const latest = current.current
+      if (!latest || latest.queue.queueId !== next.queueId) return
+      // Reordering keeps the current work playing: only swap the queue view so
+      // the media element, playback position and prepared sources survive.
+      const value =
+        latest.queue.work.id === next.work.id ? (readPosition() ?? latest.queue.position) : next.position
+      position.current = { key: key(latest.queue), value }
+      set({ ...latest, queue: { ...next, position: value } })
+    } catch (error) {
+      onError(error instanceof Error ? error.message : '未能切换播放顺序。')
+    }
+  }
   const resume = async (queue: QueueState) => {
     const seq = ++intent.current
     const next = await call(
@@ -293,6 +313,7 @@ export function usePlayback(
   return {
     view,
     start,
+    setMode,
     resume,
     move,
     ended,

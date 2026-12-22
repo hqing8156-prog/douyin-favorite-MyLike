@@ -2,6 +2,7 @@ import { useState, type Dispatch, type SetStateAction } from 'react'
 
 import {
   Activity,
+  Archive,
   LayoutDashboard,
   Library,
   Bookmark,
@@ -23,6 +24,7 @@ import { accountLabel } from '../../shared/account-label'
 import { AccountManagementDialog } from './AccountManagementDialog'
 import { ConfirmDialog } from './ConfirmDialog'
 import { BrandMark, GitHubMark } from './BrandMark'
+import { CoverImage } from './CoverImage'
 
 type Props = {
   snapshot: Snapshot | null
@@ -73,8 +75,9 @@ export function Sidebar({
         {(
           [
             { id: 'dashboard', icon: LayoutDashboard, text: '仪表盘' },
-            { id: 'library', icon: Library, text: '喜欢的内容' },
-            { id: 'favorites', icon: Bookmark, text: '收藏的内容' },
+            { id: 'library', icon: Library, text: '喜欢' },
+            { id: 'favorites', icon: Bookmark, text: '收藏' },
+            { id: 'cabinets', icon: Archive, text: '收藏柜' },
             { id: 'tasks', icon: Activity, text: '连接与任务' },
             { id: 'settings', icon: Settings2, text: '设置' }
           ] as const
@@ -197,10 +200,12 @@ export function Sidebar({
                   title="展开侧边栏"
                   onClick={onExpand}
                 >
-                  {account.name.slice(0, 1)}
+                  <CoverImage url={account.avatarUrl} size={18} fallback={account.name.slice(0, 1)} />
                 </button>
               ) : (
-                <div className="account-avatar">{account.name.slice(0, 1)}</div>
+                <div className="account-avatar">
+                  <CoverImage url={account.avatarUrl} size={18} fallback={account.name.slice(0, 1)} />
+                </div>
               )}
               <Select
                 label="当前账号"

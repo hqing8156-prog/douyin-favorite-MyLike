@@ -8,10 +8,12 @@
   color: var(--text);
   position: fixed;
   z-index: 20;
-  inset: auto 18px 65px auto;
+  /* Bottom edge lines up with the danmaku settings popover; the variable is
+     defined on .player-shell (player.css) so the queue panel can anchor to it. */
+  inset: auto 18px var(--favorite-dialog-bottom, 44px) auto;
   margin: 0;
   width: min(380px, calc(100vw - 36px));
-  max-height: calc(100dvh - 110px);
+  max-height: calc(100dvh - 89px);
   padding: 18px;
   overflow: auto;
   border: 1px solid var(--player-line);
@@ -37,7 +39,7 @@
    so a right-side queue ends above the bar instead of being covered. */
 .favorite-dialog.favorite-dialog-bar {
   position: absolute;
-  inset: auto 12px calc(var(--player-footer-height, 0px) + 12px) auto;
+  inset: auto 12px var(--favorite-dialog-bottom, 44px) auto;
   display: flex;
   flex-direction: column;
   width: fit-content;

@@ -34,8 +34,19 @@ const query = {
   year: null,
   month: null,
   sort: 'published' as const,
+  direction: 'desc' as const,
   offset: 0,
   limit: 60
+}
+/** Pins first-seen times so fallback ordering is deterministic across runs. */
+function pinFirstSeen(file: string, values: Record<string, number>) {
+  const raw = new DatabaseSync(file)
+  try {
+    const update = raw.prepare('UPDATE account_items SET firstSeen=? WHERE accountId=? AND workId=?')
+    for (const [id, seen] of Object.entries(values)) update.run(seen, 'a', id)
+  } finally {
+    raw.close()
+  }
 }
 afterEach(() => {
   vi.restoreAllMocks()
@@ -243,6 +254,29 @@ describe('SQLite transactions and account ownership', () => {
       store.call('missingCoverWorks', { accountId: 'a', offset: 0, limit: 10 }).map((work) => work.id)
     ).not.toContain('1')
   })
+  it('drops a cover address the CDN stopped serving so the refresh can replace it', () => {
+    const { store } = setup()
+    const gone =
+      'https://p9-pc-sign.douyinpic.com/a~tplv-dy-cropcenter:323:430.jpeg?x-expires=4000000000&sh=323_430&sc=cover'
+    store.call('savePage', {
+      accountId: 'a',
+      remoteId: 'remote-a',
+      cursor: '0',
+      hasMore: false,
+      items: [{ ...item('1'), coverUrl: gone }]
+    })
+    const missing = () =>
+      store.call('missingCoverWorks', { accountId: 'a', offset: 0, limit: 10 }).map((work) => work.id)
+    // The signature is still valid, so the address alone keeps the work out of
+    // the cover refresh candidates.
+    expect(missing()).not.toContain('1')
+
+    store.call('coverRefreshMarkCompleted', { accountId: 'a', workIds: ['1'] })
+    store.call('invalidateCoverUrl', { url: gone })
+
+    expect(store.call('query', query).items[0]?.coverUrl).toBeNull()
+    expect(missing()).toContain('1')
+  })
   it('finds only unknown video durations across likes and favorites for the requested account', () => {
     const { store } = setup()
     store.call('savePage', {
@@ -278,6 +312,35 @@ describe('SQLite transactions and account ownership', () => {
     expect(
       store.call('missingDurationWorks', { accountId: 'a', offset: 0, limit: 10 }).map((w) => w.id)
     ).toEqual(['4'])
+  })
+  it('skips unavailable works in the duration sync but keeps them for the cover backfill', () => {
+    const { store } = setup()
+    store.call('savePage', {
+      accountId: 'a',
+      remoteId: 'remote-a',
+      cursor: '0',
+      hasMore: false,
+      items: [item('1'), item('2')]
+    })
+    store.call('setWorkAvailability', { workId: '2', unavailable: true, coverCached: false, at: 1 })
+
+    expect(
+      store.call('missingDurationWorks', { accountId: 'a', offset: 0, limit: 10 }).map((w) => w.id)
+    ).toEqual(['1'])
+    // The cover backfill intentionally keeps unavailable works so a still
+    // working cover address can be cached.
+    expect(
+      store
+        .call('missingCoverWorks', { accountId: 'a', offset: 0, limit: 10 })
+        .map((w) => w.id)
+        .sort()
+    ).toEqual(['1', '2'])
+
+    // Once a work becomes reachable again the duration sync picks it up.
+    store.call('setWorkAvailability', { workId: '2', unavailable: false, coverCached: false, at: 2 })
+    expect(
+      store.call('missingDurationWorks', { accountId: 'a', offset: 0, limit: 10 }).map((w) => w.id)
+    ).toEqual(['2', '1'])
   })
   it('finds works missing author ID, cover or video duration for the requested account', () => {
     const { store } = setup()
@@ -321,12 +384,64 @@ describe('SQLite transactions and account ownership', () => {
         ...item('1'),
         authorId: 'MS4wLjABAAAA_example-456',
         coverUrl: 'https://p3.douyinpic.com/cover.jpg',
-        durationMs: 60_000
+        durationMs: 60_000,
+        diggCount: 120
       }
     })
     expect(
       store.call('missingAuthorIdWorks', { accountId: 'a', offset: 0, limit: 10 }).map((w) => w.id)
     ).toEqual(['7', '5', '4', '3', '2'])
+  })
+  it('excludes unavailable works from the author ID backfill and reports missing field counts', () => {
+    const { store } = setup()
+    const coverUrl = 'https://p3.douyinpic.com/cover.jpg'
+    store.call('savePage', {
+      accountId: 'a',
+      remoteId: 'remote-a',
+      cursor: '0',
+      hasMore: false,
+      items: [
+        {
+          ...item('1'),
+          authorId: 'MS4wLjABAAAA_complete-1',
+          coverUrl,
+          durationMs: 60_000,
+          diggCount: 120
+        },
+        { ...item('2'), coverUrl, durationMs: 60_000 },
+        { ...item('3'), authorId: 'MS4wLjABAAAA_complete-3', coverUrl, durationMs: 30_000 },
+        {
+          ...item('4'),
+          authorId: 'MS4wLjABAAAA_complete-4',
+          coverUrl,
+          durationMs: 0,
+          diggCount: 8
+        },
+        { ...item('5'), authorId: 'MS4wLjABAAAA_complete-5', coverUrl, durationMs: 60_000 }
+      ]
+    })
+    store.call('setWorkAvailability', { workId: '4', unavailable: true, coverCached: false, at: 1 })
+    store.call('setWorkAvailability', { workId: '5', unavailable: true, coverCached: false, at: 1 })
+
+    expect(
+      store.call('missingAuthorIdWorks', { accountId: 'a', offset: 0, limit: 10 }).map((w) => w.id)
+    ).toEqual(['3', '2'])
+    expect(store.call('missingAuthorIdStats', { accountId: 'a' })).toEqual({
+      total: 2,
+      authorId: 1,
+      cover: 0,
+      duration: 0,
+      diggCount: 2
+    })
+
+    store.call('setWorkAvailability', { workId: '4', unavailable: false, coverCached: false, at: 1 })
+    expect(store.call('missingAuthorIdStats', { accountId: 'a' })).toEqual({
+      total: 3,
+      authorId: 1,
+      cover: 0,
+      duration: 1,
+      diggCount: 2
+    })
   })
   it('persists cover refresh checkpoints and resumes them after reopening', () => {
     const { file, store } = setup()
@@ -431,7 +546,7 @@ describe('SQLite transactions and account ownership', () => {
 
     expect(upgraded.call('query', query).items[0]).toMatchObject({ id: '1', durationMs: 0 })
     const version = new DatabaseSync(file)
-    expect(version.prepare('PRAGMA user_version').get()?.user_version).toBe(17)
+    expect(version.prepare('PRAGMA user_version').get()?.user_version).toBe(28)
     expect(
       version
         .prepare("SELECT name FROM sqlite_master WHERE type='table' AND name='duration_refresh_tasks'")
@@ -442,9 +557,11 @@ describe('SQLite transactions and account ownership', () => {
         .prepare("SELECT name FROM sqlite_master WHERE type='table' AND name='author_id_refresh_tasks'")
         .get()
     ).toBeTruthy()
-    expect(
-      (version.prepare('PRAGMA table_info(works)').all() as { name: string }[]).map((row) => row.name)
-    ).toContain('authorUrl')
+    const workColumns = (version.prepare('PRAGMA table_info(works)').all() as { name: string }[]).map(
+      (row) => row.name
+    )
+    expect(workColumns).toContain('authorUrl')
+    expect(workColumns).toContain('diggCount')
     version.close()
   })
 
@@ -689,7 +806,7 @@ describe('SQLite transactions and account ownership', () => {
           count,
           'fixture'
         )
-      const saved = db.prepare('INSERT INTO saved_items VALUES(?,?,?)'),
+      const saved = db.prepare('INSERT INTO saved_items(accountId,workId,firstSeen) VALUES(?,?,?)'),
         member = db.prepare('INSERT INTO saved_members VALUES(?,?,?,?)')
       items.forEach((work, i) => {
         saved.run('a', work.id, i)
@@ -792,6 +909,30 @@ describe('SQLite transactions and account ownership', () => {
       store.call('query', { ...query, search: '7672255161846976246' }).items.map((work) => work.id)
     ).toEqual(['7672255161846976246'])
   })
+  it('finds every work when searching a list of pasted platform IDs', () => {
+    const { store } = setup()
+    const ids = [
+      '7685613631623498495',
+      '7681550264445737059',
+      '7678261208553927409',
+      '7655979796173802788',
+      '7668932030071304690'
+    ]
+    store.call('savePage', {
+      accountId: 'a',
+      remoteId: 'remote-a',
+      items: [...ids.map((id) => item(id)), item('7000000000000000000')],
+      cursor: '0',
+      hasMore: false
+    })
+    expect(store.call('query', { ...query, search: ids.join('\n') }).total).toBe(ids.length)
+    expect(store.call('query', { ...query, search: ids.join(' ') }).total).toBe(ids.length)
+    expect(store.call('query', { ...query, search: `${ids[0]}，${ids[1]}，9999999999999999999` }).total).toBe(
+      2
+    )
+    expect(store.call('query', { ...query, search: `${ids[0]},${ids[2]}` }).total).toBe(2)
+    expect(store.call('query', { ...query, search: `${ids[0]} 作者` }).total).toBe(0)
+  })
   it('finds a work by its author name', () => {
     const { store } = setup()
     store.call('savePage', {
@@ -860,4 +1001,466 @@ it('preserves an interrupted head and deep cursor when switching to downward col
   expect(task).toMatchObject({ phase: 'backfill', cursor: '999', status: 'running' })
   expect(store.call('checkpoint', { accountId: 'a' })).toMatchObject({ cursor: '999', hasMore: true })
   expect(store.call('query', query).total).toBe(2)
+})
+
+it('records the likes order in page order, resumes after restart and moves newer likes to the front', () => {
+  const { file, store } = setup()
+  const account = { accountId: 'a', remoteId: 'remote-a' }
+  const liked = { ...query, sort: 'liked' as const }
+  store.call('savePage', {
+    ...account,
+    items: [item('99'), item('7'), item('2'), item('8')],
+    cursor: '0',
+    hasMore: false
+  })
+  pinFirstSeen(file, { '99': 1000, '7': 2000, '2': 3000, '8': 4000 })
+  expect(store.call('query', liked).unrankedLikes).toBe(4)
+  const task = store.call('startCollection', { accountId: 'a', id: 'rank', mode: 'full' })
+  store.call('saveCollectionPage', {
+    ...account,
+    taskId: task.id,
+    requestCursor: '0',
+    items: [item('7'), item('2')],
+    cursor: '10',
+    hasMore: true
+  })
+  store.call('close', undefined)
+  const resumed = new Store(file)
+  stores.push(resumed)
+  resumed.call('updateCollection', { accountId: 'a', taskId: task.id, status: 'running', reason: null })
+  resumed.call('saveCollectionPage', {
+    ...account,
+    taskId: task.id,
+    requestCursor: '10',
+    items: [item('8'), item('2')],
+    cursor: '0',
+    hasMore: false
+  })
+  // Work 99 has no position: it is placed next to the ordered work with the
+  // closest first-seen time instead of piling up at the end.
+  expect(resumed.call('query', liked).items.map((work) => work.id)).toEqual(['7', '99', '2', '8'])
+  // The complete traversal saw the whole likes list; work 99 it no longer
+  // returned stops counting as pending and is remembered as unfillable.
+  expect(resumed.call('query', liked).unrankedLikes).toBe(0)
+  expect(resumed.call('unfillableLikes', { accountId: 'a' })).toBe(1)
+  expect(resumed.call('query', { ...liked, offset: 1, limit: 2 }).items.map((work) => work.id)).toEqual([
+    '99',
+    '2'
+  ])
+  const head = resumed.call('startCollection', { accountId: 'a', id: 'head', mode: 'incremental' })
+  resumed.call('saveCollectionPage', {
+    ...account,
+    taskId: head.id,
+    requestCursor: '0',
+    items: [item('8'), item('7')],
+    cursor: '0',
+    hasMore: false
+  })
+  expect(resumed.call('matchingIds', liked)).toEqual(['8', '7', '99', '2'])
+  const queue = resumed.call('queueCreate', {
+    accountId: 'a',
+    mode: 'sequence',
+    source: { type: 'ids', ids: ['99', '2', '7', '8'], sort: 'liked', direction: 'desc' }
+  })
+  expect(queue.work.id).toBe('8')
+  expect(queue.next?.id).toBe('7')
+})
+
+it('orders favorites by liked time using the recorded likes order', () => {
+  const { store, file } = setup()
+  const account = { accountId: 'a', remoteId: 'remote-a' }
+  store.call('savePage', {
+    ...account,
+    items: [item('99'), item('7'), item('2'), item('8')],
+    cursor: '0',
+    hasMore: false
+  })
+  pinFirstSeen(file, { '99': 100, '7': 200, '2': 300, '8': 400 })
+  const task = store.call('startCollection', { accountId: 'a', id: 'favorite-liked-order', mode: 'full' })
+  store.call('saveCollectionPage', {
+    ...account,
+    taskId: task.id,
+    requestCursor: '0',
+    items: [item('7'), item('2'), item('8')],
+    cursor: '0',
+    hasMore: false
+  })
+  const raw = new DatabaseSync(file)
+  try {
+    const saved = raw.prepare('INSERT INTO saved_items(accountId,workId,firstSeen) VALUES(?,?,?)')
+    for (const id of ['99', '7', '2', '8']) saved.run('a', id, 1)
+  } finally {
+    raw.close()
+  }
+  const favoritesLiked = { ...query, source: 'favorites' as const, sort: 'liked' as const }
+  expect(store.call('query', favoritesLiked).items.map((work) => work.id)).toEqual(['7', '99', '2', '8'])
+  expect(store.call('matchingIds', favoritesLiked)).toEqual(['7', '99', '2', '8'])
+  const queue = store.call('queueCreate', {
+    accountId: 'a',
+    mode: 'sequence',
+    source: {
+      type: 'filter',
+      filter: {
+        search: '',
+        mediaType: 'all',
+        durationGreaterThanMs: null,
+        year: null,
+        month: null,
+        sort: 'liked',
+        direction: 'desc',
+        source: 'favorites'
+      }
+    }
+  })
+  expect(queue.work.id).toBe('7')
+  expect(queue.next?.id).toBe('99')
+  const selected = store.call('queueCreate', {
+    accountId: 'a',
+    mode: 'sequence',
+    source: { type: 'ids', ids: ['99', '2', '7', '8'], source: 'favorites', sort: 'liked', direction: 'desc' }
+  })
+  expect(selected.work.id).toBe('7')
+  expect(selected.next?.id).toBe('99')
+})
+
+it('falls back to publish time for an unordered first-seen batch of 50 or more', () => {
+  const { store, file } = setup()
+  const account = { accountId: 'a', remoteId: 'remote-a' }
+  const anchors = [
+    { ...item('a1'), publishedAt: 1000 },
+    { ...item('a2'), publishedAt: 100 }
+  ]
+  const unordered = Array.from({ length: 50 }, (_, index) => ({
+    ...item(`u${index + 1}`),
+    publishedAt: index < 48 ? 50 : index === 48 ? 900 : 2000
+  }))
+  store.call('savePage', {
+    ...account,
+    items: [...anchors, ...unordered],
+    cursor: '0',
+    hasMore: false
+  })
+  pinFirstSeen(file, Object.fromEntries([...anchors, ...unordered].map((work) => [work.id, 50000])))
+  const task = store.call('startCollection', { accountId: 'a', id: 'batch-fallback', mode: 'full' })
+  store.call('saveCollectionPage', {
+    ...account,
+    taskId: task.id,
+    requestCursor: '0',
+    items: anchors,
+    cursor: '0',
+    hasMore: false
+  })
+  const liked = { ...query, sort: 'liked' as const, limit: 60 }
+  const order = store.call('query', liked).items.map((work) => work.id)
+  expect(order.slice(0, 4)).toEqual(['u50', 'a1', 'u49', 'a2'])
+  expect(order).toHaveLength(52)
+})
+
+it('treats entries from a stale generation as unordered and places them by time', () => {
+  const { store, file } = setup()
+  const account = { accountId: 'a', remoteId: 'remote-a' }
+  store.call('savePage', {
+    ...account,
+    items: [item('1'), item('2'), item('3')],
+    cursor: '0',
+    hasMore: false
+  })
+  pinFirstSeen(file, { '1': 3000, '2': 2000, '3': 1000 })
+  const first = store.call('startCollection', { accountId: 'a', id: 'stale-g1', mode: 'full' })
+  store.call('saveCollectionPage', {
+    ...account,
+    taskId: first.id,
+    requestCursor: '0',
+    items: [item('1'), item('2')],
+    cursor: '0',
+    hasMore: false
+  })
+  const second = store.call('startCollection', { accountId: 'a', id: 'stale-g2', mode: 'full' })
+  store.call('saveCollectionPage', {
+    ...account,
+    taskId: second.id,
+    requestCursor: '0',
+    items: [item('2'), item('3')],
+    cursor: '0',
+    hasMore: false
+  })
+  const liked = { ...query, sort: 'liked' as const }
+  expect(store.call('query', liked).items.map((work) => work.id)).toEqual(['1', '2', '3'])
+  expect(store.call('query', { ...liked, direction: 'asc' as const }).items.map((work) => work.id)).toEqual([
+    '3',
+    '2',
+    '1'
+  ])
+})
+
+it('records unavailable works and filters them by whether their covers stay cached', () => {
+  const { store } = setup()
+  store.call('savePage', {
+    accountId: 'a',
+    remoteId: 'remote-a',
+    cursor: '0',
+    hasMore: false,
+    items: [
+      { ...item('1'), coverUrl: 'https://p3.douyinpic.com/1.jpg' },
+      item('2'),
+      { ...item('3'), coverUrl: 'https://p3.douyinpic.com/3.jpg' }
+    ]
+  })
+  store.call('setWorkAvailability', { workId: '1', unavailable: true, coverCached: true, at: 100 })
+  store.call('setWorkAvailability', { workId: '2', unavailable: true, coverCached: false, at: 100 })
+  expect(store.call('workCover', { workId: '3' })).toBe('https://p3.douyinpic.com/3.jpg')
+  expect(store.call('query', query).items.map((work) => work.id)).toEqual(['3', '2', '1'])
+  store.call('appPreferences', {
+    preferences: { hideUnavailableWorks: true, hideUnavailableIncludeCovers: true }
+  })
+  expect(store.call('query', query).items.map((work) => work.id)).toEqual(['3'])
+  expect(store.call('matchingIds', query)).toEqual(['3'])
+  store.call('appPreferences', { preferences: { hideUnavailableIncludeCovers: false } })
+  expect(store.call('query', query).items.map((work) => work.id)).toEqual(['3', '1'])
+  // Clearing the cover cache removes the cached cover that kept work 1 visible.
+  store.call('clearUnavailableCovers', undefined)
+  expect(store.call('query', query).items.map((work) => work.id)).toEqual(['3'])
+  // A later usable detail read clears the unavailable mark.
+  store.call('appPreferences', { preferences: { hideUnavailableWorks: false } })
+  store.call('setWorkAvailability', { workId: '1', unavailable: false, coverCached: false, at: 200 })
+  expect(store.call('query', query).items.map((work) => work.id)).toEqual(['3', '2', '1'])
+})
+
+it('shows unavailable works when searching by platform ID even with the filter enabled', () => {
+  const { store } = setup()
+  const hidden = '7672255161846976246',
+    covered = '7672255161846976247',
+    visible = '7672255161846976248',
+    hiddenAuthorId = 'MS4wLjABAAAA_hidden-author',
+    visibleAuthorId = 'MS4wLjABAAAA_visible-author'
+  store.call('savePage', {
+    accountId: 'a',
+    remoteId: 'remote-a',
+    cursor: '0',
+    hasMore: false,
+    items: [
+      { ...item(hidden), authorId: hiddenAuthorId },
+      item(covered),
+      { ...item(visible), authorId: visibleAuthorId }
+    ]
+  })
+  store.call('setWorkAvailability', { workId: hidden, unavailable: true, coverCached: false, at: 100 })
+  store.call('setWorkAvailability', { workId: covered, unavailable: true, coverCached: true, at: 100 })
+  store.call('appPreferences', {
+    preferences: { hideUnavailableWorks: true, hideUnavailableIncludeCovers: true }
+  })
+  const ids = (search: string) =>
+    (store.call('query', { ...query, search }).items as Work[]).map((work) => work.id).sort()
+  expect(ids('')).toEqual([visible])
+  expect(ids(hidden)).toEqual([hidden])
+  expect(ids(covered)).toEqual([covered])
+  expect(ids(`${hidden}\n${covered}`)).toEqual([hidden, covered].sort())
+  // Author IDs are platform IDs too.
+  expect(ids(hiddenAuthorId)).toEqual([hidden])
+  expect(ids(visibleAuthorId)).toEqual([visible])
+  // Searches that are not a platform ID still respect the unavailable filter.
+  expect(ids('作者')).toEqual([visible])
+})
+
+it('restores an unavailable work when the likes scan returns it again', () => {
+  const { store } = setup()
+  store.call('savePage', {
+    accountId: 'a',
+    remoteId: 'remote-a',
+    cursor: '0',
+    hasMore: false,
+    items: [item('1'), item('2')]
+  })
+  store.call('setWorkAvailability', { workId: '1', unavailable: true, coverCached: true, at: 100 })
+  store.call('appPreferences', {
+    preferences: { hideUnavailableWorks: true, hideUnavailableIncludeCovers: true }
+  })
+  expect(store.call('query', query).items.map((work) => work.id)).toEqual(['2'])
+  // The work shows up in the likes list again, so it is reachable again.
+  store.call('savePage', {
+    accountId: 'a',
+    remoteId: 'remote-a',
+    cursor: '0',
+    hasMore: false,
+    items: [item('1')]
+  })
+  expect(store.call('query', query).items.map((work) => work.id)).toEqual(['2', '1'])
+})
+
+it('lists unavailable works for the account and persists the recheck checkpoint', () => {
+  const { file, store } = setup()
+  store.call('savePage', {
+    accountId: 'a',
+    remoteId: 'remote-a',
+    cursor: '0',
+    hasMore: false,
+    items: [item('1'), item('2')]
+  })
+  expect(store.call('unavailableRefreshStats', { accountId: 'a' })).toEqual({ total: 0 })
+  store.call('setWorkAvailability', { workId: '1', unavailable: true, coverCached: false, at: 100 })
+  expect(store.call('unavailableRefreshStats', { accountId: 'a' })).toEqual({ total: 1 })
+  expect(
+    store.call('unavailableWorks', { accountId: 'a', offset: 0, limit: 120 }).map((work) => work.id)
+  ).toEqual(['1'])
+  const checkpoint = {
+    accountId: 'a',
+    workIds: ['1', '2'],
+    nextIndex: 1,
+    updated: 0,
+    stillUnavailable: 1,
+    failed: 0,
+    lastRequestAt: 1_700_000_000_000,
+    pauseReason: 'manual' as const
+  }
+  store.call('saveUnavailableRefreshCheckpoint', { checkpoint })
+  store.call('close', undefined)
+
+  const reopened = new Store(file)
+  stores.push(reopened)
+  expect(reopened.call('unavailableRefreshCheckpoint', { accountId: 'a' })).toEqual(checkpoint)
+  reopened.call('deleteUnavailableRefreshCheckpoint', { accountId: 'a' })
+  expect(reopened.call('unavailableRefreshCheckpoint', { accountId: 'a' })).toBeNull()
+})
+
+it('lists visible works without a like order for the tail check and persists its checkpoint', () => {
+  const { file, store } = setup()
+  store.call('savePage', {
+    accountId: 'a',
+    remoteId: 'remote-a',
+    cursor: '0',
+    hasMore: false,
+    items: [item('1'), item('2'), item('3'), item('4')]
+  })
+  const task = store.call('startCollection', { accountId: 'a', id: 'tail', mode: 'full' })
+  store.call('saveCollectionPage', {
+    accountId: 'a',
+    taskId: task.id,
+    remoteId: 'remote-a',
+    requestCursor: '0',
+    items: [item('1'), item('2')],
+    cursor: '0',
+    hasMore: false
+  })
+  store.call('setWorkAvailability', { workId: '3', unavailable: true, coverCached: false, at: 100 })
+  expect(store.call('tailCheckStats', { accountId: 'a' })).toEqual({ total: 1 })
+  expect(
+    store.call('likedOrderTailVisible', { accountId: 'a', offset: 0, limit: 120 }).map((work) => work.id)
+  ).toEqual(['4'])
+  const checkpoint = {
+    accountId: 'a',
+    workIds: ['4', '5'],
+    nextIndex: 1,
+    unavailable: 1,
+    failed: 0,
+    lastRequestAt: 1_700_000_000_000,
+    pauseReason: 'manual' as const
+  }
+  store.call('saveTailCheckCheckpoint', { checkpoint })
+  store.call('close', undefined)
+
+  const reopened = new Store(file)
+  stores.push(reopened)
+  expect(reopened.call('tailCheckCheckpoint', { accountId: 'a' })).toEqual(checkpoint)
+  reopened.call('deleteTailCheckCheckpoint', { accountId: 'a' })
+  expect(reopened.call('tailCheckCheckpoint', { accountId: 'a' })).toBeNull()
+})
+
+it('orders by public like count with unknown counts last', () => {
+  const { store } = setup()
+  store.call('savePage', {
+    accountId: 'a',
+    remoteId: 'remote-a',
+    cursor: '0',
+    hasMore: false,
+    items: [
+      { ...item('1'), publishedAt: 100, diggCount: 10 },
+      { ...item('2'), publishedAt: 200, diggCount: 300 },
+      { ...item('3'), publishedAt: 300, diggCount: null },
+      { ...item('4'), publishedAt: 400, diggCount: 200 },
+      { ...item('5'), publishedAt: 500 }
+    ]
+  })
+  const digg = { ...query, sort: 'digg' as const }
+  expect(store.call('query', digg).items.map((work) => work.id)).toEqual(['2', '4', '1', '5', '3'])
+  expect(store.call('matchingIds', digg)).toEqual(['2', '4', '1', '5', '3'])
+  // A re-save without a count keeps the stored one; detail updates overwrite it.
+  store.call('savePage', {
+    accountId: 'a',
+    remoteId: 'remote-a',
+    cursor: '0',
+    hasMore: false,
+    items: [item('2')]
+  })
+  expect(store.call('query', { ...digg, limit: 1 }).items[0]).toMatchObject({ id: '2', diggCount: 300 })
+  store.call('updateWork', { work: { ...item('2'), diggCount: 999 } })
+  expect(store.call('query', { ...digg, limit: 1 }).items[0]).toMatchObject({ id: '2', diggCount: 999 })
+  const queue = store.call('queueCreate', {
+    accountId: 'a',
+    mode: 'sequence',
+    source: {
+      type: 'filter',
+      filter: {
+        search: '',
+        mediaType: 'all',
+        durationGreaterThanMs: null,
+        year: null,
+        month: null,
+        sort: 'digg',
+        direction: 'desc'
+      }
+    }
+  })
+  expect(queue.work.id).toBe('2')
+  expect(queue.next?.id).toBe('4')
+  const selected = store.call('queueCreate', {
+    accountId: 'a',
+    mode: 'sequence',
+    source: { type: 'ids', ids: ['1', '3', '2', '4'], sort: 'digg', direction: 'desc' }
+  })
+  expect(selected.work.id).toBe('2')
+  expect(selected.next?.id).toBe('4')
+})
+
+it('reverses every sort mode when direction is asc and keeps unknown values last', () => {
+  const { store, file } = setup()
+  const account = { accountId: 'a', remoteId: 'remote-a' }
+  store.call('savePage', {
+    ...account,
+    cursor: '0',
+    hasMore: false,
+    items: [
+      { ...item('1'), publishedAt: 100, diggCount: 10 },
+      { ...item('2'), publishedAt: 200, diggCount: 300 },
+      { ...item('3'), publishedAt: 300, diggCount: null },
+      { ...item('4'), publishedAt: 400, diggCount: 200 }
+    ]
+  })
+  pinFirstSeen(file, { '1': 1000, '2': 2000, '3': 3000, '4': 4000 })
+  const asc = { ...query, direction: 'asc' as const }
+  expect(store.call('query', asc).items.map((work) => work.id)).toEqual(['1', '2', '3', '4'])
+  expect(store.call('matchingIds', asc)).toEqual(['1', '2', '3', '4'])
+  expect(store.call('query', { ...asc, sort: 'digg' as const }).items.map((work) => work.id)).toEqual([
+    '1',
+    '4',
+    '2',
+    '3'
+  ])
+  const selected = store.call('queueCreate', {
+    accountId: 'a',
+    mode: 'sequence',
+    source: { type: 'ids', ids: ['3', '1', '4', '2'], sort: 'digg', direction: 'asc' }
+  })
+  expect(selected.work.id).toBe('1')
+  expect(selected.next?.id).toBe('4')
+  const task = store.call('startCollection', { accountId: 'a', id: 'direction-liked', mode: 'full' })
+  store.call('saveCollectionPage', {
+    ...account,
+    taskId: task.id,
+    requestCursor: '0',
+    items: [item('2'), item('4'), item('1')],
+    cursor: '0',
+    hasMore: false
+  })
+  const likedAsc = { ...asc, sort: 'liked' as const }
+  expect(store.call('query', likedAsc).items.map((work) => work.id)).toEqual(['1', '4', '2', '3'])
 })

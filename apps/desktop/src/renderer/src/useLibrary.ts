@@ -1,10 +1,11 @@
 import { useEffect, useRef, useState } from 'react'
 import type { Filter, LibraryPage } from '../../shared/contracts'
+import type { AppPreferences } from '../../shared/preferences'
 import { call } from './api'
 
 const PAGE_SIZE = 60
 const emptyPage: LibraryPage = { items: [], total: 0, years: [] }
-type Result = { key: string; revision: number; page: LibraryPage; offset: number }
+type Result = { key: string; revision: number; pageNumber: number; page: LibraryPage; offset: number }
 
 /** Owns a library view, including a fixed set of selected IDs independent of incoming pages. */
 export function useLibrary(
@@ -12,23 +13,44 @@ export function useLibrary(
   visible: boolean,
   revision: number,
   onError: (message: string) => void,
-  origin?: { source: Filter['source']; folderId?: string | null }
+  origin?: {
+    source: Filter['source']
+    folderId?: string | null
+    folderIds?: string[]
+    excludeFolderIds?: string[]
+    intersectFolderIds?: string[]
+  },
+  mode: AppPreferences['libraryMode'] = 'scroll'
 ) {
   const [search, setSearch] = useState('')
   const [type, setType] = useState<Filter['mediaType']>('all')
   const [durationFilterEnabled, setDurationFilterEnabled] = useState(false)
   const [durationThresholdMinutes, setDurationThresholdMinutes] = useState(1)
   const [year, setYear] = useState<number | null>(null)
-  const [month, setMonth] = useState<number | null>(null)
-  const sort: Filter['sort'] = 'published'
+  const [month, setMonthState] = useState<number | null>(null)
+  const [sort, setSortState] = useState<Filter['sort']>('published')
+  const [directions, setDirections] = useState<Record<Filter['sort'], Filter['direction']>>({
+    published: 'desc',
+    collected: 'desc',
+    liked: 'desc',
+    digg: 'desc',
+    duration: 'desc'
+  })
+  const direction = directions[sort]
   const [result, setResult] = useState<Result | null>(null)
   const [querying, setQuerying] = useState(false)
   const [loadingMore, setLoadingMore] = useState(false)
   const [moreError, setMoreError] = useState('')
   const [loadError, setLoadError] = useState('')
   const [retryToken, setRetryToken] = useState(0)
+  const [jumpToken, setJumpToken] = useState(0)
+  const [jumpPending, setJumpPending] = useState(false)
+  const [scrollRequest, setScrollRequest] = useState<{ id: number; row: number | null } | null>(null)
+  const [pageNumber, setPageNumber] = useState(1)
+  const jumpTarget = useRef<{ offset: number; row: number | null } | null>(null)
   const [queryRevision, setQueryRevision] = useState(revision)
   const [pendingChanges, setPendingChanges] = useState(false)
+  const appliedRevision = useRef(revision)
   const [selecting, setSelecting] = useState(false)
   const [selected, setSelected] = useState<Set<string>>(new Set())
   const scroll = useRef<HTMLDivElement>(null),
@@ -46,16 +68,43 @@ export function useLibrary(
     search,
     mediaType: type,
     durationGreaterThanMs: durationFilterEnabled ? Math.floor(durationThresholdMinutes * 60_000) : null,
-    year,
-    month,
+    year: sort === 'liked' ? null : year,
+    month: sort === 'liked' ? null : month,
     sort,
+    direction,
     ...origin
   }
-  const key = JSON.stringify(filter),
+  const flipDirection = (target: Filter['sort'] = sort) =>
+    setDirections((old) => ({ ...old, [target]: old[target] === 'desc' ? 'asc' : 'desc' }))
+  /** Every sort starts descending the first time it is picked. */
+  const setSort = (next: Filter['sort']) => {
+    if (next === sort) flipDirection(next)
+    else setSortState(next)
+  }
+  /**
+   * The arrow next to a sort option only flips that option's direction. For the
+   * active sort the list re-sorts immediately; other options just remember the
+   * direction for when they are picked, without switching the current sort.
+   */
+  const toggleSortDirection = (target: Filter['sort']) => flipDirection(target)
+  /** Picking the current month again flips the direction; a new month starts descending. */
+  const setMonth = (next: number | null) => {
+    if (next === month) flipDirection()
+    else {
+      setMonthState(next)
+      setDirections((old) => ({ ...old, [sort]: 'desc' }))
+    }
+  }
+  // Sorting by publish time never paginates: the page bar is hidden for it, so
+  // a "paged" preference falls back to continuous scrolling to keep loading.
+  const paginated = mode === 'paged' && sort !== 'published'
+  const key = JSON.stringify([filter, mode]),
     scope = useRef(key)
   scope.current = key
-  const page = result?.key === key ? result.page : emptyPage
-  const hasMore = result?.key === key && result.offset < page.total
+  const sameResult = result?.key === key ? result : null
+  const page = sameResult ? sameResult.page : emptyPage
+  const hasMore = !paginated && !!sameResult && sameResult.offset < page.total
+  const pageCount = Math.max(1, Math.ceil(page.total / PAGE_SIZE))
   const clearSelection = () => {
     selectionSequence.current++
     setSelected(new Set())
@@ -65,26 +114,42 @@ export function useLibrary(
     clearSelection()
     loadedCount.current = PAGE_SIZE
     savedScroll.current = 0
+    jumpTarget.current = null
+    setJumpPending(false)
+    setPageNumber(1)
     if (scroll.current) scroll.current.scrollTop = 0
   }, [key])
+  const originKey = JSON.stringify(origin ?? null)
   useEffect(() => {
     setYear(null)
     setMonth(null)
-  }, [accountId, origin?.source, origin?.folderId])
+  }, [accountId, originKey])
+  // Revision refreshes wait while the view is hidden (another tab, the player,
+  // settings) and apply once it is visible again. Each refresh restarts from
+  // the first page instead of re-reading every page scrolled to so far.
+  const refreshToRevision = () => {
+    appliedRevision.current = revision
+    loadedCount.current = PAGE_SIZE
+    savedScroll.current = 0
+    if (scroll.current) scroll.current.scrollTop = 0
+    setQueryRevision(revision)
+  }
   useEffect(() => {
+    if (!visible) return
     if (selected.size) setPendingChanges(true)
     else {
       setPendingChanges(false)
-      setQueryRevision(revision)
+      if (appliedRevision.current !== revision) refreshToRevision()
     }
     // A live selection keeps its visible list stable; the selection itself is an ID snapshot.
-  }, [revision, accountId])
+  }, [revision, accountId, visible])
   useEffect(() => {
-    if (!selected.size && pendingChanges) {
+    if (!selected.size && pendingChanges && visible) {
       setPendingChanges(false)
-      setQueryRevision(revision)
+      if (appliedRevision.current !== revision) refreshToRevision()
     }
-  }, [selected.size, pendingChanges, revision])
+  }, [selected.size, pendingChanges, revision, visible])
+  const pagedPage = paginated ? pageNumber : 0
   useEffect(() => {
     const seq = ++sequence.current
     appendLock.current = null
@@ -102,7 +167,31 @@ export function useLibrary(
     const timer = setTimeout(
       () => {
         void (async () => {
-          const target = loadedCount.current
+          if (paginated) {
+            const offset = (pageNumber - 1) * PAGE_SIZE
+            const chunk = await call(window.mylike.invoke('query', { ...filter, limit: PAGE_SIZE, offset }))
+            if (seq !== sequence.current || scope.current !== key) return
+            if (!chunk.items.length && chunk.total) {
+              const last = Math.max(1, Math.ceil(chunk.total / PAGE_SIZE))
+              if (last !== pageNumber) {
+                setPageNumber(last)
+                return
+              }
+              throw new Error('列表已变化，请重新读取。')
+            }
+            loadedAccount.current = accountId
+            setResult({
+              key,
+              revision: queryRevision,
+              pageNumber,
+              page: chunk,
+              offset: offset + chunk.items.length
+            })
+            loadedCount.current = offset + chunk.items.length
+            return
+          }
+          const jumping = jumpTarget.current
+          const target = jumping ? jumping.offset : loadedCount.current
           const first = await call(window.mylike.invoke('query', { ...filter, limit: PAGE_SIZE, offset: 0 }))
           const items = [...first.items]
           let offset = first.items.length
@@ -117,8 +206,18 @@ export function useLibrary(
           if (seq === sequence.current && scope.current === key) {
             const unique = [...new Map(items.map((work) => [work.id, work])).values()]
             loadedAccount.current = accountId
-            setResult({ key, revision: queryRevision, page: { ...first, items: unique }, offset })
+            setResult({
+              key,
+              revision: queryRevision,
+              pageNumber,
+              page: { ...first, items: unique },
+              offset
+            })
             loadedCount.current = Math.max(PAGE_SIZE, offset)
+            if (jumping) {
+              jumpTarget.current = null
+              setScrollRequest((old) => ({ id: (old?.id ?? 0) + 1, row: jumping.row }))
+            }
           }
         })()
           .catch((e) => {
@@ -128,18 +227,22 @@ export function useLibrary(
             }
           })
           .finally(() => {
-            if (seq === sequence.current && scope.current === key) setQuerying(false)
+            if (seq === sequence.current && scope.current === key) {
+              setQuerying(false)
+              setJumpPending(false)
+            }
           })
       },
-      loadedAccount.current === accountId ? 150 : 0
+      paginated ? 0 : loadedAccount.current === accountId && !jumpTarget.current ? 150 : 0
     )
     return () => {
       clearTimeout(timer)
       sequence.current++
     }
-  }, [key, queryRevision, retryToken])
+  }, [key, queryRevision, retryToken, jumpToken, pagedPage])
   const loadMore = async (retry = false) => {
     if (
+      paginated ||
       !visible ||
       !accountId ||
       !result ||
@@ -174,6 +277,7 @@ export function useLibrary(
       setResult({
         key,
         revision: queryRevision,
+        pageNumber: result.pageNumber,
         page: { ...next, items: [...result.page.items, ...added] },
         offset
       })
@@ -234,6 +338,18 @@ export function useLibrary(
     }
   }, [visible, page.items.length])
   const rowHeight = cardWidth * 1.25 + 82
+  useEffect(() => {
+    if (!visible || !scroll.current || paginated) return
+    const node = scroll.current
+    const update = () => {
+      const index = Math.floor(node.scrollTop / rowHeight) * columns
+      const number = Math.max(1, Math.min(pageCount, Math.floor(index / PAGE_SIZE) + 1))
+      setPageNumber((old) => (old === number ? old : number))
+    }
+    update()
+    node.addEventListener('scroll', update, { passive: true })
+    return () => node.removeEventListener('scroll', update)
+  }, [visible, columns, rowHeight, pageCount, page.items.length, paginated])
   const selectAll = async () => {
     if (!accountId) return
     const seq = ++selectionSequence.current,
@@ -253,6 +369,28 @@ export function useLibrary(
       return next
     })
   }
+  const goToPage = (target: number) => {
+    if (!accountId || querying || jumpPending || !result || result.key !== key || !result.page.total) return
+    const pages = Math.max(1, Math.ceil(result.page.total / PAGE_SIZE))
+    const number = Math.max(1, Math.min(Math.trunc(target), pages))
+    if (!Number.isFinite(number)) return
+    if (paginated) {
+      if (number === pageNumber) return
+      savedScroll.current = 0
+      if (scroll.current) scroll.current.scrollTo({ top: 0, behavior: 'smooth' })
+      setPageNumber(number)
+      return
+    }
+    setPageNumber(number)
+    const row = Math.floor(((number - 1) * PAGE_SIZE) / columns)
+    if (number * PAGE_SIZE <= loadedCount.current) {
+      setScrollRequest((old) => ({ id: (old?.id ?? 0) + 1, row }))
+      return
+    }
+    jumpTarget.current = { offset: number * PAGE_SIZE, row }
+    setJumpPending(true)
+    setJumpToken((n) => n + 1)
+  }
   return {
     search,
     setSearch,
@@ -267,7 +405,12 @@ export function useLibrary(
     month,
     setMonth,
     sort,
+    setSort,
+    direction,
+    directions,
+    toggleSortDirection,
     page,
+    paginated,
     querying,
     loadError,
     retry: () => setRetryToken((n) => n + 1),
@@ -276,9 +419,16 @@ export function useLibrary(
       setType('all')
       setDurationFilterEnabled(false)
       setYear(null)
-      setMonth(null)
+      setMonthState(null)
+      setSortState('published')
+      setDirections({ published: 'desc', collected: 'desc', liked: 'desc', digg: 'desc', duration: 'desc' })
     },
     filter,
+    jumpPending,
+    goToPage,
+    pageNumber,
+    pageCount,
+    scrollRequest,
     scroll,
     columns,
     rowHeight,

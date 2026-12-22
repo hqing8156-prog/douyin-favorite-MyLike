@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto'
-import type { Account, CollectionTask, Snapshot } from '../shared/contracts'
+import type { Account, CollectionOrigin, CollectionTask, Snapshot } from '../shared/contracts'
 import type { Database } from './storage/client'
 import type { DouyinEngine } from './douyin/engine'
 import { parseLikedPage } from './douyin/parse'
@@ -21,6 +21,9 @@ export class CollectionService {
   private loop: Promise<void> | null = null
   private current: CollectionTask | null = null
   activity: Snapshot['collectionActivity'] = null
+  private pageTimes: number[] = []
+  private startedAt = 0
+  private estimatedPages: number | null = null
   constructor(
     private readonly db: Pick<Database, 'call'>,
     private readonly engine: Pick<DouyinEngine, 'request' | 'cancel' | 'release' | 'snapshot'> &
@@ -29,24 +32,60 @@ export class CollectionService {
     private readonly identity: (accountId: string, check: () => void) => Promise<Account>,
     private readonly changed: (committed?: boolean) => void,
     private readonly timing: Policy = policy,
-    private readonly report: (accountId: string, event: RuntimeEventInput) => void = () => {}
+    private readonly report: (accountId: string, event: RuntimeEventInput) => void = () => {},
+    private readonly log: (line: string) => void = () => {},
+    private readonly onFullTraversalComplete: (accountId: string) => void = () => {}
   ) {}
   get running(): boolean {
     return !!this.loop
   }
-  private launch(task: CollectionTask): void {
+  /** Timing and size estimate for the running task; null when idle. */
+  get progress(): Snapshot['collectionProgress'] {
+    if (!this.loop) return null
+    const recent = this.pageTimes.slice(-12)
+    const pageMs =
+      recent.length >= 2 ? Math.round((recent[recent.length - 1]! - recent[0]!) / (recent.length - 1)) : null
+    return { startedAt: this.startedAt, pageMs, estimatedPages: this.estimatedPages }
+  }
+  private async estimate(accountId: string): Promise<number | null> {
+    try {
+      const info = await this.db.call('collectionEstimate', { accountId })
+      const fromLikes = info.likes > 0 ? Math.ceil(info.likes / 18) : 0
+      const pages = Math.max(fromLikes, info.lastFullPages ?? 0)
+      return pages > 0 ? pages : null
+    } catch {
+      return null
+    }
+  }
+  private launch(task: CollectionTask, estimatedPages: number | null): void {
     this.current = task
+    this.pageTimes = []
+    this.startedAt = Date.now()
+    this.estimatedPages = estimatedPages
     const controller = new AbortController()
     this.controller = controller
     this.loop = this.collect(task, controller.signal).finally(() => {
+      const finished = this.current
       this.activity = null
+      this.pageTimes = []
+      this.estimatedPages = null
       this.loop = null
       this.controller = null
       this.changed()
+      // After a completed full traversal the like list has been read end to
+      // end; check the remaining works without an order position for
+      // availability. Wait until the loop is cleared so the check task can
+      // take over without pausing this collected task.
+      if (finished?.status === 'completed' && finished.mode === 'full')
+        this.onFullTraversalComplete(finished.accountId)
     })
     this.changed()
   }
-  async start(accountId: string, mode: CollectionTask['mode']): Promise<CollectionTask> {
+  async start(
+    accountId: string,
+    mode: CollectionTask['mode'],
+    origin: CollectionOrigin | null = null
+  ): Promise<CollectionTask> {
     if (this.loop) throw new AppError('BUSY', '请先暂停或停止现有采集任务。')
     this.engine.assertAvailable?.(accountId, 'likes')
     const previous = await this.db.call('collection', { accountId })
@@ -54,8 +93,9 @@ export class CollectionService {
       return this.control(accountId, previous.id, 'resume')
     if (mode === 'incremental' && previous?.mode === 'incremental' && previous.status !== 'completed')
       return this.control(accountId, previous.id, 'resume')
-    const task = await this.db.call('startCollection', { accountId, id: randomUUID(), mode })
-    this.launch(task)
+    const estimated = await this.estimate(accountId)
+    const task = await this.db.call('startCollection', { accountId, id: randomUUID(), mode, origin })
+    this.launch(task, estimated)
     return task
   }
   async control(
@@ -66,13 +106,14 @@ export class CollectionService {
     if (action === 'resume') {
       if (this.loop) throw new AppError('BUSY', '采集任务正在收口，请稍后继续。')
       this.engine.assertAvailable?.(accountId, 'likes')
+      const estimated = await this.estimate(accountId)
       const task = await this.db.call('updateCollection', {
         accountId,
         taskId,
         status: 'running',
         reason: null
       })
-      this.launch(task)
+      this.launch(task, estimated)
       return task
     }
     const ownsLoop = this.current?.id === taskId && this.current.accountId === accountId
@@ -119,6 +160,10 @@ export class CollectionService {
     const valid = () => {
       if (signal.aborted) throw new AppError('CANCELLED', '采集已停止。')
     }
+    const originText = (origin: CollectionTask['origin']) =>
+      origin === 'rescan' ? '重新扫描列表' : origin === 'like-order' ? '补齐点赞顺序' : '完整采集'
+    if (task.mode === 'full')
+      this.log(`开始完整扫描（来源：${originText(task.origin)}），起始断点 ${task.cursor}。`)
     while (!signal.aborted && task.status === 'running') {
       try {
         this.engine.assertAvailable?.(task.accountId, 'likes')
@@ -210,6 +255,18 @@ export class CollectionService {
           true
         )
         if (saved) {
+          if (task.mode === 'full' && saved.addedWorkIds.length)
+            this.log(
+              `第 ${saved.pages} 页：新增 ${saved.addedWorkIds.length} 条作品：${saved.addedWorkIds.join(', ')}`
+            )
+          if (task.mode === 'full' && saved.status === 'completed')
+            this.log(
+              `完整扫描结束（${originText(task.origin)}）：共 ${saved.pages} 页，扫描 ${saved.received} 条，新增 ${saved.added} 条；` +
+                `无法补齐点赞顺序的作品 ${saved.unfillableWorkIds.length} 条${
+                  saved.unfillableWorkIds.length ? '：' + saved.unfillableWorkIds.join(', ') : ''
+                }`
+            )
+          this.pageTimes.push(Date.now())
           task = saved
           traversal = new EmptyPageTraversal(task.cursor)
           retries = 0
@@ -265,6 +322,7 @@ export class CollectionService {
               ? 'NO_AVAILABLE_ITEMS'
               : detail.code
           })
+          if (task.mode === 'full') this.log(`扫描暂停：${detail.message}（断点 ${task.cursor}）。`)
         } catch {
           console.error('[MyLike] Collection paused; progress could not be updated.')
         }

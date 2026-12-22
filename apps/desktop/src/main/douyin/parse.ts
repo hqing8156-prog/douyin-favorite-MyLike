@@ -3,6 +3,7 @@ import type {
   Media,
   Work,
   FavoriteFolder,
+  FavoriteMixSummary,
   CommentPage,
   WorkComment,
   CommentMediaSource,
@@ -51,6 +52,13 @@ function nonNegativeCount(value: unknown): number {
   const parsed =
     typeof value === 'number' ? value : typeof value === 'string' && /^\d+$/.test(value) ? Number(value) : 0
   return Number.isSafeInteger(parsed) && parsed > 0 ? parsed : 0
+}
+/** Keeps an omitted or malformed count distinct from a real zero. */
+function optionalCount(value: unknown): number | null {
+  if (value == null) return null
+  const parsed =
+    typeof value === 'number' ? value : typeof value === 'string' && /^\d+$/.test(value) ? Number(value) : NaN
+  return Number.isSafeInteger(parsed) && parsed >= 0 ? parsed : null
 }
 /** Normalizes the platform's optional colour hints without inventing a style. */
 function danmakuColor(value: unknown): string | null {
@@ -389,6 +397,7 @@ export function parseWork(value: unknown): Work {
   const authorUrl =
     authorProfileUrl(author.profile_url ?? author.profileUrl ?? data.author_url) ??
     (authorId ? `${AUTHOR_PROFILE_PREFIX}${authorId}` : null)
+  const diggCount = optionalCount(object(data.statistics).digg_count ?? data.digg_count)
   return {
     id: numericId(data.aweme_id),
     title: title.slice(0, 20_000),
@@ -397,6 +406,7 @@ export function parseWork(value: unknown): Work {
     authorUrl,
     publishedAt: Number.isSafeInteger(data.create_time) ? data.create_time : 0,
     durationMs: Number.isSafeInteger(durationValue) && durationValue > 0 ? durationValue : 0,
+    diggCount,
     coverUrl:
       first(video.cover?.url_list) ??
       first(video.origin_cover?.url_list) ??
@@ -473,6 +483,82 @@ export function parseFavoritesPage(data: Obj, options: { allowEmpty?: boolean } 
   }
   return { items, cursor, hasMore, skipped, received: list.length }
 }
+export interface MixPage {
+  /** Collection metadata from mix_info when the platform includes it. */
+  mix: { id: string; name: string; author: string } | null
+  items: Work[]
+  cursor: string
+  hasMore: boolean
+  skipped: CollectionPage['skipped']
+  received: number
+}
+/**
+ * Parses one page of a Douyin collection (mix). The collection id must match
+ * the requested mix_id so a mismatched response can never be imported.
+ */
+export function parseMixPage(data: Obj, mixId: string, options: { allowEmpty?: boolean } = {}): MixPage {
+  assertBusinessResponse(data, { operation: 'mixItems' })
+  const list = collectionList(data, 'aweme_list', '合集作品')
+  if (![0, 1, false, true, '0', '1'].includes(data.has_more))
+    throw new AppError('UPSTREAM_CHANGED', '合集接口缺少可信的分页结束标记。')
+  const hasMore = [1, true, '1'].includes(data.has_more)
+  const cursor = pageCursor(data.cursor ?? data.max_cursor, hasMore, true)
+  if (hasMore && !list.length && !options.allowEmpty)
+    throw new AppError('EMPTY_PAGE', '合集返回空列表但仍标记更多，进度未推进。')
+  const info = object(data.mix_info)
+  const infoId = info.mix_id == null ? '' : String(info.mix_id)
+  if (infoId && !/^\d{1,30}$/.test(infoId))
+    throw new AppError('UPSTREAM_CHANGED', '合集接口返回了无效的合集标识。')
+  if (infoId && infoId !== mixId)
+    throw new AppError('UPSTREAM_CHANGED', '合集接口返回的合集与请求的合集不一致。')
+  let name = text(info.mix_name ?? info.name ?? info.title).trim()
+  let author = text(object(info.author).nickname).trim()
+  // Recent responses sometimes omit the top-level mix_info name; the same
+  // metadata may still ride on the first listed works.
+  if (!name || !author) {
+    for (const entry of list.slice(0, 5)) {
+      const itemInfo = object(object(entry).mix_info)
+      const itemId = itemInfo.mix_id == null ? '' : String(itemInfo.mix_id)
+      if (itemId && itemId !== mixId) continue
+      if (!name) name = text(itemInfo.mix_name ?? itemInfo.name ?? itemInfo.title).trim()
+      if (!author) author = text(object(itemInfo.author).nickname).trim()
+      if (name && author) break
+    }
+  }
+  const mix =
+    infoId || name || author
+      ? { id: infoId || mixId, name: name.slice(0, 200), author: author.slice(0, 500) }
+      : null
+  const items: Work[] = [],
+    skipped: CollectionPage['skipped'] = []
+  for (const [position, value] of list.entries()) {
+    try {
+      items.push(parseWork(value))
+    } catch (error) {
+      if (!(error instanceof AppError) || error.code !== 'INVALID_RESPONSE') throw error
+      const id = object(value).aweme_id
+      skipped.push({
+        position: position + 1,
+        ...(typeof id === 'string' && /^\d{1,30}$/.test(id) ? { workId: id } : {})
+      })
+    }
+  }
+  return { mix, items, cursor, hasMore, skipped, received: list.length }
+}
+/**
+ * Reads the collection a single work belongs to from a work detail response.
+ * Returns null when the work is not part of any collection.
+ */
+export function parseWorkMix(data: Obj, workId: string): { id: string; name: string; author: string } | null {
+  assertDetailResponse(data, workId)
+  const detail = object(data.aweme_detail)
+  const info = object(detail.mix_info ?? detail.mixInfo)
+  const infoId = info.mix_id == null ? '' : String(info.mix_id)
+  if (!/^\d{8,30}$/.test(infoId)) return null
+  const name = text(info.mix_name ?? info.mixName ?? info.name ?? info.title).trim()
+  const author = text(object(info.author).nickname).trim()
+  return { id: infoId, name: name.slice(0, 200), author: author.slice(0, 500) }
+}
 function collectionList(data: Obj, field: string, label: string): unknown[] {
   if (Array.isArray(data[field])) return data[field]
   // Empty collection endpoints can omit their array or return null. This is
@@ -505,6 +591,51 @@ export function parseFavoriteFolders(
         throw new AppError('UPSTREAM_CHANGED', '收藏夹列表存在缺失或无效的收藏夹标识，原有分类保留。')
       }
     }),
+    cursor: pageCursor(data.cursor ?? data.max_cursor, hasMore, true),
+    hasMore
+  }
+}
+/**
+ * Parses one page of the collections starred by the account (收藏 → 合集).
+ * Display metadata is best-effort; entries without a valid collection id are
+ * skipped so one malformed row cannot hide the picker.
+ */
+export function parseMixList(
+  data: Obj,
+  options: { allowEmpty?: boolean } = {}
+): { mixes: FavoriteMixSummary[]; cursor: string; hasMore: boolean } {
+  assertBusinessResponse(data, { operation: 'mixList' })
+  if (![0, 1, false, true, '0', '1'].includes(data.has_more))
+    throw new AppError('UPSTREAM_CHANGED', '收藏合集接口缺少可信的列表或结束标记。')
+  const list = collectionList(data, 'mix_infos', '合集')
+  const hasMore = [1, true, '1'].includes(data.has_more)
+  if (hasMore && !list.length && !options.allowEmpty)
+    throw new AppError('EMPTY_PAGE', '收藏合集返回空列表但仍标记更多，断点未推进。')
+  const mixes: FavoriteMixSummary[] = []
+  const seen = new Set<string>()
+  for (const value of list) {
+    const row = object(value)
+    const raw = row.mix_id
+    const mixId =
+      typeof raw === 'string'
+        ? raw
+        : typeof raw === 'number' && Number.isSafeInteger(raw) && raw > 0
+          ? String(raw)
+          : ''
+    if (!/^\d{1,30}$/.test(mixId) || seen.has(mixId)) continue
+    seen.add(mixId)
+    const statis = object(row.statis)
+    mixes.push({
+      mixId,
+      title: (text(row.mix_name ?? row.name ?? row.title).trim() || `合集 ${mixId.slice(-6)}`).slice(0, 200),
+      author: text(object(row.author).nickname).trim().slice(0, 500),
+      coverUrl: first(object(row.cover_url).url_list),
+      episodeCount: nonNegativeCount(statis.updated_to_episode),
+      playCount: nonNegativeCount(statis.play_vv)
+    })
+  }
+  return {
+    mixes,
     cursor: pageCursor(data.cursor ?? data.max_cursor, hasMore, true),
     hasMore
   }

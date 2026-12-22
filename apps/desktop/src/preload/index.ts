@@ -4,6 +4,7 @@ import {
   CHANGED,
   BEFORE_QUIT,
   DOWNLOAD_PROGRESS,
+  DRAWER_IMPORT_PROGRESS,
   QUIT_READY,
   SENSE_VOICE_PROGRESS,
   TOP_CONTROLS_VISIBILITY,
@@ -13,6 +14,7 @@ import {
 } from '../shared/channels'
 import type {
   DesktopAPI,
+  DrawerImportProgress,
   SenseVoiceDownloadProgress,
   TopControlsVisibility,
   UpdateDownloadProgress
@@ -57,6 +59,11 @@ const api: DesktopAPI = {
     const listener = (_event: Electron.IpcRendererEvent, progress: DownloadProgress) => callback(progress)
     ipcRenderer.on(DOWNLOAD_PROGRESS, listener)
     return () => ipcRenderer.removeListener(DOWNLOAD_PROGRESS, listener)
+  },
+  onDrawerImportProgress(callback) {
+    const listener = (_event: Electron.IpcRendererEvent, progress: DrawerImportProgress) => callback(progress)
+    ipcRenderer.on(DRAWER_IMPORT_PROGRESS, listener)
+    return () => ipcRenderer.removeListener(DRAWER_IMPORT_PROGRESS, listener)
   },
   onUpdateProgress(callback) {
     const listener = (_event: Electron.IpcRendererEvent, progress: UpdateDownloadProgress) =>

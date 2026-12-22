@@ -26,6 +26,7 @@ const query = {
   year: null,
   month: null,
   sort: 'published' as const,
+  direction: 'desc' as const,
   offset: 0,
   limit: 60
 }
@@ -653,4 +654,26 @@ it('re-verifies every folder when the user explicitly syncs folders again', () =
   expect(resumed.stage).toBe('folders')
   expect(resumed.foldersTotal).toBe(2)
   expect(resumed.foldersDone).toBe(0)
+})
+
+it('restores an unavailable work when the favorites scan returns it again', () => {
+  const { store } = setup()
+  store.call('savePage', {
+    accountId: 'a',
+    remoteId: 'remote-a',
+    items: [work('1')],
+    cursor: '0',
+    hasMore: false
+  })
+  store.call('setWorkAvailability', { workId: '1', unavailable: true, coverCached: true, at: 100 })
+  store.call('appPreferences', {
+    preferences: { hideUnavailableWorks: true, hideUnavailableIncludeCovers: true }
+  })
+  expect(store.call('query', { ...query, source: 'likes' }).total).toBe(0)
+
+  const task = store.call('favoritesStart', { accountId: 'a', id: 'fav-scan' })
+  save(store, task, { items: [work('1')] })
+
+  expect(store.call('query', { ...query, source: 'likes' }).items.map((entry) => entry.id)).toEqual(['1'])
+  expect(store.call('query', { ...query, source: 'favorites' }).items.map((entry) => entry.id)).toEqual(['1'])
 })

@@ -20,6 +20,9 @@
   position: absolute;
   inset: 0;
   z-index: 2;
+  /* Bottom edge of the favorite panel lines up with the danmaku settings popover:
+     footer bottom padding (8px) + control height (26px) + the menu's 10px offset. */
+  --favorite-dialog-bottom: 44px;
   display: flex;
   min-width: 0;
   min-height: 0;
@@ -166,6 +169,7 @@ html[data-player-controls='hidden'] .player-heading {
   position: absolute;
   top: 50%;
   height: var(--gallery-bar-height);
+  border-radius: 2px;
   transform: translateY(-50%);
   transition: height 0.12s;
 }
@@ -486,9 +490,12 @@ html[data-player-controls='hidden'] .player-heading {
 .next-image {
   right: 24px;
 }
+/* 图集页码放在舞台右下角，避开标题栏右上角的窗口控制按钮和底部文案。
+   只显示页码；“轮播”作为进度条下方、连播左侧常驻的带框选项，手动翻图后
+   取消勾选（slidePinned），重新勾选即继续自动轮播。 */
 .gallery-status {
   position: absolute;
-  top: 12px;
+  bottom: 12px;
   right: 24px;
   z-index: 4;
   display: flex;
@@ -501,16 +508,6 @@ html[data-player-controls='hidden'] .player-heading {
   color: var(--player-text);
   box-shadow: var(--player-shadow);
   font-size: 12px;
-}
-.gallery-status button {
-  border: 1px solid var(--player-line);
-  background: var(--player-surface2);
-  color: var(--player-text);
-  font-size: 12px;
-  padding: 5px 10px;
-}
-.gallery-status button:hover:not(:disabled) {
-  background: var(--player-hover);
 }
 /* Shown only while the stage is zoomed; click restores 1x. Sits below the
    30px floating heading (返回 button) so the two never overlap. */
@@ -1239,14 +1236,41 @@ button.transcript-jump:active {
   align-items: center;
   justify-content: center;
 }
+/* 悬浮（或键盘聚焦）图标时展开竖条音量条；单击图标只做静音/恢复切换。
+   默认隐藏但不卸载，保证布局与对齐不受影响。 */
 .gallery-music-volume-popover {
   position: absolute;
   z-index: 4;
-  bottom: calc(100% + 8px);
+  bottom: calc(100% + 1px);
   left: 50%;
-  width: 36px;
-  height: 83px;
+  width: 28px;
+  height: 78px;
+  border-radius: 14px;
+  border: 1px solid var(--player-line);
+  background: var(--player-surface);
+  box-shadow: var(--player-shadow);
   transform: translateX(-50%);
+  opacity: 0;
+  visibility: hidden;
+  pointer-events: none;
+  transition:
+    opacity 0.12s ease,
+    visibility 0.12s;
+}
+.gallery-music-volume:hover .gallery-music-volume-popover,
+.gallery-music-volume:has(:focus-visible) .gallery-music-volume-popover {
+  opacity: 1;
+  visibility: visible;
+  pointer-events: auto;
+}
+/* 透明桥接区盖住按钮与音量条之间的空隙，鼠标上移时不会因离开按钮而收起。 */
+.gallery-music-volume-popover::after {
+  content: '';
+  position: absolute;
+  top: 100%;
+  left: 0;
+  right: 0;
+  height: 12px;
 }
 .gallery-music-volume-popover input {
   appearance: none;
@@ -1254,7 +1278,7 @@ button.transcript-jump:active {
   top: 50%;
   left: 50%;
   width: 65px;
-  height: 24px;
+  height: 28px;
   padding: 0;
   margin: 0;
   border: 0;
@@ -1264,8 +1288,8 @@ button.transcript-jump:active {
   cursor: pointer;
 }
 .gallery-music-volume-popover input::-webkit-slider-runnable-track {
-  height: 4px;
-  border-radius: 2px;
+  height: 6px;
+  border-radius: 3px;
   background: linear-gradient(
     to right,
     var(--player-track) var(--volume-progress),
@@ -1274,27 +1298,27 @@ button.transcript-jump:active {
 }
 .gallery-music-volume-popover input::-webkit-slider-thumb {
   appearance: none;
-  width: 12px;
-  height: 12px;
-  margin-top: -4px;
+  width: 16px;
+  height: 16px;
+  margin-top: -5px;
   border: 0;
   border-radius: 50%;
   background: var(--player-thumb);
   box-shadow: 0 1px 4px #0008;
 }
 .gallery-music-volume-popover input::-moz-range-track {
-  height: 4px;
-  border-radius: 2px;
+  height: 6px;
+  border-radius: 3px;
   background: var(--player-track-muted);
 }
 .gallery-music-volume-popover input::-moz-range-progress {
-  height: 4px;
-  border-radius: 2px;
+  height: 6px;
+  border-radius: 3px;
   background: var(--player-track);
 }
 .gallery-music-volume-popover input::-moz-range-thumb {
-  width: 12px;
-  height: 12px;
+  width: 16px;
+  height: 16px;
   border: 0;
   border-radius: 50%;
   background: var(--player-thumb);
@@ -1384,56 +1408,98 @@ button.transcript-jump:active {
 .danmaku-menu {
   position: absolute;
   z-index: 6;
-  right: -6px;
+  left: -6px;
   bottom: calc(100% + 10px);
-  width: 216px;
-  padding: 10px 12px;
+  width: 248px;
+  padding: 14px 16px 12px;
   border: 1px solid var(--player-line);
-  border-radius: 10px;
+  border-radius: 12px;
   background: var(--player-surface);
   box-shadow: var(--player-shadow);
   display: flex;
   flex-direction: column;
-  gap: 10px;
+  gap: 14px;
 }
-.danmaku-menu-row {
+.danmaku-menu-item {
+  display: flex;
+  flex-direction: column;
+  gap: 9px;
+}
+.danmaku-menu-head {
   display: flex;
   align-items: center;
   justify-content: space-between;
   gap: 8px;
-  font-size: 12px;
-  color: var(--player-text);
-}
-.danmaku-menu-options {
-  display: flex;
-  gap: 4px;
-}
-.danmaku-menu-row input[type='range'] {
-  width: 96px;
-  margin: 0;
-}
-.danmaku-menu-value {
-  min-width: 30px;
-  text-align: right;
-  font-size: 11px;
+  font-size: 13px;
   color: var(--player-muted);
 }
-.playback-controls .danmaku-menu-options button {
+.danmaku-menu-head-values {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+}
+.danmaku-menu-value {
+  font-size: 13px;
+  color: var(--player-text);
+  font-variant-numeric: tabular-nums;
+}
+.playback-controls .danmaku-bold-toggle {
   width: auto;
-  min-width: 34px;
   height: 24px;
-  padding: 0 8px;
+  padding: 0 10px;
+  border: 1px solid #ff3b5c;
+  border-radius: 6px;
+  background: rgba(255, 44, 85, 0.22);
+  color: #fff;
   font-size: 12px;
-  color: var(--player-text);
+  font-weight: 700;
+  line-height: 1;
+}
+.playback-controls .danmaku-bold-toggle:hover:not(:disabled) {
+  background: rgba(255, 44, 85, 0.32);
+  color: #fff;
+}
+.playback-controls .danmaku-bold-toggle[aria-pressed='false'] {
+  border-color: var(--player-line);
+  background: transparent;
+  color: var(--player-muted);
+  font-weight: 500;
+}
+.playback-controls .danmaku-bold-toggle[aria-pressed='false']:hover:not(:disabled) {
   background: var(--player-hover);
-}
-.playback-controls .danmaku-menu-options button:hover:not(:disabled) {
-  background: var(--line);
   color: var(--player-text);
 }
-.playback-controls .danmaku-menu-options button[aria-pressed='true'] {
-  color: var(--player-text);
-  background: var(--line);
+/* 高于 .player-tools input[type='range']（同一播放器工具栏内的 65px 音量条规则）。 */
+.playback-controls .danmaku-menu input[type='range'] {
+  appearance: none;
+  -webkit-appearance: none;
+  width: 100%;
+  height: 16px;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  cursor: pointer;
+}
+.playback-controls .danmaku-menu input[type='range']::-webkit-slider-runnable-track {
+  height: 4px;
+  border-radius: 999px;
+  background: linear-gradient(
+    to right,
+    #ff2c55 0 var(--fill, 0%),
+    var(--player-track-muted) var(--fill, 0%) 100%
+  );
+}
+.playback-controls .danmaku-menu input[type='range']::-webkit-slider-thumb {
+  appearance: none;
+  -webkit-appearance: none;
+  width: 14px;
+  height: 14px;
+  margin-top: -5px;
+  border: 0;
+  border-radius: 50%;
+  background: var(--player-thumb);
+  box-shadow: 0 1px 4px rgba(0, 0, 0, 0.45);
 }
 .danmaku-menu-hint {
   margin: 0;
@@ -1503,6 +1569,13 @@ button.transcript-jump:active {
 .player-footer .continuous-control {
   margin-left: 5px;
 }
+/* “轮播”与“连播”并排时由 player-tools 的 gap 控制间距，不再叠加左边距。 */
+.player-footer .carousel-control {
+  margin-left: 5px;
+}
+.player-footer .carousel-control + .continuous-control {
+  margin-left: 0;
+}
 .player-footer input[type='checkbox'] {
   width: auto;
   accent-color: var(--player-control-text);
@@ -1510,15 +1583,44 @@ button.transcript-jump:active {
 .player-view.is-clean .player-heading,
 .player-view.is-clean .player-notice,
 .player-view.is-clean .player-footer,
-.player-view.is-clean .stage > :not(video, audio, img, .video-surface, .video-backdrop, .gallery-backdrop) {
+.player-view.is-clean
+  .stage
+  > :not(video, audio, img, .video-surface, .video-backdrop, .gallery-backdrop, .speed-notice) {
   display: none;
+}
+/* Playback speed OSD shown briefly after the speed shortcuts (top-left). */
+.speed-notice {
+  position: absolute;
+  top: 38px;
+  left: 8px;
+  z-index: 6;
+  padding: 6px 14px;
+  border-radius: 4px;
+  background: rgba(72, 72, 72, 0.78);
+  color: #fff;
+  font-size: 28px;
+  font-weight: 500;
+  line-height: 1.15;
+  font-variant-numeric: tabular-nums;
+  pointer-events: none;
+  user-select: none;
+  animation: speed-notice-in 0.12s ease-out;
+}
+@keyframes speed-notice-in {
+  from {
+    opacity: 0;
+    transform: scale(0.92);
+  }
+  to {
+    opacity: 1;
+    transform: none;
+  }
 }
 .player-time {
   font-size: 11px;
   font-variant-numeric: tabular-nums;
   color: var(--player-muted);
   white-space: nowrap;
-  min-width: 85px;
 }
 .player-queue-position {
   grid-column: 2;
@@ -1579,9 +1681,13 @@ button.transcript-jump:active {
 }
 /* The persistent favorite bar shares the right column with the queue: lift the
    queue's bottom edge above the bar instead of letting the bar cover the list.
-   --favorite-bar-height is published only while the bar is open (plus its gap). */
+   --favorite-bar-height is published only while the bar is open (height + 8px gap),
+   so anchor it to the bar's own bottom edge to keep that 8px gap unchanged. */
 .queue-panel[data-side='right'] {
-  bottom: calc(var(--player-footer-height, 0px) + 12px + var(--favorite-bar-height, 0px));
+  bottom: calc(var(--player-footer-height, 0px) + 12px);
+}
+.player-shell:has(.favorite-dialog-bar) .queue-panel[data-side='right'] {
+  bottom: calc(var(--favorite-dialog-bottom, 44px) + var(--favorite-bar-height, 0px));
 }
 /* The left queue panel floats over the stage, so keep the caption text clear of it. */
 .player-shell:has(.queue-panel[data-side='left']) .media-caption {
@@ -1630,6 +1736,33 @@ button.transcript-jump:active {
 .queue-heading > button {
   margin-left: auto;
   padding: 4px;
+}
+.queue-modes {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  margin-left: 2px;
+  padding: 2px;
+  border-radius: 7px;
+  background: var(--player-hover);
+}
+.queue-modes button {
+  display: grid;
+  place-items: center;
+  width: 24px;
+  height: 22px;
+  padding: 0;
+  border: 0;
+  border-radius: 5px;
+  background: transparent;
+  color: var(--player-muted);
+}
+.queue-modes button:hover:not(:disabled) {
+  color: var(--player-text);
+}
+.queue-modes button[aria-pressed='true'] {
+  background: var(--player-surface2);
+  color: var(--player-text);
 }
 .player-shell:fullscreen .queue-panel {
   top: 12px;
@@ -1711,6 +1844,63 @@ button.transcript-jump:active {
   font-size: 12px;
   color: #ffb1bd;
 }
+/* 容器窄于该值时底栏控件收紧间距和音量条宽度，让所有按钮仍能排在一行。
+   窗口最小宽度（MIN_WINDOW_WIDTH）按最窄时仍能一行放下全部按钮计算。 */
+@container player (max-width: 1280px) {
+  .playback-controls > div {
+    gap: 4px;
+  }
+  .player-tools input[type='range'] {
+    width: 45px;
+  }
+}
+/* 窗口逼近最小宽度（MIN_WINDOW_WIDTH）时再收紧一档：更窄的按钮、间距与
+   音乐进度条，让全部按钮在最窄窗口下仍能排成一行。 */
+@container player (max-width: 1000px) {
+  .playback-controls > div {
+    gap: 3px;
+  }
+  .playback-controls button {
+    width: 24px;
+  }
+  .playback-controls .speed-trigger {
+    width: 40px;
+  }
+  .player-tools input[type='range'] {
+    width: 35px;
+  }
+  .player-footer label {
+    gap: 4px;
+    font-size: 10px;
+  }
+  .gallery-music-time {
+    font-size: 11px;
+  }
+}
+/* 窗口窄于 1200px 时左右对称列放不下全部工具，改用弹性一行：主控件区占
+   剩余宽度（章节名过长时截断），页码和工具组保持自然宽度；此时页码不再
+   严格居中。背景音乐进度条在剩余空间里伸展，贴在中间的队列进度左侧，
+   窗口越窄它越短（最长 170px 与宽屏一致，最窄 80px）。宽度低于 780px（多见于放大界面缩放）时
+   退回对称网格自动换行，避免控件溢出。 */
+@container player (max-width: 1199px) and (min-width: 780px) {
+  .playback-controls {
+    display: flex;
+  }
+  .playback-controls .player-main-controls {
+    flex: 1 1 0;
+  }
+  .playback-controls .player-queue-position {
+    flex: 0 0 auto;
+  }
+  .playback-controls .player-tools {
+    flex: 0 0 auto;
+  }
+  .playback-controls .gallery-music-seek {
+    flex: 1 1 110px;
+    min-width: 80px;
+    max-width: 170px;
+  }
+}
 @container player (max-width: 760px) {
   .playback-controls > div {
     gap: 4px;
@@ -1723,7 +1913,7 @@ button.transcript-jump:active {
     width: 45px;
   }
   .gallery-music-volume-popover {
-    height: 63px;
+    height: 54px;
   }
   .gallery-music-volume-popover input {
     width: 45px;

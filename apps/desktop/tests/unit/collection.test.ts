@@ -30,6 +30,7 @@ const query = {
   year: null,
   month: null,
   sort: 'published' as const,
+  direction: 'desc' as const,
   offset: 0,
   limit: 60
 }
@@ -336,7 +337,12 @@ describe('request scheduling and task control', () => {
     expect(order).toEqual(['page1', 'media', 'page2'])
     expect(lane.pending).toBe(false)
   })
-  function serviceFixture(response: (cursor: string) => Promise<Record<string, unknown>>, overrides = {}) {
+  function serviceFixture(
+    response: (cursor: string) => Promise<Record<string, unknown>>,
+    overrides = {},
+    log?: (line: string) => void,
+    onFullTraversalComplete?: (accountId: string) => void
+  ) {
     const { store } = setup(),
       cursors: string[] = [],
       lane = new RequestLane()
@@ -375,7 +381,10 @@ describe('request scheduling and task control', () => {
       (_id, operation, background) => lane.run(!!background, () => operation(() => {})),
       async () => store.call('accounts', undefined)[0]!,
       () => {},
-      { interval: 1, retry: 1, pagesPerSegment: 2, segmentMs: 60000, cooldown: 1, ...overrides }
+      { interval: 1, retry: 1, pagesPerSegment: 2, segmentMs: 60000, cooldown: 1, ...overrides },
+      undefined,
+      log,
+      onFullTraversalComplete
     )
     services.push(service)
     return { service, store, cursors, releases: () => releases, cancelled: () => cancelled }
@@ -662,5 +671,56 @@ describe('request scheduling and task control', () => {
       errorCode: 'NO_AVAILABLE_ITEMS'
     })
     expect(store.call('query', query).total).toBe(0)
+  })
+  it('remembers whether a full traversal was started for rescan or like order', async () => {
+    const { service, store } = serviceFixture(async (cursor) => ({
+      aweme_list: [{ aweme_id: String(Number(cursor) + 1) }],
+      max_cursor: String(Number(cursor) + 1),
+      has_more: Number(cursor) < 1
+    }))
+    const task = await service.start('a', 'full', 'rescan')
+    expect(task.origin).toBe('rescan')
+    await expect.poll(() => store.call('collection', { accountId: 'a' })?.status).toBe('completed')
+    expect(store.call('collection', { accountId: 'a' })?.origin).toBe('rescan')
+    expect(store.call('collectionEstimate', { accountId: 'a' })).toEqual({
+      likes: 2,
+      lastFullPages: 2
+    })
+    const next = await service.start('a', 'full', 'like-order')
+    expect(next.origin).toBe('like-order')
+    await expect.poll(() => store.call('collection', { accountId: 'a' })?.status).toBe('completed')
+    expect(store.call('collection', { accountId: 'a' })?.origin).toBe('like-order')
+  })
+  it('logs added work ids and works that stay without a like order after a full traversal', async () => {
+    const lines: string[] = []
+    const { service, store } = serviceFixture(
+      async () => ({
+        aweme_list: [{ aweme_id: '1' }],
+        max_cursor: '10',
+        has_more: 0
+      }),
+      {},
+      (line) => lines.push(line)
+    )
+    save(store, [work('99')], '0', false)
+    await service.start('a', 'full', 'like-order')
+    await expect.poll(() => store.call('collection', { accountId: 'a' })?.status).toBe('completed')
+    expect(lines.some((line) => line.includes('新增 1 条作品：1'))).toBe(true)
+    expect(lines.some((line) => line.includes('无法补齐点赞顺序的作品 1 条：99'))).toBe(true)
+  })
+  it('notifies only after a completed full traversal', async () => {
+    const completed: string[] = []
+    const { service, store } = serviceFixture(
+      async () => ({ aweme_list: [{ aweme_id: '1' }], max_cursor: '10', has_more: 0 }),
+      {},
+      undefined,
+      (accountId) => completed.push(accountId)
+    )
+    await service.start('a', 'update')
+    await expect.poll(() => store.call('collection', { accountId: 'a' })?.status).toBe('completed')
+    expect(completed).toEqual([])
+    await service.start('a', 'full', 'like-order')
+    await expect.poll(() => store.call('collection', { accountId: 'a' })?.status).toBe('completed')
+    await expect.poll(() => completed).toEqual(['a'])
   })
 })

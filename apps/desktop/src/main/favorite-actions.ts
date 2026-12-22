@@ -2,9 +2,12 @@ import { randomUUID } from 'node:crypto'
 import { WRITEBACK_BATCH_LIMIT, WRITEBACK_SESSION_TTL_MS } from '../shared/contracts'
 import type {
   Account,
+  DrawerImportFailure,
+  FavoriteDrawer,
   FavoriteEditor,
   FavoriteFolder,
   FavoriteFolderDiff,
+  FavoriteMixSummary,
   PlaybackScope,
   Work
 } from '../shared/contracts'
@@ -15,8 +18,12 @@ import {
   parseFavoriteFolders,
   parseFavoriteFolder,
   parseFavoritesPage,
+  parseMixList,
+  parseMixPage,
+  parseWorkMix,
   parseWriteResult
 } from './douyin/parse'
+import { parseMixLink, resolveMixShortLink } from './douyin/mix-link'
 import { AppError } from './errors'
 
 type Scope = PlaybackScope & { workId: string }
@@ -28,8 +35,56 @@ type WritebackProgress = {
   total: number
   scopeRemaining: number
 }
+type DrawerImportProgressUpdate = {
+  phase: 'resolving' | 'importing'
+  page: number
+  imported: number
+  skipped: number
+  title: string
+  drawerId: string | null
+}
+type DrawerImportOptions = {
+  onProgress?: (progress: DrawerImportProgressUpdate) => void
+  check?: () => void
+}
+type DrawerImportBatchUpdate = DrawerImportProgressUpdate & {
+  batch: {
+    index: number
+    total: number
+    succeeded: number
+    skippedCollections: number
+    failed: number
+    added: number
+  }
+}
+type DrawerImportBatchOptions = {
+  onProgress?: (progress: DrawerImportBatchUpdate) => void
+  check?: () => void
+  /** Retrying failed collections completes drawers that stopped partway. */
+  retry?: boolean
+}
+type DrawerImportBatchResult = {
+  cancelled: boolean
+  succeeded: number
+  skippedCollections: number
+  added: number
+  failures: DrawerImportFailure[]
+}
+type DrawerImportResult = {
+  cancelled: boolean
+  drawer: FavoriteDrawer | null
+  mixId: string
+  mixTitle: string
+  added: number
+  skipped: number
+  pages: number
+}
 /** Space between individual platform writes; batch spacing is a separate setting. */
 const WRITEBACK_WRITE_INTERVAL_MS = 1000
+/** Spacing between collection pages keeps a large import well below write-back rates. */
+const IMPORT_PAGE_INTERVAL_MS = 800
+/** Bounds a runaway mix cursor to at most 10,000 works before stopping. */
+const MAX_IMPORT_PAGES = 500
 /**
  * Failures that do not prove a write was ignored. A follow-up cloud listing
  * decides: for a deletion an absent folder means the write took effect; for a
@@ -50,6 +105,11 @@ function folderSecret(folder: FavoriteFolder): string {
   if (folder.private === undefined)
     throw new AppError('FOLDER_CHANGED', '无法确认云端收藏夹的隐私状态，请重新核实收藏夹后重试。')
   return folder.private ? '1' : '0'
+}
+/** Appends “ (n)” to a drawer title while keeping the dialog's 30-char limit. */
+function suffixedMixTitle(base: string, index: number): string {
+  const suffix = ` (${index})`
+  return `${base.slice(0, Math.max(1, 30 - suffix.length))}${suffix}`
 }
 type Editor = {
   scope: Scope
@@ -79,7 +139,9 @@ export class FavoriteActions {
     private readonly identity: (accountId: string, check: () => void) => Promise<Account>,
     private readonly changed: () => void,
     /** Serializes one platform request at a time; writeback releases it between items. */
-    private readonly platform: Platform = (action) => action()
+    private readonly platform: Platform = (action) => action(),
+    /** Resolves short links through the system network stack in Electron. */
+    private readonly fetchShortLink: typeof fetch = fetch
   ) {}
   async idle(stop = false): Promise<void> {
     if (stop) this.writeEpoch++
@@ -791,7 +853,9 @@ export class FavoriteActions {
     return this.run(accountId, async (check) => {
       const account = await this.identity(accountId, check)
       if (!account.remoteId) throw new AppError('AUTH_REQUIRED', '请先登录并核验账号。')
-      const folder = (await this.db.call('favoriteFolders', { accountId })).find(
+      // Drawers backed by a pure local container are hidden from folder lists
+      // but still own members that can be removed.
+      const folder = (await this.db.call('favoriteFolders', { accountId, includeContainers: true })).find(
         (entry) => entry.id === folderId
       )
       if (!folder) throw new AppError('FOLDER_CHANGED', '收藏夹已不存在，请重新读取。')
@@ -854,7 +918,9 @@ export class FavoriteActions {
       if (!account.remoteId) throw new AppError('AUTH_REQUIRED', '请先登录并核验账号。')
       if (fromFolderId === toFolderId) throw new AppError('INVALID_INPUT', '目标收藏夹不能与原收藏夹相同。')
       const folders = await this.db.call('favoriteFolders', { accountId })
-      const from = folders.find((entry) => entry.id === fromFolderId)
+      const from = (await this.db.call('favoriteFolders', { accountId, includeContainers: true })).find(
+        (entry) => entry.id === fromFolderId
+      )
       if (!from) throw new AppError('FOLDER_CHANGED', '原收藏夹已不存在，请重新读取。')
       const to = folders.find((entry) => entry.id === toFolderId)
       if (!to) throw new AppError('FOLDER_CHANGED', '目标收藏夹已不存在，请重新读取。')
@@ -979,7 +1045,11 @@ export class FavoriteActions {
         throw new AppError('INVALID_INPUT', '同一收藏夹不能同时加入和移出。')
 
       const folders = await this.db.call('favoriteFolders', { accountId })
-      const from = folders.find((folder) => folder.id === fromFolderId)
+      // The source folder may be a drawer's pure local container, which is
+      // hidden from folder lists but still holds the selected members.
+      const from = (await this.db.call('favoriteFolders', { accountId, includeContainers: true })).find(
+        (folder) => folder.id === fromFolderId
+      )
       if (!from) throw new AppError('FOLDER_CHANGED', '原收藏夹已不存在，请重新读取。')
       const additions = [...new Set(addFolderIds)].map((id) => {
         const folder = folders.find((entry) => entry.id === id)
@@ -1706,6 +1776,369 @@ export class FavoriteActions {
       completedItems,
       skippedItems,
       truncated: operations.length > batch.length
+    }
+  }
+  /**
+   * Imports a Douyin collection into a new local container drawer. Pages are
+   * saved as they arrive so an interrupted or cancelled import keeps what it
+   * already read; the drawer itself is created only after the first page was
+   * read. Every platform request goes through `platform` so other interactive
+   * requests can interleave between pages instead of waiting for the import.
+   */
+  async importDrawerFromLink(
+    accountId: string,
+    link: string,
+    title: string | null,
+    options: DrawerImportOptions = {}
+  ): Promise<DrawerImportResult> {
+    const onProgress = options.onProgress ?? (() => {})
+    const check = options.check ?? (() => {})
+    const account = await this.platform(() => this.identity(accountId, check))
+    if (!account.remoteId) throw new AppError('AUTH_REQUIRED', '请先登录并核验抖音账号。')
+    onProgress({
+      phase: 'resolving',
+      page: 0,
+      imported: 0,
+      skipped: 0,
+      title: title?.trim() ?? '',
+      drawerId: null
+    })
+    let parsed = parseMixLink(link)
+    if (parsed.kind === 'short') {
+      parsed = await resolveMixShortLink(parsed.url, this.fetchShortLink)
+      check()
+    }
+    let mixId: string
+    let mixTitle = title?.trim() ?? ''
+    if (parsed.kind === 'mix') {
+      mixId = parsed.mixId
+    } else if (parsed.kind === 'work') {
+      // Work links carry no collection id; read the collection from the detail.
+      const workId = parsed.workId
+      const data = await this.platform(() => this.engine.request(accountId, 'detail', { aweme_id: workId }))
+      check()
+      const mix = parseWorkMix(data, workId)
+      if (!mix) throw new AppError('INVALID_INPUT', '这个作品不属于任何合集，无法作为合集导入。')
+      mixId = mix.id
+      if (!mixTitle && mix.name) mixTitle = mix.name.slice(0, 30)
+    } else {
+      throw new AppError(
+        'INVALID_INPUT',
+        parsed.kind === 'invalid'
+          ? parsed.reason
+          : parsed.kind === 'favoriteMixes'
+            ? '这是收藏合集页链接，请在选择要导入的合集后再导入。'
+            : '链接无法识别，请粘贴抖音合集链接。'
+      )
+    }
+    return this.pullCollection(accountId, account.remoteId, mixId, {
+      drawerId: null,
+      title: mixTitle,
+      source: { kind: 'mix', id: mixId },
+      onProgress,
+      check
+    })
+  }
+  /**
+   * Re-reads the collection a drawer was imported from and adds works that are
+   * not in the drawer yet.
+   */
+  async refreshDrawerFromCollection(
+    accountId: string,
+    drawerId: string,
+    options: DrawerImportOptions = {}
+  ): Promise<DrawerImportResult> {
+    const onProgress = options.onProgress ?? (() => {})
+    const check = options.check ?? (() => {})
+    const account = await this.platform(() => this.identity(accountId, check))
+    if (!account.remoteId) throw new AppError('AUTH_REQUIRED', '请先登录并核验抖音账号。')
+    const drawer = (await this.db.call('favoriteDrawers', { accountId })).find(
+      (entry) => entry.id === drawerId
+    )
+    if (!drawer) throw new AppError('DRAWER_CHANGED', '抽屉已变化，请重新读取。')
+    if (!drawer.source)
+      throw new AppError('INVALID_INPUT', '这个抽屉不是从合集链接导入的，没有可更新的合集。')
+    onProgress({
+      phase: 'resolving',
+      page: 0,
+      imported: 0,
+      skipped: 0,
+      title: drawer.title,
+      drawerId
+    })
+    return this.pullCollection(accountId, account.remoteId, drawer.source.id, {
+      drawerId,
+      title: drawer.title,
+      source: null,
+      onProgress,
+      check
+    })
+  }
+  /**
+   * Reads the collections starred by the account (收藏 → 合集) page by page.
+   * Only list pages are requested; nothing is imported until the user picks.
+   * Collections that already have a local drawer are marked for the picker.
+   */
+  async listFavoriteMixes(
+    accountId: string,
+    options: { check?: () => void; onProgress?: (page: number) => void } = {}
+  ): Promise<FavoriteMixSummary[]> {
+    const check = options.check ?? (() => {})
+    const account = await this.platform(() => this.identity(accountId, check))
+    if (!account.remoteId) throw new AppError('AUTH_REQUIRED', '请先登录并核验抖音账号。')
+    const mixes: FavoriteMixSummary[] = []
+    const seen = new Set<string>()
+    const visited = new Set<string>()
+    let cursor = '0'
+    for (let page = 0; page < MAX_IMPORT_PAGES; page++) {
+      check()
+      if (visited.has(cursor)) throw new AppError('CURSOR_STALLED', '收藏合集分页游标重复，已停止读取。')
+      visited.add(cursor)
+      const parsed = parseMixList(
+        await this.platform(() => this.engine.request(accountId, 'mixList', { cursor, count: '12' })),
+        { allowEmpty: true }
+      )
+      check()
+      for (const mix of parsed.mixes)
+        if (!seen.has(mix.mixId)) {
+          seen.add(mix.mixId)
+          mixes.push(mix)
+        }
+      options.onProgress?.(page + 1)
+      if (!parsed.hasMore) break
+      if (!parsed.mixes.length)
+        throw new AppError('EMPTY_PAGE', '收藏合集返回空列表但仍标记更多，已停止读取。')
+      if (page + 1 >= MAX_IMPORT_PAGES)
+        throw new AppError('TOO_MANY_ITEMS', '收藏合集分页过多，已停止读取，请稍后重试。')
+      cursor = parsed.cursor
+      await this.pauseImport(check)
+    }
+    const imported = new Map<string, string>()
+    for (const drawer of await this.db.call('favoriteDrawers', { accountId }))
+      if (drawer.source?.kind === 'mix') imported.set(drawer.source.id, drawer.id)
+    return mixes.map((mix) => ({ ...mix, importedDrawerId: imported.get(mix.mixId) ?? null }))
+  }
+  /**
+   * Imports the chosen collections into new drawers one after another.
+   * Already imported collections are skipped, a failing collection is recorded
+   * and the remaining ones continue, and a title clash gets a numeric suffix
+   * because the drawer can be renamed afterwards.
+   */
+  async importDrawersFromMixes(
+    accountId: string,
+    mixIds: string[],
+    options: DrawerImportBatchOptions = {}
+  ): Promise<DrawerImportBatchResult> {
+    const onProgress = options.onProgress ?? (() => {})
+    const check = options.check ?? (() => {})
+    const account = await this.platform(() => this.identity(accountId, check))
+    if (!account.remoteId) throw new AppError('AUTH_REQUIRED', '请先登录并核验抖音账号。')
+    const cancelledError = (error: unknown): boolean =>
+      error instanceof AppError && error.code === 'CANCELLED'
+    const batch = {
+      index: 0,
+      total: mixIds.length,
+      succeeded: 0,
+      skippedCollections: 0,
+      failed: 0,
+      added: 0
+    }
+    const failures: DrawerImportFailure[] = []
+    let cancelled = false
+    for (let index = 0; index < mixIds.length; index++) {
+      const mixId = mixIds[index]!
+      batch.index = index + 1
+      try {
+        check()
+        if (index > 0) await this.pauseImport(check)
+      } catch (error) {
+        if (cancelledError(error)) {
+          cancelled = true
+          break
+        }
+        throw error
+      }
+      const existing = (await this.db.call('favoriteDrawers', { accountId })).find(
+        (drawer) => drawer.source?.kind === 'mix' && drawer.source.id === mixId
+      )
+      if (existing && !options.retry) {
+        batch.skippedCollections++
+        onProgress({
+          phase: 'importing',
+          page: 0,
+          imported: 0,
+          skipped: 0,
+          title: existing.title,
+          drawerId: existing.id,
+          batch: { ...batch }
+        })
+        continue
+      }
+      let currentTitle = existing?.title || `合集 ${mixId.slice(-6)}`
+      try {
+        const result = await this.pullCollection(accountId, account.remoteId, mixId, {
+          // A retry resumes a drawer that a previous failure left partway.
+          drawerId: existing?.id ?? null,
+          title: existing?.title ?? '',
+          source: existing ? null : { kind: 'mix', id: mixId },
+          autoSuffixTitle: true,
+          onProgress: (progress) => {
+            if (progress.title) currentTitle = progress.title
+            onProgress({
+              ...progress,
+              batch: { ...batch, added: batch.added + progress.imported }
+            })
+          },
+          check
+        })
+        if (result.cancelled) {
+          cancelled = true
+          break
+        }
+        batch.succeeded++
+        batch.added += result.added
+        currentTitle = result.mixTitle
+        onProgress({
+          phase: 'importing',
+          page: result.pages,
+          imported: result.added,
+          skipped: result.skipped,
+          title: result.mixTitle,
+          drawerId: result.drawer?.id ?? null,
+          batch: { ...batch }
+        })
+      } catch (error) {
+        if (cancelledError(error)) {
+          cancelled = true
+          break
+        }
+        batch.failed++
+        failures.push({
+          mixId,
+          title: currentTitle,
+          message: error instanceof AppError ? error.message : '导入失败，请稍后重试。'
+        })
+        onProgress({
+          phase: 'importing',
+          page: 0,
+          imported: 0,
+          skipped: 0,
+          title: currentTitle,
+          drawerId: null,
+          batch: { ...batch }
+        })
+      }
+    }
+    return {
+      cancelled,
+      succeeded: batch.succeeded,
+      skippedCollections: batch.skippedCollections,
+      added: batch.added,
+      failures
+    }
+  }
+  private async pullCollection(
+    accountId: string,
+    remoteId: string,
+    mixId: string,
+    state: {
+      drawerId: string | null
+      title: string
+      source: { kind: 'mix'; id: string } | null
+      onProgress: NonNullable<DrawerImportOptions['onProgress']>
+      check: () => void
+      /** A batch import appends a numeric suffix instead of stopping on a name clash. */
+      autoSuffixTitle?: boolean
+    }
+  ): Promise<DrawerImportResult> {
+    const { onProgress, check } = state
+    let mixTitle = state.title
+    let drawer: FavoriteDrawer | null = null
+    let source = state.source
+    let added = 0,
+      skipped = 0,
+      pages = 0
+    const visited = new Set<string>()
+    let cursor = '0'
+    try {
+      for (let page = 0; page < MAX_IMPORT_PAGES; page++) {
+        check()
+        if (visited.has(cursor)) throw new AppError('CURSOR_STALLED', '合集分页游标重复，已停止导入。')
+        visited.add(cursor)
+        const data = parseMixPage(
+          await this.platform(() =>
+            this.engine.request(accountId, 'mixItems', {
+              mix_id: mixId,
+              cursor,
+              count: '20'
+            })
+          ),
+          mixId,
+          { allowEmpty: true }
+        )
+        check()
+        if (page === 0) {
+          if (!data.items.length && !data.hasMore)
+            throw new AppError('EMPTY_PAGE', '这个合集里没有可以导入的作品。')
+          if (!mixTitle) mixTitle = (data.mix?.name || `合集 ${mixId.slice(-6)}`).slice(0, 30)
+        }
+        let saved: { drawer: FavoriteDrawer; added: number; skipped: number } | null = null
+        let titleCandidate = mixTitle
+        for (let attempt = 0; saved === null; attempt++) {
+          try {
+            saved = await this.db.call('favoriteDrawerImport', {
+              accountId,
+              remoteId,
+              title: titleCandidate,
+              drawerId: state.drawerId,
+              source,
+              works: data.items
+            })
+            mixTitle = titleCandidate
+          } catch (error) {
+            if (!(error instanceof AppError) || error.code !== 'FOLDER_EXISTS') throw error
+            if (!state.autoSuffixTitle || state.drawerId || attempt >= 99)
+              throw new AppError(
+                'FOLDER_EXISTS',
+                `已有同名抽屉或收藏夹“${titleCandidate}”，请填写其他抽屉名称后重试。`
+              )
+            titleCandidate = suffixedMixTitle(mixTitle, attempt + 2)
+          }
+        }
+        state.drawerId = saved.drawer.id
+        source = null
+        drawer = saved.drawer
+        added += saved.added
+        skipped += saved.skipped
+        pages++
+        onProgress({
+          phase: 'importing',
+          page: pages,
+          imported: added,
+          skipped,
+          title: mixTitle,
+          drawerId: drawer.id
+        })
+        if (!data.hasMore) return { cancelled: false, drawer, mixId, mixTitle, added, skipped, pages }
+        cursor = data.cursor
+        await this.pauseImport(check)
+      }
+      throw new AppError('TOO_MANY_ITEMS', '合集分页过多，已停止导入；已导入的内容保留在抽屉中。')
+    } catch (error) {
+      if (error instanceof AppError && error.code === 'CANCELLED')
+        return { cancelled: true, drawer, mixId, mixTitle, added, skipped, pages }
+      // The drawer may already hold earlier pages; refresh the list so they
+      // are visible even when the import stopped partway.
+      if (added > 0) this.changed()
+      throw error
+    }
+  }
+  /** Waits between collection pages; a pending cancel ends the pause promptly. */
+  private async pauseImport(check: () => void): Promise<void> {
+    const until = Date.now() + IMPORT_PAGE_INTERVAL_MS
+    while (Date.now() < until) {
+      await new Promise<void>((resolve) => setTimeout(resolve, Math.min(200, until - Date.now())))
+      check()
     }
   }
 }

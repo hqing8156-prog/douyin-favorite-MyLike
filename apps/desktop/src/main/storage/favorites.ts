@@ -1,9 +1,19 @@
 import type { DatabaseSync } from 'node:sqlite'
-import type { FavoritesTask, FavoriteFolder, PendingFavoriteWrite, Work } from '../../shared/contracts'
+import type {
+  FavoritesTask,
+  FavoriteFolder,
+  FavoriteDrawer,
+  FavoriteDrawerChild,
+  LocalMediaFolderEntry,
+  LocalMediaWorkEntry,
+  PendingFavoriteWrite,
+  Work
+} from '../../shared/contracts'
 import { AppError } from '../errors'
 import { keptCoverUrl } from '../../shared/media-url'
 import { randomUUID } from 'node:crypto'
 import { FavoriteState } from './favorite-state'
+import type { ScannedLocalWork } from '../local-media'
 
 export const favoritesMigration = `
 ALTER TABLE playback_queues ADD COLUMN source TEXT NOT NULL DEFAULT 'likes';
@@ -35,6 +45,39 @@ export type FavoritesPage = {
   checkpointCursor?: string
   traversedCursors?: string[]
 }
+/** Parent directory of a Windows or POSIX folder path; null at a drive root. */
+export function parentFolderPath(folderPath: string): string | null {
+  const trimmed = folderPath.replace(/[\\/]+$/, '')
+  const index = Math.max(trimmed.lastIndexOf('\\'), trimmed.lastIndexOf('/'))
+  if (index <= 0) return null
+  const parent = trimmed.slice(0, index)
+  return /^[A-Za-z]:$/.test(parent) ? `${parent}\\` : parent
+}
+function parseStoredPaths(value: string | null): string[] {
+  if (!value) return []
+  try {
+    const parsed: unknown = JSON.parse(value)
+    return Array.isArray(parsed) ? parsed.filter((item): item is string => typeof item === 'string') : []
+  } catch {
+    return []
+  }
+}
+function storedWorkFiles(
+  kind: string,
+  videoPath: string | null,
+  videoPaths: string | null,
+  imagePaths: string | null
+): string[] {
+  if (kind === 'video') {
+    const paths = parseStoredPaths(videoPaths)
+    return paths.length ? paths : videoPath ? [videoPath] : []
+  }
+  return parseStoredPaths(imagePaths)
+}
+function scannedWorkFiles(work: ScannedLocalWork): string[] {
+  if (work.kind === 'video') return work.videoPaths ?? (work.videoPath ? [work.videoPath] : [])
+  return work.imagePaths ?? []
+}
 export class FavoritesStore {
   private readonly state: FavoriteState
   constructor(
@@ -52,6 +95,9 @@ export class FavoritesStore {
     if (!columns.has('localTitle')) db.exec('ALTER TABLE favorite_folder_links ADD COLUMN localTitle TEXT')
     if (!columns.has('hiddenLocally'))
       db.exec('ALTER TABLE favorite_folder_links ADD COLUMN hiddenLocally INTEGER NOT NULL DEFAULT 0')
+    // Local-media folders (imported from disk) never take part in cloud writeback.
+    if (!columns.has('localMedia'))
+      db.exec('ALTER TABLE favorite_folder_links ADD COLUMN localMedia INTEGER NOT NULL DEFAULT 0')
     const folderOverrideColumns = new Set(
       (db.prepare('PRAGMA table_info(favorite_folder_overrides)').all() as { name: string }[]).map(
         (column) => column.name
@@ -151,10 +197,16 @@ export class FavoritesStore {
         .get(folderId, accountId)?.marker ?? 'manual'
     )
   }
-  folders(accountId: string): FavoriteFolder[] {
+  /**
+   * Local folder records, excluding pure local containers created for a
+   * drawer: those are grouping helpers only, never shown as favorite folders
+   * and never written back to the cloud. Callers that manage drawers pass
+   * includeContainers=true.
+   */
+  folders(accountId: string, includeContainers = false): FavoriteFolder[] {
     const folders = this.db
       .prepare(
-        `SELECT f.id,l.remoteId,l.localOnly,l.managedLocally,
+        `SELECT f.id,l.remoteId,l.localOnly,l.managedLocally,l.localMedia,
         coalesce(l.localTitle,f.title) AS title,f.remoteCount,l.isPrivate AS isPrivate,
         (SELECT count(*) FROM saved_members m WHERE m.accountId=f.accountId AND m.folderId=f.id) AS localCount,
         (SELECT k.coverUrl FROM saved_members m JOIN works k ON k.id=m.workId
@@ -166,13 +218,17 @@ export class FavoritesStore {
           WHERE o.accountId=f.accountId AND o.folderId=f.id AND o.desired=1 AND o.synced=0)
           AS pendingWrites
         FROM saved_folders f LEFT JOIN favorite_folder_links l ON l.accountId=f.accountId AND l.localId=f.id
-        WHERE f.accountId=? AND coalesce(l.hiddenLocally,0)=0 ORDER BY title,f.id`
+        LEFT JOIN favorite_drawers d ON d.accountId=f.accountId AND d.folderId=f.id AND d.container=1
+        WHERE f.accountId=? AND coalesce(l.hiddenLocally,0)=0${
+          includeContainers ? '' : ' AND d.folderId IS NULL AND coalesce(l.localMedia,0)=0'
+        } ORDER BY title,f.id`
       )
       .all(accountId) as unknown as {
       id: string
       remoteId: string | null
       localOnly: number | null
       managedLocally: number | null
+      localMedia: number | null
       isPrivate: number | null
       title: string
       remoteCount: number
@@ -186,6 +242,7 @@ export class FavoritesStore {
       remoteId: folder.remoteId ?? null,
       localOnly: !!folder.localOnly,
       managedLocally: !!folder.managedLocally,
+      localMedia: !!folder.localMedia,
       pendingWrites: folder.pendingWrites,
       private: !!folder.isPrivate
     }))
@@ -401,6 +458,915 @@ export class FavoritesStore {
       return result
     })
   }
+  private isDrawer(accountId: string, folderId: string): boolean {
+    return !!this.db
+      .prepare('SELECT 1 FROM favorite_drawers WHERE accountId=? AND folderId=?')
+      .get(accountId, folderId)
+  }
+  private drawerOwner(accountId: string, folderId: string): string | null {
+    const row = this.db
+      .prepare('SELECT drawerId FROM favorite_drawer_members WHERE accountId=? AND folderId=?')
+      .get(accountId, folderId) as { drawerId: string } | undefined
+    return row?.drawerId ?? null
+  }
+  private drawerChildren(accountId: string, drawerId: string): FavoriteDrawerChild[] {
+    const rows = this.db
+      .prepare(
+        `SELECT m.folderId AS id,
+        coalesce(l.localTitle,f.title) AS title,
+        l.localOnly AS localOnly,
+        (SELECT count(*) FROM saved_members s WHERE s.accountId=m.accountId AND s.folderId=m.folderId) AS localCount,
+        (SELECT k.coverUrl FROM saved_members s JOIN works k ON k.id=s.workId
+          WHERE s.accountId=m.accountId AND s.folderId=m.folderId AND nullif(trim(k.coverUrl),'') IS NOT NULL
+          ORDER BY s.rowid DESC LIMIT 1) AS coverUrl
+        FROM favorite_drawer_members m
+        JOIN saved_folders f ON f.accountId=m.accountId AND f.id=m.folderId
+        LEFT JOIN favorite_folder_links l ON l.accountId=f.accountId AND l.localId=f.id
+        WHERE m.accountId=? AND m.drawerId=? AND coalesce(l.hiddenLocally,0)=0
+        ORDER BY m.position, f.title, f.id`
+      )
+      .all(accountId, drawerId) as unknown as {
+      id: string
+      title: string
+      localOnly: number | null
+      localCount: number
+      coverUrl: string | null
+    }[]
+    return rows.map((row) => ({
+      id: row.id,
+      title: row.title,
+      localCount: row.localCount,
+      localOnly: !!row.localOnly,
+      coverUrl: row.coverUrl ?? null
+    }))
+  }
+  drawers(accountId: string): FavoriteDrawer[] {
+    const rows = this.db
+      .prepare(
+        `SELECT d.folderId AS id, coalesce(l.localTitle,f.title) AS title,
+        d.localMedia AS localMedia,
+        s.kind AS sourceKind, s.sourceId AS sourceId
+        FROM favorite_drawers d
+        JOIN saved_folders f ON f.accountId=d.accountId AND f.id=d.folderId
+        LEFT JOIN favorite_folder_links l ON l.accountId=f.accountId AND l.localId=f.id
+        LEFT JOIN favorite_drawer_sources s ON s.accountId=d.accountId AND s.drawerId=d.folderId
+        WHERE d.accountId=? AND coalesce(l.hiddenLocally,0)=0
+        ORDER BY d.position, d.createdAt, f.title, f.id`
+      )
+      .all(accountId) as unknown as {
+      id: string
+      title: string
+      localMedia: number | null
+      sourceKind: string | null
+      sourceId: string | null
+    }[]
+    return rows.map((row) => {
+      const children = this.drawerChildren(accountId, row.id)
+      const ids = [row.id, ...children.map((child) => child.id)]
+      const placeholders = ids.map(() => '?').join(',')
+      const totalCount = Number(
+        (
+          this.db
+            .prepare(
+              `SELECT count(DISTINCT workId) AS n FROM saved_members WHERE accountId=? AND folderId IN (${placeholders})`
+            )
+            .get(accountId, ...ids) as { n: number }
+        ).n
+      )
+      const ownCount = Number(
+        (
+          this.db
+            .prepare(
+              `SELECT count(*) AS n FROM saved_members m
+              WHERE m.accountId=? AND m.folderId=?
+                AND NOT EXISTS (
+                  SELECT 1 FROM favorite_drawer_members d
+                  JOIN saved_members c ON c.accountId=d.accountId AND c.workId=m.workId AND c.folderId=d.folderId
+                  WHERE d.accountId=m.accountId AND d.drawerId=m.folderId
+                )`
+            )
+            .get(accountId, row.id) as { n: number }
+        ).n
+      )
+      const coverUrl =
+        (
+          this.db
+            .prepare(
+              `SELECT k.coverUrl FROM saved_members m JOIN works k ON k.id=m.workId
+              WHERE m.accountId=? AND m.folderId IN (${placeholders}) AND nullif(trim(k.coverUrl),'') IS NOT NULL
+              ORDER BY m.rowid DESC LIMIT 1`
+            )
+            .get(accountId, ...ids) as { coverUrl: string } | undefined
+        )?.coverUrl ?? null
+      const ownCoverUrl =
+        (
+          this.db
+            .prepare(
+              `SELECT k.coverUrl FROM saved_members m JOIN works k ON k.id=m.workId
+              WHERE m.accountId=? AND m.folderId=? AND nullif(trim(k.coverUrl),'') IS NOT NULL
+              ORDER BY m.rowid DESC LIMIT 1`
+            )
+            .get(accountId, row.id) as { coverUrl: string } | undefined
+        )?.coverUrl ?? null
+      const importedContent = !!this.db
+        .prepare(
+          `SELECT 1 FROM saved_members m JOIN saved_items si ON si.accountId=m.accountId AND si.workId=m.workId
+          WHERE m.accountId=? AND m.folderId IN (${placeholders}) AND si.origin='drawer-import' LIMIT 1`
+        )
+        .get(accountId, ...ids)
+      return {
+        id: row.id,
+        title: row.title,
+        coverUrl,
+        ownCoverUrl,
+        folderCount: children.length,
+        ownCount,
+        totalCount,
+        source: row.sourceKind && row.sourceId ? { kind: row.sourceKind as 'mix', id: row.sourceId } : null,
+        importedContent,
+        localMedia: !!row.localMedia,
+        children
+      }
+    })
+  }
+  drawerCreate(input: {
+    accountId: string
+    remoteId: string
+    title: string
+    folderId?: string | null
+  }): FavoriteDrawer {
+    return this.transaction(() => this.createDrawer(input))
+  }
+  private createDrawer(input: {
+    accountId: string
+    remoteId: string
+    title: string
+    folderId?: string | null
+  }): FavoriteDrawer {
+    const folders = this.folders(input.accountId, true)
+    let drawerId: string
+    const container = input.folderId ? 0 : 1
+    if (input.folderId) {
+      const folder = folders.find((entry) => entry.id === input.folderId)
+      if (!folder) throw new AppError('FOLDER_CHANGED', '收藏夹已变化，请重新选择。')
+      if (this.isDrawer(input.accountId, folder.id))
+        throw new AppError('DRAWER_EXISTS', '这个收藏夹已经是抽屉了，请直接进入。')
+      if (this.drawerOwner(input.accountId, folder.id))
+        throw new AppError('DRAWER_FOLDER_USED', '这个收藏夹已在其他抽屉中，请先从原抽屉移除。')
+      drawerId = folder.id
+    } else {
+      // A pure local container is never written back to the cloud.
+      const title = input.title.trim()
+      if (input.remoteId) this.verifyIdentity(input.accountId, input.remoteId)
+      if (folders.some((folder) => folder.title === title))
+        throw new AppError('FOLDER_EXISTS', '已有同名收藏夹，请直接选择它作为抽屉。')
+      drawerId = `local-${randomUUID()}`
+      const run = this.task(input.accountId)?.id ?? 'manual'
+      this.db
+        .prepare('INSERT INTO saved_folders(accountId,id,title,remoteCount,seenRun) VALUES(?,?,?,0,?)')
+        .run(input.accountId, drawerId, title, run)
+      this.db
+        .prepare(
+          'INSERT INTO favorite_folder_links(accountId,localId,remoteId,localOnly,isPrivate,managedLocally) VALUES(?,?,NULL,1,1,1)'
+        )
+        .run(input.accountId, drawerId)
+    }
+    const position = Number(
+      (
+        this.db
+          .prepare('SELECT coalesce(max(position),-1)+1 AS p FROM favorite_drawers WHERE accountId=?')
+          .get(input.accountId) as { p: number }
+      ).p
+    )
+    this.db
+      .prepare(
+        'INSERT INTO favorite_drawers(accountId,folderId,position,createdAt,container) VALUES(?,?,?,?,?)'
+      )
+      .run(input.accountId, drawerId, position, Date.now(), container)
+    return this.drawers(input.accountId).find((entry) => entry.id === drawerId)!
+  }
+  /**
+   * Imports works read from a Douyin collection into a local container drawer.
+   * Without a drawerId the first call creates the container; later calls append
+   * pages to the same drawer. Imported works are tagged in saved_items so they
+   * never count as cloud favorites or get queued for writeback.
+   */
+  drawerImport(input: {
+    accountId: string
+    remoteId: string
+    title?: string | null
+    drawerId?: string | null
+    source?: { kind: 'mix'; id: string } | null
+    works: Work[]
+  }): { drawer: FavoriteDrawer; added: number; skipped: number } {
+    return this.transaction(() => {
+      let drawerId = input.drawerId ?? null
+      if (!drawerId) {
+        const title = (input.title ?? '').trim()
+        if (!title) throw new AppError('INVALID_INPUT', '缺少抽屉名称。')
+        drawerId = this.createDrawer({
+          accountId: input.accountId,
+          remoteId: input.remoteId,
+          title,
+          folderId: null
+        }).id
+      } else {
+        const row = this.db
+          .prepare('SELECT container FROM favorite_drawers WHERE accountId=? AND folderId=?')
+          .get(input.accountId, drawerId) as { container: number } | undefined
+        if (!row) throw new AppError('DRAWER_CHANGED', '抽屉已变化，请重新读取。')
+        if (!row.container) throw new AppError('INVALID_INPUT', '只能向本地容器抽屉导入合集。')
+      }
+      if (input.source) {
+        if (input.source.kind !== 'mix' || !/^\d{1,30}$/.test(input.source.id))
+          throw new AppError('INVALID_INPUT', '合集来源无效。')
+        const now = Date.now()
+        this.db
+          .prepare(
+            `INSERT INTO favorite_drawer_sources(accountId,drawerId,kind,sourceId,createdAt,updatedAt) VALUES(?,?,?,?,?,?)
+            ON CONFLICT(accountId,drawerId) DO UPDATE SET kind=excluded.kind,sourceId=excluded.sourceId,updatedAt=excluded.updatedAt`
+          )
+          .run(input.accountId, drawerId, input.source.kind, input.source.id, now, now)
+      }
+      const run = this.task(input.accountId)?.id ?? 'manual'
+      const member = this.db.prepare(
+        'INSERT OR IGNORE INTO saved_members(accountId,folderId,workId,seenRun) VALUES(?,?,?,?)'
+      )
+      let added = 0,
+        skipped = 0
+      for (const work of input.works) {
+        this.writeWork(input.accountId, work, 'drawer-import')
+        if (Number(member.run(input.accountId, drawerId, work.id, run).changes)) added++
+        else skipped++
+      }
+      return {
+        drawer: this.drawers(input.accountId).find((entry) => entry.id === drawerId)!,
+        added,
+        skipped
+      }
+    })
+  }
+  /**
+   * Creates local-media drawers and their subfolders up front so the drawer
+   * cards can render immediately; works are added later in the background.
+   */
+  localFolderRegister(input: {
+    accountId: string
+    remoteId: string
+    folders: { title: string; children: string[] }[]
+  }): { drawers: { id: string; childIds: string[] }[] } {
+    return this.transaction(() => {
+      const created: { id: string; childIds: string[] }[] = []
+      const run = 'local'
+      for (const folder of input.folders) {
+        const title = this.uniqueDrawerTitle(input.accountId, folder.title)
+        const drawer = this.createDrawer({
+          accountId: input.accountId,
+          remoteId: input.remoteId,
+          title,
+          folderId: null
+        })
+        const drawerId = drawer.id
+        this.db
+          .prepare('UPDATE favorite_drawers SET localMedia=1 WHERE accountId=? AND folderId=?')
+          .run(input.accountId, drawerId)
+        this.db
+          .prepare('UPDATE favorite_folder_links SET localMedia=1 WHERE accountId=? AND localId=?')
+          .run(input.accountId, drawerId)
+        const childIds: string[] = []
+        let position = 0
+        for (const childTitle of folder.children) {
+          const childId = `local-${randomUUID()}`
+          this.db
+            .prepare('INSERT INTO saved_folders(accountId,id,title,remoteCount,seenRun) VALUES(?,?,?,0,?)')
+            .run(input.accountId, childId, childTitle.trim().slice(0, 30) || '未命名文件夹', run)
+          this.db
+            .prepare(
+              'INSERT INTO favorite_folder_links(accountId,localId,remoteId,localOnly,isPrivate,managedLocally,localMedia) VALUES(?,?,NULL,1,1,1,1)'
+            )
+            .run(input.accountId, childId)
+          this.db
+            .prepare(
+              'INSERT INTO favorite_drawer_members(accountId,drawerId,folderId,position) VALUES(?,?,?,?)'
+            )
+            .run(input.accountId, drawerId, childId, position++)
+          childIds.push(childId)
+        }
+        created.push({ id: drawerId, childIds })
+      }
+      return { drawers: created }
+    })
+  }
+  /** Adds local works to one already-registered local-media folder. */
+  localFolderAddWorks(input: { accountId: string; folderId: string; works: LocalMediaWorkEntry[] }): {
+    added: number
+  } {
+    return this.transaction(() => {
+      const link = this.db
+        .prepare('SELECT localMedia FROM favorite_folder_links WHERE accountId=? AND localId=?')
+        .get(input.accountId, input.folderId) as { localMedia: number } | undefined
+      if (!link?.localMedia) throw new AppError('FOLDER_CHANGED', '本地视频夹已变化，请重新读取。')
+      const member = this.db.prepare(
+        'INSERT OR IGNORE INTO saved_members(accountId,folderId,workId,seenRun) VALUES(?,?,?,?)'
+      )
+      let added = 0
+      for (const entry of input.works) {
+        this.writeWork(input.accountId, entry.work, 'local-import')
+        this.writeLocalWork(entry)
+        if (Number(member.run(input.accountId, input.folderId, entry.work.id, 'local').changes)) added++
+      }
+      return { added }
+    })
+  }
+  /**
+   * Resolves the original folder behind a local-media drawer so it can be
+   * rescanned. Fresh imports keep paths in local_works; when the drawer itself
+   * has no works (only subfolders), the root is the parent of a child path.
+   */
+  localFolderSource(input: { accountId: string; drawerId: string }): {
+    id: string
+    title: string
+    path: string
+    children: { id: string; title: string; path: string | null }[]
+  } | null {
+    const row = this.db
+      .prepare(
+        `SELECT d.folderId AS id, coalesce(l.localTitle,f.title) AS title
+        FROM favorite_drawers d
+        JOIN saved_folders f ON f.accountId=d.accountId AND f.id=d.folderId
+        LEFT JOIN favorite_folder_links l ON l.accountId=f.accountId AND l.localId=f.id
+        WHERE d.accountId=? AND d.folderId=? AND coalesce(l.localMedia,0)=1
+          AND coalesce(l.hiddenLocally,0)=0`
+      )
+      .get(input.accountId, input.drawerId) as { id: string; title: string } | undefined
+    if (!row) return null
+    const folderPaths = (folderId: string) =>
+      (
+        this.db
+          .prepare(
+            `SELECT DISTINCT lw.folderPath FROM saved_members s
+            JOIN local_works lw ON lw.workId=s.workId
+            WHERE s.accountId=? AND s.folderId=?`
+          )
+          .all(input.accountId, folderId) as { folderPath: string }[]
+      ).map((entry) => entry.folderPath)
+    const children = this.drawerChildren(input.accountId, row.id).map((child) => ({
+      id: child.id,
+      title: child.title,
+      path: folderPaths(child.id)[0] ?? null
+    }))
+    const childPath = children.find((child) => child.path)?.path ?? null
+    const root = folderPaths(row.id)[0] ?? (childPath ? parentFolderPath(childPath) : null)
+    if (!root) return null
+    return { ...row, path: root, children }
+  }
+  /**
+   * Incrementally syncs a local-media drawer with a fresh folder scan. Works
+   * are matched by their file paths: unchanged works keep their id, cover and
+   * playback progress; a gallery whose files were regrouped keeps the old work
+   * with the largest overlap (e.g. `_1.._20` absorbing a stray `__16`); only
+   * new files create works and only vanished files remove them. Subfolders are
+   * matched by title so kept folders keep their id too.
+   */
+  localFolderSync(input: {
+    accountId: string
+    drawerId: string
+    rootPath: string
+    works: ScannedLocalWork[]
+    children: { title: string; path: string; works: ScannedLocalWork[] }[]
+  }): {
+    added: number
+    updated: number
+    removed: number
+    covers: { workId: string; sourcePath: string }[]
+  } {
+    return this.transaction(() => {
+      const accountId = input.accountId
+      const link = this.db
+        .prepare('SELECT localMedia FROM favorite_folder_links WHERE accountId=? AND localId=?')
+        .get(accountId, input.drawerId) as { localMedia: number } | undefined
+      if (!link?.localMedia) throw new AppError('DRAWER_CHANGED', '本地视频夹已变化，请重新读取。')
+      const run = 'local'
+      const childrenBefore = this.db
+        .prepare(
+          `SELECT m.folderId AS id, f.title AS title
+          FROM favorite_drawer_members m
+          JOIN saved_folders f ON f.accountId=m.accountId AND f.id=m.folderId
+          WHERE m.accountId=? AND m.drawerId=?`
+        )
+        .all(accountId, input.drawerId) as { id: string; title: string }[]
+      const childByTitle = new Map<string, string>()
+      for (const child of childrenBefore) childByTitle.set(child.title, child.id)
+      const targets: { folderId: string; folderPath: string; works: ScannedLocalWork[] }[] = []
+      const keptChildIds = new Set<string>()
+      for (const child of input.children) {
+        const title = child.title.trim().slice(0, 30) || '未命名文件夹'
+        let folderId = childByTitle.get(title)
+        if (folderId && keptChildIds.has(folderId)) folderId = undefined
+        if (!folderId) {
+          folderId = `local-${randomUUID()}`
+          this.db
+            .prepare('INSERT INTO saved_folders(accountId,id,title,remoteCount,seenRun) VALUES(?,?,?,0,?)')
+            .run(accountId, folderId, title, run)
+          this.db
+            .prepare(
+              'INSERT INTO favorite_folder_links(accountId,localId,remoteId,localOnly,isPrivate,managedLocally,localMedia) VALUES(?,?,NULL,1,1,1,1)'
+            )
+            .run(accountId, folderId)
+        }
+        keptChildIds.add(folderId)
+        targets.push({ folderId, folderPath: child.path, works: child.works })
+      }
+      const removedChildIds = childrenBefore.map((child) => child.id).filter((id) => !keptChildIds.has(id))
+      const removedChildWorkIds = removedChildIds.length
+        ? (
+            this.db
+              .prepare(
+                `SELECT DISTINCT workId FROM saved_members WHERE accountId=? AND folderId IN (${removedChildIds
+                  .map(() => '?')
+                  .join(',')})`
+              )
+              .all(accountId, ...removedChildIds) as { workId: string }[]
+          ).map((row) => row.workId)
+        : []
+      // Rebuild drawer membership in scan order; kept subfolders keep their id.
+      this.db
+        .prepare('DELETE FROM favorite_drawer_members WHERE accountId=? AND drawerId=?')
+        .run(accountId, input.drawerId)
+      let position = 0
+      for (const target of targets) {
+        this.db
+          .prepare(
+            'INSERT INTO favorite_drawer_members(accountId,drawerId,folderId,position) VALUES(?,?,?,?)'
+          )
+          .run(accountId, input.drawerId, target.folderId, position++)
+      }
+      for (const folderId of removedChildIds) {
+        this.db
+          .prepare('DELETE FROM favorite_drawers WHERE accountId=? AND folderId=?')
+          .run(accountId, folderId)
+        for (const table of ['favorite_write_ops', 'favorite_folder_overrides', 'favorite_member_overrides'])
+          this.db.prepare(`DELETE FROM ${table} WHERE accountId=? AND folderId=?`).run(accountId, folderId)
+        this.db
+          .prepare('DELETE FROM favorite_drawer_members WHERE accountId=? AND folderId=?')
+          .run(accountId, folderId)
+        this.db
+          .prepare('DELETE FROM favorite_folder_links WHERE accountId=? AND localId=?')
+          .run(accountId, folderId)
+        this.db.prepare('DELETE FROM saved_folders WHERE accountId=? AND id=?').run(accountId, folderId)
+      }
+      const keepFolderIds = [input.drawerId, ...targets.map((target) => target.folderId)]
+      const existingRows = (
+        this.db
+          .prepare(
+            `SELECT s.folderId AS folderId, lw.workId AS workId, lw.mediaKind AS mediaKind,
+            lw.videoPath AS videoPath, lw.videoPaths AS videoPaths, lw.imagePaths AS imagePaths
+            FROM saved_members s JOIN local_works lw ON lw.workId=s.workId
+            WHERE s.accountId=? AND s.folderId IN (${keepFolderIds.map(() => '?').join(',')})`
+          )
+          .all(accountId, ...keepFolderIds) as {
+          folderId: string
+          workId: string
+          mediaKind: 'video' | 'gallery'
+          videoPath: string | null
+          videoPaths: string | null
+          imagePaths: string | null
+        }[]
+      ).map((row) => ({
+        folderId: row.folderId,
+        workId: row.workId,
+        kind: row.mediaKind,
+        files: storedWorkFiles(row.mediaKind, row.videoPath, row.videoPaths, row.imagePaths)
+      }))
+      const existingByFolder = new Map<string, typeof existingRows>()
+      for (const row of existingRows) {
+        const list = existingByFolder.get(row.folderId) ?? []
+        list.push(row)
+        existingByFolder.set(row.folderId, list)
+      }
+      const workFromScan = (id: string, scanned: ScannedLocalWork): Work => ({
+        id,
+        title: scanned.title.slice(0, 500) || '未命名作品',
+        author: scanned.author.slice(0, 500),
+        authorId: scanned.authorId,
+        authorUrl: null,
+        publishedAt: scanned.publishedAt,
+        coverUrl: `mylike://local/cover/${id}`,
+        mediaType: scanned.kind,
+        isLive: false,
+        durationMs: 0,
+        awemeType: scanned.kind === 'gallery' ? 68 : null,
+        diggCount: null
+      })
+      const covers: { workId: string; sourcePath: string }[] = []
+      const removed: { workId: string; folderId: string }[] = []
+      for (const workId of removedChildWorkIds) removed.push({ workId, folderId: '' })
+      let added = 0
+      let updated = 0
+      const syncFolder = (folderId: string, folderPath: string, scannedWorks: ScannedLocalWork[]) => {
+        const existing = existingByFolder.get(folderId) ?? []
+        const matched = new Set<string>()
+        for (const scanned of scannedWorks) {
+          const scanFiles = scannedWorkFiles(scanned)
+          const scanSet = new Set(scanFiles)
+          let best: { workId: string; overlap: number; first: string | null } | null = null
+          for (const candidate of existing) {
+            if (matched.has(candidate.workId) || candidate.kind !== scanned.kind) continue
+            const overlap = candidate.files.filter((file) => scanSet.has(file)).length
+            if (overlap <= 0) continue
+            if (!best || overlap > best.overlap)
+              best = { workId: candidate.workId, overlap, first: candidate.files[0] ?? null }
+          }
+          const videoPaths = scanned.kind === 'video' ? scanFiles : []
+          const imagePaths = scanned.kind === 'gallery' ? scanFiles : []
+          if (best) {
+            matched.add(best.workId)
+            this.writeWork(accountId, workFromScan(best.workId, scanned), 'local-import')
+            this.db
+              .prepare(
+                `UPDATE local_works SET mediaKind=?,videoPath=?,videoPaths=?,imagePaths=?,folderPath=?,scannedAt=? WHERE workId=?`
+              )
+              .run(
+                scanned.kind,
+                scanned.videoPath ?? videoPaths[0] ?? null,
+                JSON.stringify(videoPaths),
+                JSON.stringify(imagePaths),
+                folderPath,
+                Date.now(),
+                best.workId
+              )
+            const nextFirst = scanFiles[0] ?? null
+            if (nextFirst && nextFirst !== best.first)
+              covers.push({ workId: best.workId, sourcePath: nextFirst })
+            updated++
+            continue
+          }
+          const workId = `local-${randomUUID()}`
+          this.writeWork(accountId, workFromScan(workId, scanned), 'local-import')
+          this.db
+            .prepare('INSERT OR IGNORE INTO saved_members(accountId,folderId,workId,seenRun) VALUES(?,?,?,?)')
+            .run(accountId, folderId, workId, run)
+          this.db
+            .prepare(
+              `INSERT INTO local_works(workId,mediaKind,videoPath,videoPaths,imagePaths,coverPath,folderPath,scannedAt)
+              VALUES(?,?,?,?,?,NULL,?,?)`
+            )
+            .run(
+              workId,
+              scanned.kind,
+              scanned.videoPath ?? videoPaths[0] ?? null,
+              JSON.stringify(videoPaths),
+              JSON.stringify(imagePaths),
+              folderPath,
+              Date.now()
+            )
+          const nextFirst = scanFiles[0] ?? null
+          if (nextFirst) covers.push({ workId, sourcePath: nextFirst })
+          added++
+        }
+        for (const candidate of existing) {
+          if (matched.has(candidate.workId)) continue
+          removed.push({ workId: candidate.workId, folderId })
+        }
+      }
+      syncFolder(input.drawerId, input.rootPath, input.works)
+      for (const target of targets) syncFolder(target.folderId, target.folderPath, target.works)
+      const removeMember = this.db.prepare(
+        'DELETE FROM saved_members WHERE accountId=? AND folderId=? AND workId=?'
+      )
+      for (const entry of removed) {
+        if (entry.folderId) removeMember.run(accountId, entry.folderId, entry.workId)
+      }
+      const stillReferenced = this.db.prepare(
+        'SELECT 1 FROM saved_members WHERE accountId=? AND workId=? LIMIT 1'
+      )
+      const dropItem = this.db.prepare('DELETE FROM saved_items WHERE accountId=? AND workId=?')
+      const dropWork = this.db.prepare(
+        'DELETE FROM works WHERE id=? AND NOT EXISTS(SELECT 1 FROM playback_items q WHERE q.workId=works.id)'
+      )
+      let removedCount = 0
+      for (const workId of new Set(removed.map((entry) => entry.workId))) {
+        if (stillReferenced.get(accountId, workId)) continue
+        dropItem.run(accountId, workId)
+        if (workId.startsWith('local-')) dropWork.run(workId)
+        removedCount++
+      }
+      return { added, updated, removed: removedCount, covers }
+    })
+  }
+  /** Stores the thumbnail generated for a synced local work after the scan transaction. */
+  localWorkCover(input: { workId: string; coverPath: string | null }): null {
+    this.db.prepare('UPDATE local_works SET coverPath=? WHERE workId=?').run(input.coverPath, input.workId)
+    return null
+  }
+  /**
+   * Imports scanned local folders as local-media drawers. Each folder becomes
+   * a drawer, its direct subfolders become local favorite folders inside it.
+   * Works keep their file paths in local_works and never touch cloud writeback.
+   */
+  localFolderImport(input: { accountId: string; remoteId: string; folders: LocalMediaFolderEntry[] }): {
+    drawers: FavoriteDrawer[]
+  } {
+    return this.transaction(() => {
+      const created: string[] = []
+      const run = 'local'
+      const addWork = (folderId: string, entry: LocalMediaWorkEntry) => {
+        this.writeWork(input.accountId, entry.work, 'local-import')
+        this.writeLocalWork(entry)
+        this.db
+          .prepare('INSERT OR IGNORE INTO saved_members(accountId,folderId,workId,seenRun) VALUES(?,?,?,?)')
+          .run(input.accountId, folderId, entry.work.id, run)
+      }
+      for (const folder of input.folders) {
+        const title = this.uniqueDrawerTitle(input.accountId, folder.title)
+        const drawer = this.createDrawer({
+          accountId: input.accountId,
+          remoteId: input.remoteId,
+          title,
+          folderId: null
+        })
+        const drawerId = drawer.id
+        this.db
+          .prepare('UPDATE favorite_drawers SET localMedia=1 WHERE accountId=? AND folderId=?')
+          .run(input.accountId, drawerId)
+        this.db
+          .prepare('UPDATE favorite_folder_links SET localMedia=1 WHERE accountId=? AND localId=?')
+          .run(input.accountId, drawerId)
+        for (const work of folder.works) addWork(drawerId, work)
+        let position = 0
+        for (const child of folder.children) {
+          const childId = `local-${randomUUID()}`
+          this.db
+            .prepare('INSERT INTO saved_folders(accountId,id,title,remoteCount,seenRun) VALUES(?,?,?,0,?)')
+            .run(input.accountId, childId, child.title.trim().slice(0, 30) || '未命名文件夹', run)
+          this.db
+            .prepare(
+              'INSERT INTO favorite_folder_links(accountId,localId,remoteId,localOnly,isPrivate,managedLocally,localMedia) VALUES(?,?,NULL,1,1,1,1)'
+            )
+            .run(input.accountId, childId)
+          this.db
+            .prepare(
+              'INSERT INTO favorite_drawer_members(accountId,drawerId,folderId,position) VALUES(?,?,?,?)'
+            )
+            .run(input.accountId, drawerId, childId, position++)
+          for (const work of child.works) addWork(childId, work)
+        }
+        created.push(drawerId)
+      }
+      return {
+        drawers: this.drawers(input.accountId).filter((drawer) => created.includes(drawer.id))
+      }
+    })
+  }
+  /** Appends a numeric suffix when a local drawer title is already taken. */
+  private uniqueDrawerTitle(accountId: string, raw: string): string {
+    const base = (raw.trim() || '本地视频夹').slice(0, 30)
+    const titles = new Set(this.folders(accountId, true).map((folder) => folder.title))
+    if (!titles.has(base)) return base
+    for (let index = 2; index < 1000; index++) {
+      const suffix = ` (${index})`
+      const candidate = `${base.slice(0, 30 - suffix.length)}${suffix}`
+      if (!titles.has(candidate)) return candidate
+    }
+    return `${base.slice(0, 20)} ${Date.now()}`
+  }
+  /** Stores the file paths behind a local work so the app protocol can serve them. */
+  private writeLocalWork(entry: LocalMediaWorkEntry): void {
+    const videoPaths = entry.videoPaths ?? (entry.videoPath ? [entry.videoPath] : [])
+    this.db
+      .prepare(
+        `INSERT INTO local_works(workId,mediaKind,videoPath,videoPaths,imagePaths,coverPath,folderPath,scannedAt)
+        VALUES(?,?,?,?,?,?,?,?)
+        ON CONFLICT(workId) DO UPDATE SET mediaKind=excluded.mediaKind,videoPath=excluded.videoPath,
+          videoPaths=excluded.videoPaths,imagePaths=excluded.imagePaths,coverPath=excluded.coverPath,
+          folderPath=excluded.folderPath,scannedAt=excluded.scannedAt`
+      )
+      .run(
+        entry.work.id,
+        entry.kind,
+        entry.videoPath ?? videoPaths[0] ?? null,
+        JSON.stringify(videoPaths),
+        JSON.stringify(entry.imagePaths),
+        entry.coverPath ?? null,
+        entry.folderPath,
+        Date.now()
+      )
+  }
+  /**
+   * Removes local-media works from a local folder without touching the cloud.
+   * Works that are no longer in any folder lose their saved_items row; local
+   * works that no queue still references are deleted from works and disk index.
+   */
+  removeLocalMediaWorks(input: { accountId: string; folderId: string; workIds: string[] }): {
+    folderId: string
+    removed: number
+  } {
+    return this.transaction(() => {
+      const folder = this.folders(input.accountId, true).find((entry) => entry.id === input.folderId)
+      if (!folder || !folder.localMedia)
+        throw new AppError('FOLDER_CHANGED', '本地视频夹已变化，请重新读取。')
+      const removeMember = this.db.prepare(
+        'DELETE FROM saved_members WHERE accountId=? AND folderId=? AND workId=?'
+      )
+      const stillReferenced = this.db.prepare(
+        'SELECT 1 FROM saved_members WHERE accountId=? AND workId=? LIMIT 1'
+      )
+      const dropItem = this.db.prepare('DELETE FROM saved_items WHERE accountId=? AND workId=?')
+      const dropWork = this.db.prepare(
+        'DELETE FROM works WHERE id=? AND NOT EXISTS(SELECT 1 FROM playback_items q WHERE q.workId=works.id)'
+      )
+      let removed = 0
+      for (const workId of [...new Set(input.workIds)]) {
+        const changed = Number(removeMember.run(input.accountId, input.folderId, workId).changes)
+        if (!changed) continue
+        removed++
+        if (stillReferenced.get(input.accountId, workId)) continue
+        dropItem.run(input.accountId, workId)
+        if (workId.startsWith('local-')) dropWork.run(workId)
+      }
+      return { folderId: input.folderId, removed }
+    })
+  }
+  /** Returns the collection a drawer was imported from, when one was recorded. */
+  drawerSource(input: { accountId: string; drawerId: string }): { kind: 'mix'; id: string } | null {
+    const row = this.db
+      .prepare('SELECT kind,sourceId FROM favorite_drawer_sources WHERE accountId=? AND drawerId=?')
+      .get(input.accountId, input.drawerId) as { kind: string; sourceId: string } | undefined
+    return row?.kind === 'mix' ? { kind: 'mix', id: row.sourceId } : null
+  }
+  drawerDelete(input: { accountId: string; drawerId: string }): { drawerId: string; title: string } {
+    return this.transaction(() => {
+      const drawer = this.drawers(input.accountId).find((entry) => entry.id === input.drawerId)
+      if (!drawer) throw new AppError('DRAWER_CHANGED', '抽屉已变化，请重新读取。')
+      if (drawer.localMedia) {
+        this.deleteLocalMediaDrawer(input.accountId, input.drawerId)
+        return { drawerId: input.drawerId, title: drawer.title }
+      }
+      this.db
+        .prepare('DELETE FROM favorite_drawers WHERE accountId=? AND folderId=?')
+        .run(input.accountId, input.drawerId)
+      // Remove the empty local container that was created only for this drawer.
+      const folder = this.folders(input.accountId, true).find((entry) => entry.id === input.drawerId)
+      if (
+        folder &&
+        folder.managedLocally &&
+        folder.localOnly &&
+        folder.localCount === 0 &&
+        (folder.pendingWrites ?? 0) === 0
+      ) {
+        for (const table of ['favorite_write_ops', 'favorite_folder_overrides', 'favorite_member_overrides'])
+          this.db
+            .prepare(`DELETE FROM ${table} WHERE accountId=? AND folderId=?`)
+            .run(input.accountId, folder.id)
+        this.db
+          .prepare('DELETE FROM favorite_folder_links WHERE accountId=? AND localId=?')
+          .run(input.accountId, folder.id)
+        this.db
+          .prepare('DELETE FROM saved_folders WHERE accountId=? AND id=?')
+          .run(input.accountId, folder.id)
+      }
+      return { drawerId: input.drawerId, title: drawer.title }
+    })
+  }
+  /**
+   * Removes local-media folders (the drawer and its local subfolders) and the
+   * local works no member still references. Regular favorite folders are never
+   * passed here: deleting a drawer only ungroups them.
+   */
+  private deleteLocalMediaFolders(accountId: string, folderIds: string[]): void {
+    const workIds = new Set<string>()
+    for (const folderId of folderIds) {
+      for (const row of this.db
+        .prepare('SELECT workId FROM saved_members WHERE accountId=? AND folderId=?')
+        .all(accountId, folderId) as { workId: string }[]) {
+        workIds.add(row.workId)
+      }
+    }
+    for (const folderId of folderIds) {
+      this.db
+        .prepare('DELETE FROM favorite_drawers WHERE accountId=? AND folderId=?')
+        .run(accountId, folderId)
+      for (const table of ['favorite_write_ops', 'favorite_folder_overrides', 'favorite_member_overrides']) {
+        this.db.prepare(`DELETE FROM ${table} WHERE accountId=? AND folderId=?`).run(accountId, folderId)
+      }
+      this.db
+        .prepare('DELETE FROM favorite_drawer_members WHERE accountId=? AND folderId=?')
+        .run(accountId, folderId)
+      this.db
+        .prepare('DELETE FROM favorite_folder_links WHERE accountId=? AND localId=?')
+        .run(accountId, folderId)
+      // saved_members cascades from saved_folders.
+      this.db.prepare('DELETE FROM saved_folders WHERE accountId=? AND id=?').run(accountId, folderId)
+    }
+    const stillReferenced = this.db.prepare(
+      'SELECT 1 FROM saved_members WHERE accountId=? AND workId=? LIMIT 1'
+    )
+    const dropItem = this.db.prepare('DELETE FROM saved_items WHERE accountId=? AND workId=?')
+    const dropWork = this.db.prepare(
+      'DELETE FROM works WHERE id=? AND NOT EXISTS(SELECT 1 FROM playback_items q WHERE q.workId=works.id)'
+    )
+    for (const workId of workIds) {
+      if (stillReferenced.get(accountId, workId)) continue
+      dropItem.run(accountId, workId)
+      if (workId.startsWith('local-')) dropWork.run(workId)
+    }
+  }
+  /** Removes a local-media drawer; its local subfolders go with it, regular folders only ungroup. */
+  private deleteLocalMediaDrawer(accountId: string, drawerId: string): void {
+    const childIds = (
+      this.db
+        .prepare(
+          `SELECT m.folderId FROM favorite_drawer_members m
+          JOIN favorite_folder_links l ON l.accountId=m.accountId AND l.localId=m.folderId
+          WHERE m.accountId=? AND m.drawerId=? AND coalesce(l.localMedia,0)=1`
+        )
+        .all(accountId, drawerId) as { folderId: string }[]
+    ).map((row) => row.folderId)
+    this.deleteLocalMediaFolders(accountId, [drawerId, ...childIds])
+  }
+  /**
+   * Renames a pure local container drawer. Drawers backed by a regular
+   * favorite folder are renamed through the folder channels instead.
+   */
+  drawerRename(input: { accountId: string; drawerId: string; title: string }): FavoriteDrawer {
+    return this.transaction(() => {
+      const drawer = this.drawers(input.accountId).find((entry) => entry.id === input.drawerId)
+      if (!drawer) throw new AppError('DRAWER_CHANGED', '抽屉已变化，请重新读取。')
+      const title = input.title.trim()
+      if (!title) throw new AppError('INVALID_TITLE', '抽屉名称不能为空。')
+      if (
+        this.folders(input.accountId, true).some(
+          (entry) => entry.id !== input.drawerId && entry.title === title
+        )
+      )
+        throw new AppError('FOLDER_EXISTS', '已有同名收藏夹或抽屉，请选择其他名称。')
+      this.db
+        .prepare('UPDATE saved_folders SET title=? WHERE accountId=? AND id=?')
+        .run(title, input.accountId, input.drawerId)
+      this.db
+        .prepare('UPDATE favorite_folder_links SET localTitle=? WHERE accountId=? AND localId=?')
+        .run(title, input.accountId, input.drawerId)
+      return this.drawers(input.accountId).find((entry) => entry.id === input.drawerId)!
+    })
+  }
+  drawerAddFolders(input: { accountId: string; drawerId: string; folderIds: string[] }): FavoriteDrawer {
+    return this.transaction(() => {
+      const drawer = this.drawers(input.accountId).find((entry) => entry.id === input.drawerId)
+      if (!drawer) throw new AppError('DRAWER_CHANGED', '抽屉已变化，请重新读取。')
+      const folders = this.folders(input.accountId, true)
+      const existing = new Set(drawer.children.map((child) => child.id))
+      let position = Number(
+        (
+          this.db
+            .prepare(
+              'SELECT coalesce(max(position),-1)+1 AS p FROM favorite_drawer_members WHERE accountId=? AND drawerId=?'
+            )
+            .get(input.accountId, input.drawerId) as { p: number }
+        ).p
+      )
+      for (const folderId of input.folderIds) {
+        if (folderId === input.drawerId) throw new AppError('DRAWER_SELF', '不能把抽屉自身添加为子收藏夹。')
+        const folder = folders.find((entry) => entry.id === folderId)
+        if (!folder) throw new AppError('FOLDER_CHANGED', '收藏夹已变化，请重新读取。')
+        if (existing.has(folderId)) continue
+        if (this.isDrawer(input.accountId, folderId))
+          throw new AppError('DRAWER_NESTED', '不能把另一个抽屉作为子收藏夹。')
+        const owner = this.drawerOwner(input.accountId, folderId)
+        if (owner && owner !== input.drawerId)
+          throw new AppError(
+            'DRAWER_FOLDER_USED',
+            `收藏夹“${folder.title}”已在其他抽屉中，请先从原抽屉移除。`
+          )
+        this.db
+          .prepare(
+            'INSERT OR IGNORE INTO favorite_drawer_members(accountId,drawerId,folderId,position) VALUES(?,?,?,?)'
+          )
+          .run(input.accountId, input.drawerId, folderId, position++)
+        existing.add(folderId)
+      }
+      return this.drawers(input.accountId).find((entry) => entry.id === input.drawerId)!
+    })
+  }
+  drawerRemoveFolders(input: { accountId: string; drawerId: string; folderIds: string[] }): FavoriteDrawer {
+    return this.transaction(() => {
+      if (!this.isDrawer(input.accountId, input.drawerId))
+        throw new AppError('DRAWER_CHANGED', '抽屉已变化，请重新读取。')
+      const remove = this.db.prepare(
+        'DELETE FROM favorite_drawer_members WHERE accountId=? AND drawerId=? AND folderId=?'
+      )
+      const link = this.db.prepare(
+        'SELECT localMedia FROM favorite_folder_links WHERE accountId=? AND localId=?'
+      )
+      for (const folderId of input.folderIds) {
+        // A local-media subfolder has no other home (it is hidden from the
+        // favorites page); removing it from the drawer drops its local index.
+        const media = link.get(input.accountId, folderId) as { localMedia: number } | undefined
+        if (media?.localMedia) this.deleteLocalMediaFolders(input.accountId, [folderId])
+        else remove.run(input.accountId, input.drawerId, folderId)
+      }
+      return this.drawers(input.accountId).find((entry) => entry.id === input.drawerId)!
+    })
+  }
   queueWrite(input: {
     accountId: string
     remoteId: string
@@ -459,7 +1425,16 @@ export class FavoritesStore {
       .all(accountId) as unknown as ReturnType<FavoritesStore['writeOps']>
   }
   writePending(accountId: string): number {
-    const operations = this.writeOps(accountId)
+    const containers = new Set(
+      (
+        this.db
+          .prepare('SELECT folderId FROM favorite_drawers WHERE accountId=? AND container=1')
+          .all(accountId) as { folderId: string }[]
+      ).map((row) => row.folderId)
+    )
+    const operations = this.writeOps(accountId).filter(
+      (operation) => !operation.folderId || !containers.has(operation.folderId)
+    )
     const queued = new Set(
       operations.map(
         (operation) => `${operation.kind}\u0000${operation.folderId ?? ''}\u0000${operation.workId ?? ''}`
@@ -497,7 +1472,10 @@ export class FavoritesStore {
       (row) => `favorite-add\u0000\u0000${row.workId}`
     )
     addMissing(
-      'SELECT folderId,workId FROM favorite_member_overrides WHERE accountId=? AND desired=1 AND synced=0',
+      `SELECT o.folderId,o.workId FROM favorite_member_overrides o
+      WHERE o.accountId=? AND o.desired=1 AND o.synced=0
+        AND NOT EXISTS (SELECT 1 FROM favorite_drawers d
+          WHERE d.accountId=o.accountId AND d.folderId=o.folderId AND d.container=1)`,
       (row) => `folder-add\u0000${row.folderId}\u0000${row.workId}`
     )
     return pending
@@ -521,7 +1499,9 @@ export class FavoritesStore {
         FROM favorite_write_ops w
         LEFT JOIN saved_folders sf ON sf.accountId=w.accountId AND sf.id=w.folderId
         LEFT JOIN works k ON k.id=w.workId
-        WHERE w.accountId=? ORDER BY w.id`
+        WHERE w.accountId=? AND NOT EXISTS (SELECT 1 FROM favorite_drawers d
+          WHERE d.accountId=w.accountId AND d.folderId=w.folderId AND d.container=1)
+        ORDER BY w.id`
       )
       .all(accountId) as unknown as {
       kind: PendingFavoriteWrite['kind']
@@ -608,7 +1588,9 @@ export class FavoritesStore {
         FROM favorite_member_overrides o
         LEFT JOIN saved_folders sf ON sf.accountId=o.accountId AND sf.id=o.folderId
         LEFT JOIN works k ON k.id=o.workId
-        WHERE o.accountId=? AND o.desired=1 AND o.synced=0`
+        WHERE o.accountId=? AND o.desired=1 AND o.synced=0
+          AND NOT EXISTS (SELECT 1 FROM favorite_drawers d
+            WHERE d.accountId=o.accountId AND d.folderId=o.folderId AND d.container=1)`
       )
       .all(accountId) as unknown as {
       folderId: string
@@ -645,7 +1627,8 @@ export class FavoritesStore {
     return { total: all.length, items: all.slice(0, 200) }
   }
   folderWorkIds(input: { accountId: string; folderId: string }): string[] {
-    if (!this.folders(input.accountId).some((folder) => folder.id === input.folderId))
+    // Drawer containers are not in folders() but their members are readable.
+    if (!this.folders(input.accountId, true).some((folder) => folder.id === input.folderId))
       throw new AppError('FOLDER_CHANGED', '收藏夹已变化，请重新读取。')
     return (
       this.db
@@ -697,9 +1680,11 @@ export class FavoritesStore {
   }): number {
     return this.transaction(() => {
       this.verifyIdentity(input.accountId, input.remoteId)
+      // Containers are not in folders(), so a container id can never be selected.
+      const knownFolders = new Set(this.folders(input.accountId).map((folder) => folder.id))
       const selectedFolders = input.folderIds
-        ? new Set(input.folderIds)
-        : new Set(this.folders(input.accountId).map((folder) => folder.id))
+        ? new Set(input.folderIds.filter((id) => knownFolders.has(id)))
+        : knownFolders
       for (const folder of this.folders(input.accountId).filter(
         (entry) => entry.localOnly && selectedFolders.has(entry.id)
       )) {
@@ -819,6 +1804,7 @@ export class FavoritesStore {
         this.db
           .prepare('DELETE FROM favorite_write_ops WHERE accountId=? AND folderId=?')
           .run(input.accountId, previousId)
+        this.mergeDrawerReferences(input.accountId, previousId, input.folderId)
         this.db
           .prepare('DELETE FROM saved_folders WHERE accountId=? AND id=?')
           .run(input.accountId, previousId)
@@ -843,6 +1829,87 @@ export class FavoritesStore {
       return null
     })
   }
+  /**
+   * linkFolder merges a duplicate local folder record (previousId) into the
+   * kept record (folderId) when both resolve to the same cloud folder. Move
+   * drawer grouping onto the kept record first so no drawer is left pointing
+   * at the row that is about to be deleted.
+   */
+  private mergeDrawerReferences(accountId: string, previousId: string, folderId: string): void {
+    const previousDrawer = this.db
+      .prepare('SELECT position,createdAt,container FROM favorite_drawers WHERE accountId=? AND folderId=?')
+      .get(accountId, previousId) as { position: number; createdAt: number; container: number } | undefined
+    if (previousDrawer) {
+      const children = this.db
+        .prepare('SELECT folderId,position FROM favorite_drawer_members WHERE accountId=? AND drawerId=?')
+        .all(accountId, previousId) as { folderId: string; position: number }[]
+      const targetDrawer = this.db
+        .prepare('SELECT 1 FROM favorite_drawers WHERE accountId=? AND folderId=?')
+        .get(accountId, folderId)
+      const insertChild = this.db.prepare(
+        'INSERT OR IGNORE INTO favorite_drawer_members(accountId,drawerId,folderId,position) VALUES(?,?,?,?)'
+      )
+      if (targetDrawer) {
+        // Both records are drawers: fold the old drawer's children into the kept one.
+        for (const child of children)
+          if (child.folderId !== folderId)
+            insertChild.run(accountId, folderId, child.folderId, child.position)
+        this.db
+          .prepare('DELETE FROM favorite_drawers WHERE accountId=? AND folderId=?')
+          .run(accountId, previousId)
+      } else {
+        // Deleting the old drawer row cascades its children, so recreate the
+        // drawer on the kept record and re-add them. Keeping its container flag
+        // preserves whether the drawer stays local-only.
+        this.db
+          .prepare('DELETE FROM favorite_drawers WHERE accountId=? AND folderId=?')
+          .run(accountId, previousId)
+        this.db
+          .prepare(
+            'INSERT INTO favorite_drawers(accountId,folderId,position,createdAt,container) VALUES(?,?,?,?,?)'
+          )
+          .run(
+            accountId,
+            folderId,
+            previousDrawer.position,
+            previousDrawer.createdAt,
+            previousDrawer.container
+          )
+        for (const child of children)
+          if (child.folderId !== folderId)
+            insertChild.run(accountId, folderId, child.folderId, child.position)
+      }
+    }
+    // The old record may itself have been a child folder of another drawer.
+    const owner = this.db
+      .prepare('SELECT drawerId FROM favorite_drawer_members WHERE accountId=? AND folderId=?')
+      .get(accountId, previousId) as { drawerId: string } | undefined
+    if (!owner) return
+    this.db
+      .prepare('DELETE FROM favorite_drawer_members WHERE accountId=? AND drawerId=? AND folderId=?')
+      .run(accountId, owner.drawerId, previousId)
+    const targetUsed = this.db
+      .prepare('SELECT 1 FROM favorite_drawer_members WHERE accountId=? AND folderId=?')
+      .get(accountId, folderId)
+    const targetIsDrawer = this.db
+      .prepare('SELECT 1 FROM favorite_drawers WHERE accountId=? AND folderId=?')
+      .get(accountId, folderId)
+    if (targetUsed || targetIsDrawer) return
+    const position = Number(
+      (
+        this.db
+          .prepare(
+            'SELECT coalesce(max(position),-1)+1 AS p FROM favorite_drawer_members WHERE accountId=? AND drawerId=?'
+          )
+          .get(accountId, owner.drawerId) as { p: number }
+      ).p
+    )
+    this.db
+      .prepare(
+        'INSERT OR IGNORE INTO favorite_drawer_members(accountId,drawerId,folderId,position) VALUES(?,?,?,?)'
+      )
+      .run(accountId, owner.drawerId, folderId, position)
+  }
   private queue(
     accountId: string,
     kind: string,
@@ -860,8 +1927,9 @@ export class FavoritesStore {
       .run(accountId, kind, folderId, workId, title, +isPrivate, Date.now())
   }
   status(accountId: string, workId: string): { collected: boolean; synced: boolean } {
+    // Collection imports are local drawer content, never a cloud favorite.
     const collected = !!this.db
-      .prepare('SELECT 1 FROM saved_items WHERE accountId=? AND workId=?')
+      .prepare("SELECT 1 FROM saved_items WHERE accountId=? AND workId=? AND origin='favorite'")
       .get(accountId, workId)
     const override = this.db
       .prepare('SELECT synced FROM favorite_default_overrides WHERE accountId=? AND workId=?')
@@ -933,8 +2001,8 @@ export class FavoritesStore {
       const coverUrl = typeof stored === 'string' && stored.trim() ? null : work.coverUrl
       this.db
         .prepare(
-          `INSERT INTO works(id,title,author,publishedAt,coverUrl,mediaType,isLive,authorId,authorUrl,durationMs,awemeType) VALUES(?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(id) DO UPDATE SET
-        title=excluded.title,author=excluded.author,publishedAt=excluded.publishedAt,coverUrl=coalesce(excluded.coverUrl,works.coverUrl),mediaType=CASE WHEN works.mediaType='text' THEN 'text' ELSE excluded.mediaType END,isLive=excluded.isLive,authorId=coalesce(excluded.authorId,works.authorId),authorUrl=coalesce(excluded.authorUrl,works.authorUrl),durationMs=CASE WHEN excluded.durationMs>0 THEN excluded.durationMs ELSE works.durationMs END,awemeType=coalesce(excluded.awemeType,works.awemeType)`
+          `INSERT INTO works(id,title,author,publishedAt,coverUrl,mediaType,isLive,authorId,authorUrl,durationMs,awemeType,diggCount) VALUES(?,?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(id) DO UPDATE SET
+        title=excluded.title,author=excluded.author,publishedAt=excluded.publishedAt,coverUrl=coalesce(excluded.coverUrl,works.coverUrl),mediaType=CASE WHEN works.mediaType='text' THEN 'text' ELSE excluded.mediaType END,isLive=excluded.isLive,authorId=coalesce(excluded.authorId,works.authorId),authorUrl=coalesce(excluded.authorUrl,works.authorUrl),durationMs=CASE WHEN excluded.durationMs>0 THEN excluded.durationMs ELSE works.durationMs END,awemeType=coalesce(excluded.awemeType,works.awemeType),diggCount=coalesce(excluded.diggCount,works.diggCount)`
         )
         .run(
           work.id,
@@ -947,10 +2015,11 @@ export class FavoritesStore {
           work.authorId ?? null,
           work.authorUrl ?? null,
           work.durationMs ?? 0,
-          work.awemeType ?? null
+          work.awemeType ?? null,
+          work.diggCount ?? null
         )
       this.db
-        .prepare('INSERT OR IGNORE INTO saved_items VALUES(?,?,?)')
+        .prepare('INSERT OR IGNORE INTO saved_items(accountId,workId,firstSeen) VALUES(?,?,?)')
         .run(input.accountId, work.id, Date.now())
       if (input.folder) {
         this.remember(input.accountId, input.folder)
@@ -1266,11 +2335,15 @@ export class FavoritesStore {
       return this.task(input.accountId)!
     })
   }
-  private writeWork(accountId: string, work: Work): number {
+  private writeWork(
+    accountId: string,
+    work: Work,
+    origin: 'favorite' | 'drawer-import' | 'local-import' = 'favorite'
+  ): number {
     const stored = this.db.prepare('SELECT coverUrl FROM works WHERE id=?').get(work.id)?.coverUrl
     this.db
       .prepare(
-        "INSERT INTO works(id,title,author,publishedAt,coverUrl,mediaType,isLive,authorId,authorUrl,durationMs,awemeType) VALUES(?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(id) DO UPDATE SET title=excluded.title,author=excluded.author,publishedAt=excluded.publishedAt,coverUrl=coalesce(excluded.coverUrl,works.coverUrl),mediaType=CASE WHEN works.mediaType='text' THEN 'text' ELSE excluded.mediaType END,isLive=excluded.isLive,authorId=coalesce(excluded.authorId,works.authorId),authorUrl=coalesce(excluded.authorUrl,works.authorUrl),durationMs=CASE WHEN excluded.durationMs>0 THEN excluded.durationMs ELSE works.durationMs END,awemeType=coalesce(excluded.awemeType,works.awemeType)"
+        "INSERT INTO works(id,title,author,publishedAt,coverUrl,mediaType,isLive,authorId,authorUrl,durationMs,awemeType,diggCount) VALUES(?,?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(id) DO UPDATE SET title=excluded.title,author=excluded.author,publishedAt=excluded.publishedAt,coverUrl=coalesce(excluded.coverUrl,works.coverUrl),mediaType=CASE WHEN works.mediaType='text' THEN 'text' ELSE excluded.mediaType END,isLive=excluded.isLive,authorId=coalesce(excluded.authorId,works.authorId),authorUrl=coalesce(excluded.authorUrl,works.authorUrl),durationMs=CASE WHEN excluded.durationMs>0 THEN excluded.durationMs ELSE works.durationMs END,awemeType=coalesce(excluded.awemeType,works.awemeType),diggCount=coalesce(excluded.diggCount,works.diggCount)"
       )
       .run(
         work.id,
@@ -1283,11 +2356,20 @@ export class FavoritesStore {
         work.authorId ?? null,
         work.authorUrl ?? null,
         work.durationMs ?? 0,
-        work.awemeType ?? null
+        work.awemeType ?? null,
+        work.diggCount ?? null
       )
+    // A work returned by a favorites list scan is reachable again: drop the
+    // unavailable mark so the list shows it without a separate detail check.
+    this.db
+      .prepare(
+        'UPDATE works SET unavailableAt=NULL,unavailableCoverCached=0 WHERE id=? AND unavailableAt IS NOT NULL'
+      )
+      .run(work.id)
     return Number(
-      this.db.prepare('INSERT OR IGNORE INTO saved_items VALUES(?,?,?)').run(accountId, work.id, Date.now())
-        .changes
+      this.db
+        .prepare('INSERT OR IGNORE INTO saved_items(accountId,workId,firstSeen,origin) VALUES(?,?,?,?)')
+        .run(accountId, work.id, Date.now(), origin).changes
     )
   }
   private saveUpdate(input: FavoritesPage): FavoritesTask {

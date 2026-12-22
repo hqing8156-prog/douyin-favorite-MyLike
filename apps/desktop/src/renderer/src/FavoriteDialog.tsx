@@ -51,6 +51,7 @@ export function FavoriteDialog({
   const [saveComplete, setSaveComplete] = useState(false)
   const [folderVisits, setFolderVisits] = useState<Record<string, number>>({})
   const [folderCovers, setFolderCovers] = useState<Record<string, string>>({})
+  const [drawerIds, setDrawerIds] = useState<Set<string>>(() => new Set())
   const [searchOpen, setSearchOpen] = useState(false),
     [folderSearch, setFolderSearch] = useState('')
   const [creating, setCreating] = useState(false),
@@ -108,6 +109,14 @@ export function FavoriteDialog({
     } catch (error) {
       setVisitError(`读取收藏夹访问记录失败：${error instanceof Error ? error.message : '本地存储不可用。'}`)
     }
+    void call(window.mylike.invoke('favoriteDrawers', { accountId: scope.accountId })).then(
+      (drawers) => {
+        if (mounted.current) setDrawerIds(new Set(drawers.map((drawer) => drawer.id)))
+      },
+      () => {
+        // Drawer badges are optional metadata; keep the folder list usable.
+      }
+    )
     void reload()
     return () => {
       mounted.current = false
@@ -121,8 +130,9 @@ export function FavoriteDialog({
     const element = dialog.current,
       shell = element?.closest<HTMLElement>('.player-shell')
     if (!element || !shell) return
-    const apply = () =>
+    const apply = () => {
       shell.style.setProperty('--favorite-bar-height', `${Math.ceil(element.offsetHeight) + 8}px`)
+    }
     apply()
     const observer = new ResizeObserver(apply)
     observer.observe(element)
@@ -369,13 +379,28 @@ export function FavoriteDialog({
             )}
             {filteredFolders.map((folder) => {
               const alreadyAdded = editor.folderIds.includes(folder.id)
+              const isDrawer = drawerIds.has(folder.id)
               return (
                 <FavoriteFolderRow
                   key={folder.id}
                   folder={folder}
                   coverUrl={folderCovers[folder.id]}
-                  badge={alreadyAdded ? '已存在' : undefined}
-                  hint={alreadyAdded ? '该作品已在此收藏夹中' : undefined}
+                  badge={
+                    isDrawer && alreadyAdded
+                      ? '抽屉 · 已存在'
+                      : isDrawer
+                        ? '抽屉'
+                        : alreadyAdded
+                          ? '已存在'
+                          : undefined
+                  }
+                  hint={
+                    alreadyAdded
+                      ? '该作品已在此收藏夹中'
+                      : isDrawer
+                        ? '收藏柜抽屉：勾选并保存会把作品加入这个抽屉'
+                        : undefined
+                  }
                   checkboxLabel={folder.title}
                   checked={selected.includes(folder.id)}
                   disabled={busy || needsReload}

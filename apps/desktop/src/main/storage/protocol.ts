@@ -1,8 +1,12 @@
 import type {
   FavoritesTask,
   FavoriteFolder,
+  FavoriteDrawer,
   Account,
+  LocalMediaFolderEntry,
+  LocalMediaWorkEntry,
   CollectionTask,
+  CollectionOrigin,
   Filter,
   LibraryPage,
   LibraryOverview,
@@ -11,6 +15,7 @@ import type {
   Work,
   QueueState,
   QueueCreate,
+  QueueMode,
   PlaybackScope,
   PlaybackPosition,
   PlaybackPreferences,
@@ -20,9 +25,15 @@ import type {
   PendingFavoriteWrite,
   CoverRefreshCheckpoint,
   DurationRefreshCheckpoint,
-  AuthorIdRefreshCheckpoint
+  AuthorIdRefreshCheckpoint,
+  AuthorIdRefreshStats,
+  UnavailableRefreshCheckpoint,
+  UnavailableRefreshStats,
+  TailCheckCheckpoint,
+  TailCheckStats
 } from '../../shared/contracts'
 import type { FavoritesPage } from './favorites'
+import type { ScannedLocalWork } from '../local-media'
 import type { AppPreferences, WindowState } from '../../shared/preferences'
 import type { RuntimeEvent, RuntimeEventInput } from '../../shared/runtime-events'
 
@@ -57,7 +68,7 @@ export interface Inputs {
     mode?: 'sync' | 'update'
   }
   favoritesSave: FavoritesPage
-  favoriteFolders: { accountId: string }
+  favoriteFolders: { accountId: string; includeContainers?: boolean }
   favoriteHiddenFolderIds: { accountId: string }
   favoriteLocalFolderCreate: {
     accountId: string
@@ -69,6 +80,53 @@ export interface Inputs {
   }
   favoriteLocalFolderEdit: { accountId: string; folderId: string; title: string }
   favoriteLocalFolderDelete: { accountId: string; folderId: string }
+  favoriteDrawers: { accountId: string }
+  favoriteDrawerCreate: {
+    accountId: string
+    remoteId: string
+    title: string
+    folderId?: string | null
+  }
+  favoriteDrawerDelete: { accountId: string; drawerId: string }
+  favoriteDrawerRename: { accountId: string; drawerId: string; title: string }
+  favoriteDrawerAddFolders: { accountId: string; drawerId: string; folderIds: string[] }
+  favoriteDrawerRemoveFolders: { accountId: string; drawerId: string; folderIds: string[] }
+  favoriteDrawerImport: {
+    accountId: string
+    remoteId: string
+    title?: string | null
+    drawerId?: string | null
+    source?: { kind: 'mix'; id: string } | null
+    works: Work[]
+  }
+  favoriteLocalFolderImport: {
+    accountId: string
+    remoteId: string
+    folders: LocalMediaFolderEntry[]
+  }
+  localFolderRegister: {
+    accountId: string
+    remoteId: string
+    folders: { title: string; children: string[] }[]
+  }
+  localFolderAddWorks: {
+    accountId: string
+    folderId: string
+    works: LocalMediaWorkEntry[]
+  }
+  localFolderSource: { accountId: string; drawerId: string }
+  localFolderSync: {
+    accountId: string
+    drawerId: string
+    rootPath: string
+    works: ScannedLocalWork[]
+    children: { title: string; path: string; works: ScannedLocalWork[] }[]
+  }
+  localWorkCover: { workId: string; coverPath: string | null }
+  favoriteLocalMediaRemoveWorks: { accountId: string; folderId: string; workIds: string[] }
+  localWorkDuration: { workId: string; durationMs: number }
+  localWorkMedia: { workId: string }
+  favoriteDrawerSource: { accountId: string; drawerId: string }
   favoriteFoldersReconcile: { accountId: string; liveRemoteIds: string[] }
   favoriteCloudFolderEdit: { accountId: string; folderId: string; title: string }
   favoriteCloudFolderDelete: { accountId: string; folderId: string }
@@ -144,21 +202,39 @@ export interface Inputs {
   aiAssignmentStats: { accountId: string }
   unclassifiedWorkIds: { accountId: string; source: 'likes' | 'favorites' }
   worksByIds: { workIds: string[] }
+  workCover: { workId: string }
+  setWorkAvailability: { workId: string; unavailable: boolean; coverCached: boolean; at: number }
+  clearUnavailableCovers: undefined
+  unfillableLikes: { accountId: string }
   missingCoverWorks: { accountId: string; offset: number; limit: number }
   expiringCoverWorks: { accountId: string; offset: number; limit: number }
   missingDurationWorks: { accountId: string; offset: number; limit: number }
   missingAuthorIdWorks: { accountId: string; offset: number; limit: number }
+  missingAuthorIdStats: { accountId: string }
   durationRefreshCheckpoint: { accountId: string }
   saveDurationRefreshCheckpoint: { checkpoint: DurationRefreshCheckpoint }
   deleteDurationRefreshCheckpoint: { accountId: string }
   authorIdRefreshCheckpoint: { accountId: string }
   saveAuthorIdRefreshCheckpoint: { checkpoint: AuthorIdRefreshCheckpoint }
   deleteAuthorIdRefreshCheckpoint: { accountId: string }
+  unavailableWorks: { accountId: string; offset: number; limit: number }
+  unavailableRefreshStats: { accountId: string }
+  unavailableRefreshCheckpoint: { accountId: string }
+  saveUnavailableRefreshCheckpoint: { checkpoint: UnavailableRefreshCheckpoint }
+  deleteUnavailableRefreshCheckpoint: { accountId: string }
+  likedOrderTailVisible: { accountId: string; offset: number; limit: number }
+  tailCheckStats: { accountId: string }
+  tailCheckCheckpoint: { accountId: string }
+  saveTailCheckCheckpoint: { checkpoint: TailCheckCheckpoint }
+  deleteTailCheckCheckpoint: { accountId: string }
+  markTailCheckConfirmed: { accountId: string; workId: string }
+  clearTailCheckConfirmed: { accountId: string }
   coverRefreshCheckpoint: { accountId: string }
   saveCoverRefreshCheckpoint: { checkpoint: CoverRefreshCheckpoint }
   deleteCoverRefreshCheckpoint: { accountId: string }
   coverRefreshMarkCompleted: { accountId: string; workIds: string[] }
   coverRefreshFallbackSave: { accountId: string; work: Work }
+  invalidateCoverUrl: { url: string }
   updateWork: { work: Work }
   accounts: undefined
   createAccount: { id: string; name: string }
@@ -170,7 +246,13 @@ export interface Inputs {
   setting: { key: 'activeAccount' | 'theme'; value?: string }
   checkpoint: { accountId: string }
   collection: { accountId: string }
-  startCollection: { accountId: string; id: string; mode: CollectionTask['mode'] }
+  collectionEstimate: { accountId: string }
+  startCollection: {
+    accountId: string
+    id: string
+    mode: CollectionTask['mode']
+    origin?: CollectionOrigin | null
+  }
   updateCollection: {
     mode?: 'update'
     accountId: string
@@ -234,6 +316,7 @@ export interface Inputs {
   unlikeResolve: { accountId: string; taskId: string; workId: string; liked: boolean }
   queueState: { accountId: string }
   queueCreate: QueueCreate
+  queueMode: { accountId: string; queueId: string; mode: QueueMode }
   queueResume: { accountId: string; queueId: string }
   queueMove: { accountId: string; queueId: string; target: 'next' | 'previous' | number }
   queueProgress: PlaybackScope & { position: PlaybackPosition; sequence: number }
@@ -255,6 +338,11 @@ export interface Replies {
     coverRefreshCheckpoint: CoverRefreshCheckpoint | null
     durationRefreshCheckpoint: DurationRefreshCheckpoint | null
     authorIdRefreshCheckpoint: AuthorIdRefreshCheckpoint | null
+    authorIdRefreshStats: AuthorIdRefreshStats | null
+    unavailableRefreshCheckpoint: UnavailableRefreshCheckpoint | null
+    unavailableRefreshStats: UnavailableRefreshStats | null
+    tailCheckCheckpoint: TailCheckCheckpoint | null
+    tailCheckStats: TailCheckStats | null
     aiAssignmentStats: { likes: number; favorites: number }
     collection: CollectionTask | null
     unlikeTask: UnlikeTask | null
@@ -279,6 +367,39 @@ export interface Replies {
   favoriteLocalFolderCreate: FavoriteFolder
   favoriteLocalFolderEdit: FavoriteFolder
   favoriteLocalFolderDelete: { folderId: string; title: string; localCount: number }
+  favoriteDrawers: FavoriteDrawer[]
+  favoriteDrawerCreate: FavoriteDrawer
+  favoriteDrawerDelete: { drawerId: string; title: string }
+  favoriteDrawerRename: FavoriteDrawer
+  favoriteDrawerAddFolders: FavoriteDrawer
+  favoriteDrawerRemoveFolders: FavoriteDrawer
+  favoriteDrawerImport: { drawer: FavoriteDrawer; added: number; skipped: number }
+  favoriteLocalFolderImport: { drawers: FavoriteDrawer[] }
+  localFolderRegister: { drawers: { id: string; childIds: string[] }[] }
+  localFolderAddWorks: { added: number }
+  localFolderSource: {
+    id: string
+    title: string
+    path: string
+    children: { id: string; title: string; path: string | null }[]
+  } | null
+  localFolderSync: {
+    added: number
+    updated: number
+    removed: number
+    covers: { workId: string; sourcePath: string }[]
+  }
+  localWorkCover: null
+  favoriteLocalMediaRemoveWorks: { folderId: string; removed: number }
+  localWorkDuration: null
+  localWorkMedia: {
+    kind: 'video' | 'gallery'
+    videoPath: string | null
+    videoPaths: string[]
+    imagePaths: string[]
+    coverPath: string | null
+  } | null
+  favoriteDrawerSource: { kind: 'mix'; id: string } | null
   favoriteFoldersReconcile: { removed: number; unlinked: number }
   favoriteCloudFolderEdit: FavoriteFolder
   favoriteCloudFolderDelete: { folderId: string; title: string; localCount: number }
@@ -313,21 +434,39 @@ export interface Replies {
   aiAssignmentStats: { likes: number; favorites: number }
   unclassifiedWorkIds: string[]
   worksByIds: Work[]
+  workCover: string | null
+  setWorkAvailability: boolean
+  clearUnavailableCovers: null
+  unfillableLikes: number
   missingCoverWorks: Work[]
   expiringCoverWorks: Work[]
   missingDurationWorks: Work[]
   missingAuthorIdWorks: Work[]
+  missingAuthorIdStats: AuthorIdRefreshStats
   durationRefreshCheckpoint: DurationRefreshCheckpoint | null
   saveDurationRefreshCheckpoint: null
   deleteDurationRefreshCheckpoint: null
   authorIdRefreshCheckpoint: AuthorIdRefreshCheckpoint | null
   saveAuthorIdRefreshCheckpoint: null
   deleteAuthorIdRefreshCheckpoint: null
+  unavailableWorks: Work[]
+  unavailableRefreshStats: UnavailableRefreshStats
+  unavailableRefreshCheckpoint: UnavailableRefreshCheckpoint | null
+  saveUnavailableRefreshCheckpoint: null
+  deleteUnavailableRefreshCheckpoint: null
+  likedOrderTailVisible: Work[]
+  tailCheckStats: TailCheckStats
+  tailCheckCheckpoint: TailCheckCheckpoint | null
+  saveTailCheckCheckpoint: null
+  deleteTailCheckCheckpoint: null
+  markTailCheckConfirmed: null
+  clearTailCheckConfirmed: null
   coverRefreshCheckpoint: CoverRefreshCheckpoint | null
   saveCoverRefreshCheckpoint: null
   deleteCoverRefreshCheckpoint: null
   coverRefreshMarkCompleted: null
   coverRefreshFallbackSave: null
+  invalidateCoverUrl: null
   updateWork: null
   accounts: Account[]
   createAccount: Account
@@ -339,10 +478,11 @@ export interface Replies {
   setting: string | null
   checkpoint: { cursor: string; hasMore: boolean } | null
   collection: CollectionTask | null
+  collectionEstimate: { likes: number; lastFullPages: number | null }
   startCollection: CollectionTask
   updateCollection: CollectionTask
-  saveCollectionPage: CollectionTask
-  savePage: PageResult & { previouslyCollected: number }
+  saveCollectionPage: CollectionTask & { addedWorkIds: string[]; unfillableWorkIds: string[] }
+  savePage: PageResult & { previouslyCollected: number; addedWorkIds: string[] }
   query: LibraryPage
   libraryOverview: Omit<LibraryOverview, 'metadataBytes'>
   matchingIds: string[]
@@ -360,6 +500,7 @@ export interface Replies {
   unlikeResolve: UnlikeTask
   queueState: QueueState | null
   queueCreate: QueueState
+  queueMode: QueueState
   queueResume: QueueState
   queueMove: QueueState
   queueProgress: QueueState

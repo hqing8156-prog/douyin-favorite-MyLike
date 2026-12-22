@@ -26,6 +26,7 @@ import {
   CHANGED,
   BEFORE_QUIT,
   DOWNLOAD_PROGRESS,
+  DRAWER_IMPORT_PROGRESS,
   QUIT_READY,
   SENSE_VOICE_PROGRESS,
   TOP_CONTROLS_VISIBILITY,
@@ -35,7 +36,11 @@ import {
 } from '../shared/channels'
 import type { DownloadProgress } from '../shared/download'
 import type { TranscriptionProgress } from '../shared/transcription'
-import type { SenseVoiceDownloadProgress, UpdateDownloadProgress } from '../shared/contracts'
+import type {
+  DrawerImportProgress,
+  SenseVoiceDownloadProgress,
+  UpdateDownloadProgress
+} from '../shared/contracts'
 import { Database } from './storage/client'
 import { DouyinEngine } from './douyin/engine'
 import { safeMediaUrl } from './douyin/parse'
@@ -50,9 +55,9 @@ import {
   legacyCoverCacheName,
   resolveCoverCacheDir
 } from './cover-cache'
-import { restoreWindowState } from './window-state'
+import { MIN_WINDOW_HEIGHT, MIN_WINDOW_WIDTH, restoreWindowState } from './window-state'
 import { cleanupOldPortableExecutables } from './update-install'
-import { MediaCache } from './media-cache'
+import { MediaCache, serveFileRange } from './media-cache'
 import { version } from '../../package.json'
 
 protocol.registerSchemesAsPrivileged([
@@ -202,6 +207,15 @@ async function bootstrap(): Promise<void> {
     }
     return false
   }
+  /**
+   * Errors meaning the CDN no longer serves the image even though its
+   * signature is still valid. The stored address is dropped so the cover
+   * refresh can fetch a replacement from the detail endpoint.
+   */
+  const coverUrlGone = (message: string): boolean =>
+    /^HTTP (400|403|404|410)$/.test(message) ||
+    message.startsWith('not an image') ||
+    message === 'unsupported image'
   /** A small on-disk trail makes CDN refusals diagnosable after the fact. */
   const logCoverFailure = async (message: string) => {
     try {
@@ -969,6 +983,60 @@ async function bootstrap(): Promise<void> {
       }
     })
   }
+  const localFileContentType = (file: string): string => {
+    const lower = file.toLowerCase()
+    if (lower.endsWith('.mp4') || lower.endsWith('.m4v')) return 'video/mp4'
+    if (lower.endsWith('.mov')) return 'video/quicktime'
+    if (lower.endsWith('.mkv')) return 'video/x-matroska'
+    if (lower.endsWith('.webm')) return 'video/webm'
+    if (lower.endsWith('.avi')) return 'video/x-msvideo'
+    if (lower.endsWith('.ts')) return 'video/mp2t'
+    if (lower.endsWith('.flv')) return 'video/x-flv'
+    if (lower.endsWith('.wmv')) return 'video/x-ms-wmv'
+    if (lower.endsWith('.mpeg') || lower.endsWith('.mpg')) return 'video/mpeg'
+    if (lower.endsWith('.3gp')) return 'video/3gpp'
+    if (lower.endsWith('.png')) return 'image/png'
+    if (lower.endsWith('.gif')) return 'image/gif'
+    if (lower.endsWith('.webp')) return 'image/webp'
+    if (lower.endsWith('.bmp')) return 'image/bmp'
+    if (lower.endsWith('.avif')) return 'image/avif'
+    if (lower.endsWith('.heic') || lower.endsWith('.heif')) return 'image/heic'
+    if (lower.endsWith('.tif') || lower.endsWith('.tiff')) return 'image/tiff'
+    return 'image/jpeg'
+  }
+  /** Serves only the files recorded for local works, so the protocol never exposes arbitrary paths. */
+  const localMediaResponse = async (url: URL, headers: Headers): Promise<Response> => {
+    const parts = url.pathname
+      .split('/')
+      .filter(Boolean)
+      .map((part) => {
+        try {
+          return decodeURIComponent(part)
+        } catch {
+          return ''
+        }
+      })
+    const [kind, workId, indexRaw] = parts
+    if (!kind || !workId || !/^local-[0-9a-fA-F-]{36}$/.test(workId))
+      return new Response('Not found', { status: 404 })
+    const media = await db.call('localWorkMedia', { workId })
+    if (!media) return new Response('Not found', { status: 404 })
+    let file: string | null = null
+    if (kind === 'cover') {
+      file = media.coverPath
+      if (!file && media.kind === 'gallery') file = media.imagePaths[0] ?? null
+    } else if (kind === 'video') {
+      const index = indexRaw === undefined ? 0 : Number(indexRaw)
+      if (media.kind === 'video' && Number.isInteger(index) && index >= 0)
+        file = media.videoPaths[index] ?? null
+    } else if (kind === 'image') {
+      const index = Number(indexRaw)
+      if (Number.isInteger(index) && index >= 0) file = media.imagePaths[index] ?? null
+    }
+    if (!file) return new Response('Not found', { status: 404 })
+    const response = await serveFileRange(file, localFileContentType(file), headers)
+    return response ?? new Response('Not found', { status: 404 })
+  }
   uiSession.protocol.handle('mylike', async (request) => {
     try {
       const url = new URL(request.url)
@@ -986,12 +1054,18 @@ async function bootstrap(): Promise<void> {
             void logCoverFailure(
               `${url.searchParams.get('account') ?? '-'} ${message} ${remote.slice(0, 400)}`
             )
+            if (remote && coverUrlGone(message)) {
+              void db.call('invalidateCoverUrl', { url: remote }).catch(() => {})
+            }
           }
           return new Response('Cover unavailable', { status: 502 })
         }
       }
       if (url.hostname === 'media') {
         return (await mediaCache.serve(url, request.headers)) ?? new Response('Not found', { status: 404 })
+      }
+      if (url.hostname === 'local') {
+        return await localMediaResponse(url, request.headers)
       }
       if (url.hostname !== 'ui') return new Response('Not found', { status: 404 })
       const file = resolve(
@@ -1028,8 +1102,8 @@ async function bootstrap(): Promise<void> {
   mainWindow = new BrowserWindow({
     width: 1320,
     height: 880,
-    minWidth: 920,
-    minHeight: 640,
+    minWidth: MIN_WINDOW_WIDTH,
+    minHeight: MIN_WINDOW_HEIGHT,
     ...(remembered
       ? { x: remembered.x, y: remembered.y, width: remembered.width, height: remembered.height }
       : {}),
@@ -1123,7 +1197,10 @@ async function bootstrap(): Promise<void> {
     (progress: SenseVoiceDownloadProgress) => {
       if (!quitting && !win.isDestroyed()) win.webContents.send(SENSE_VOICE_PROGRESS, progress)
     },
-    mediaCache
+    mediaCache,
+    (progress: DrawerImportProgress) => {
+      if (!quitting && !win.isDestroyed()) win.webContents.send(DRAWER_IMPORT_PROGRESS, progress)
+    }
   )
   const sendDownloadProgress = (progress: DownloadProgress) => {
     if (!quitting && !win.isDestroyed()) win.webContents.send(DOWNLOAD_PROGRESS, progress)

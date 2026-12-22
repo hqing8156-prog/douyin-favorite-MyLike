@@ -69,6 +69,9 @@ function fixture(blocked: string) {
           coverRefreshCheckpoint: null,
           durationRefreshCheckpoint: null,
           authorIdRefreshCheckpoint: null,
+          authorIdRefreshStats: null,
+          unavailableRefreshCheckpoint: null,
+          unavailableRefreshStats: null,
           aiAssignmentStats: { likes: 0, favorites: 0 },
           collection: like,
           unlikeTask: null,
@@ -604,4 +607,172 @@ it('saves a valid author ID returned by the detail endpoint', async () => {
     })
   )
   expect(checkpoint).toBeNull()
+})
+it('rechecks unavailable works and imports the ones that became reachable again', async () => {
+  const { internal, call, engine } = fixture('none')
+  const baseCall = call.getMockImplementation()!
+  const updateWork = vi.fn(async (_input: unknown) => null)
+  const setWorkAvailability = vi.fn(async (_input: unknown) => true)
+  let checkpoint: any = {
+    accountId: 'a',
+    workIds: ['1', '2'],
+    nextIndex: 0,
+    updated: 0,
+    stillUnavailable: 0,
+    failed: 0,
+    lastRequestAt: Date.now() - 2_000,
+    pauseReason: null
+  }
+  call.mockImplementation(async (method: string, input: any): Promise<any> => {
+    if (method === 'unavailableRefreshCheckpoint') return checkpoint
+    if (method === 'unavailableWorks')
+      return [
+        {
+          id: '1',
+          title: 'video',
+          author: 'A',
+          publishedAt: 1,
+          coverUrl: null,
+          mediaType: 'video',
+          isLive: false
+        },
+        {
+          id: '2',
+          title: 'video2',
+          author: 'B',
+          publishedAt: 2,
+          coverUrl: null,
+          mediaType: 'video',
+          isLive: false
+        }
+      ]
+    if (method === 'saveUnavailableRefreshCheckpoint') {
+      checkpoint = input.checkpoint
+      return null
+    }
+    if (method === 'deleteUnavailableRefreshCheckpoint') {
+      checkpoint = null
+      return null
+    }
+    if (method === 'updateWork') return updateWork(input)
+    if (method === 'setWorkAvailability') return setWorkAvailability(input)
+    return baseCall(method, input)
+  })
+  engine.request.mockImplementation(async (_id: string, operation: string, parameters: any) => {
+    if (operation === 'self') return { user: { sec_uid: 'remote-a', nickname: 'A' } }
+    if (parameters?.aweme_id === '1')
+      return { aweme_detail: { aweme_id: '1', desc: '恢复可见', author: { nickname: 'A' } } }
+    throw new AppError('CONTENT_UNAVAILABLE', '平台明确返回此作品仅作者可见，当前无法读取。')
+  })
+  internal.logs.append = vi.fn(async () => {})
+
+  const result = await internal.refreshUnavailable('a')
+
+  expect(result).toMatchObject({ total: 2, updated: 1, stillUnavailable: 1, failed: 0, deferred: 0 })
+  expect(updateWork).toHaveBeenCalledWith(
+    expect.objectContaining({ work: expect.objectContaining({ id: '1', title: '恢复可见' }) })
+  )
+  expect(setWorkAvailability).toHaveBeenCalledWith(
+    expect.objectContaining({ workId: '1', unavailable: false })
+  )
+  expect(setWorkAvailability).not.toHaveBeenCalledWith(
+    expect.objectContaining({ workId: '2', unavailable: false })
+  )
+  expect(checkpoint).toBeNull()
+})
+it('resumes the tail check from the checkpoint and marks unavailable tail works', async () => {
+  const { internal, call, engine } = fixture('none')
+  const baseCall = call.getMockImplementation()!
+  const updateWork = vi.fn(async (_input: unknown) => null)
+  const setWorkAvailability = vi.fn(async (_input: unknown) => true)
+  let checkpoint: any = {
+    accountId: 'a',
+    workIds: ['1', '2'],
+    nextIndex: 0,
+    unavailable: 0,
+    failed: 0,
+    lastRequestAt: Date.now() - 2_000,
+    pauseReason: null
+  }
+  const tailVisible = vi.fn(async (_input: unknown) => [])
+  call.mockImplementation(async (method: string, input: any): Promise<any> => {
+    if (method === 'tailCheckCheckpoint') return checkpoint
+    if (method === 'likedOrderTailVisible') return tailVisible(input)
+    if (method === 'saveTailCheckCheckpoint') {
+      checkpoint = input.checkpoint
+      return null
+    }
+    if (method === 'deleteTailCheckCheckpoint') {
+      checkpoint = null
+      return null
+    }
+    if (method === 'updateWork') return updateWork(input)
+    if (method === 'setWorkAvailability') return setWorkAvailability(input)
+    if (method === 'workCover') return null
+    return baseCall(method, input)
+  })
+  engine.request.mockImplementation(async (_id: string, operation: string, parameters: any) => {
+    if (operation === 'self') return { user: { sec_uid: 'remote-a', nickname: 'A' } }
+    if (parameters?.aweme_id === '1')
+      return { aweme_detail: { aweme_id: '1', desc: '仍可见', author: { nickname: 'A' } } }
+    throw new AppError('CONTENT_UNAVAILABLE', '平台明确返回此作品仅作者可见，当前无法读取。')
+  })
+  internal.logs.append = vi.fn(async () => {})
+
+  const result = await internal.startTailCheck('a')
+
+  expect(result).toMatchObject({ total: 2, unavailable: 1, failed: 0, deferred: 0 })
+  expect(tailVisible).not.toHaveBeenCalled()
+  expect(updateWork).toHaveBeenCalledWith(
+    expect.objectContaining({ work: expect.objectContaining({ id: '1', title: '仍可见' }) })
+  )
+  expect(setWorkAvailability).toHaveBeenCalledWith(
+    expect.objectContaining({ workId: '1', unavailable: false })
+  )
+  expect(setWorkAvailability).toHaveBeenCalledWith(
+    expect.objectContaining({ workId: '2', unavailable: true })
+  )
+  expect(checkpoint).toBeNull()
+})
+it('saves the tail check checkpoint when stopped', async () => {
+  const { internal, call, engine } = fixture('none')
+  const baseCall = call.getMockImplementation()!
+  let checkpoint: any = {
+    accountId: 'a',
+    workIds: ['1', '2'],
+    nextIndex: 0,
+    unavailable: 0,
+    failed: 0,
+    lastRequestAt: Date.now() - 2_000,
+    pauseReason: null
+  }
+  call.mockImplementation(async (method: string, input: any): Promise<any> => {
+    if (method === 'tailCheckCheckpoint') return checkpoint
+    if (method === 'saveTailCheckCheckpoint') {
+      checkpoint = input.checkpoint
+      return null
+    }
+    if (method === 'deleteTailCheckCheckpoint') {
+      checkpoint = null
+      return null
+    }
+    if (method === 'updateWork') return null
+    if (method === 'setWorkAvailability') return true
+    if (method === 'workCover') return null
+    return baseCall(method, input)
+  })
+  engine.request.mockImplementation(async (_id: string, operation: string, parameters: any) => {
+    if (operation === 'self') return { user: { sec_uid: 'remote-a', nickname: 'A' } }
+    if (parameters?.aweme_id === '1') {
+      internal.stopTailCheck('a')
+      return { aweme_detail: { aweme_id: '1', desc: '仍可见', author: { nickname: 'A' } } }
+    }
+    return { aweme_detail: { aweme_id: '2', desc: '仍可见', author: { nickname: 'A' } } }
+  })
+  internal.logs.append = vi.fn(async () => {})
+
+  const result = await internal.startTailCheck('a')
+
+  expect(result).toMatchObject({ total: 2, unavailable: 0, failed: 0, deferred: 1, stopped: true })
+  expect(checkpoint).toMatchObject({ nextIndex: 1, pauseReason: 'manual' })
 })

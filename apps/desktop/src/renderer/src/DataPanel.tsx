@@ -307,7 +307,7 @@ export function DataPanel({
     ? ''
     : tailCheckStats.total === 0
       ? ''
-      : `当前有 ${tailCheckStats.total} 条无点赞顺序的可见作品待检查。`
+      : `当前有 ${tailCheckStats.total} 条待检查的队尾作品。`
   const tailCheckSummary = tailCheck
     ? `已检查 ${tailCheck.current}/${tailCheck.total} 条，确认不可见 ${tailCheck.unavailable} 条，失败 ${tailCheck.failed} 条。`
     : ''
@@ -964,7 +964,7 @@ export function DataPanel({
                     .then((result) => {
                       setTailCheckResult(
                         result.total === 0
-                          ? '没有待检查的无点赞顺序可见作品。'
+                          ? '没有待检查的队尾作品。'
                           : `${result.stopped ? '已手动停止；' : result.needsVerification ? '抖音要求登录或验证；' : result.deferred ? '抖音暂时限制详情读取；' : ''}已检测 ${result.total - result.deferred} 条：确认不可见 ${result.unavailable} 条，失败 ${result.failed} 条（${formatMaintenanceFailureReasons(result.failureReasons)}）。`
                       )
                     })

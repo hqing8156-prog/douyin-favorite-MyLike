@@ -352,12 +352,9 @@ it('keeps the current core layout and preserves current folder progress after th
 })
 it('continues good folders after a contradictory empty folder, without reporting full success', async () => {
   const { store } = setup()
-  store.call('favoriteConfirm', {
-    accountId: 'a',
-    remoteId: 'remote-a',
-    work: work('2'),
-    folder: { id: '8', title: '夹 8', remoteCount: 1, localCount: 0 }
-  })
+  let seed = folders(store, 'seed', 2)
+  seed = save(store, seed, { items: [work('2')] })
+  save(store, seed, { items: [work('1')] })
   folders(store, 'sync', 2)
   store.call('favoritesUpdate', { accountId: 'a', taskId: 'sync', status: 'paused', reason: null })
   const calls: string[] = []
@@ -379,6 +376,104 @@ it('continues good folders after a contradictory empty folder, without reporting
     foldersDeferred: 1
   })
   expect(store.call('query', { ...query, folderId: '8' }).items.map((w) => w.id)).toEqual(['2'])
+})
+it('accepts an empty folder when every local cloud member is unavailable, keeping those members', () => {
+  const { store } = setup()
+  let seed = folders(store, 'seed', 1)
+  seed = save(store, seed, { items: [work('2')] })
+  expect(seed.status).toBe('completed')
+  store.call('setWorkAvailability', { workId: '2', unavailable: true, coverCached: false, at: Date.now() })
+  let task = folders(store, 'sync', 1)
+  task = save(store, task)
+  expect(task).toMatchObject({ status: 'completed', foldersDeferred: 0, issues: [] })
+  expect(store.call('query', { ...query, folderId: '8' }).items.map((w) => w.id)).toEqual(['2'])
+})
+it('accepts an empty folder for locally added members and keeps them', () => {
+  const { store } = setup()
+  store.call('favoriteConfirm', {
+    accountId: 'a',
+    remoteId: 'remote-a',
+    work: work('2'),
+    folder: { id: '8', title: '夹 8', remoteCount: 1, localCount: 0 }
+  })
+  let task = folders(store, 'sync', 1)
+  task = save(store, task)
+  expect(task).toMatchObject({ status: 'completed', foldersDeferred: 0, issues: [] })
+  expect(store.call('query', { ...query, folderId: '8' }).items.map((w) => w.id)).toEqual(['2'])
+})
+it('accepts a second empty reply for a folder with visible cloud members', () => {
+  const { store } = setup()
+  let seed = folders(store, 'seed', 1)
+  seed = save(store, seed, { items: [work('2')] })
+  expect(seed.status).toBe('completed')
+  let task = folders(store, 'sync', 1)
+  task = save(store, task)
+  expect(task).toMatchObject({ status: 'partial', foldersDeferred: 1, issues: [{ folderId: '8' }] })
+  expect(store.call('query', { ...query, folderId: '8' }).total).toBe(1)
+  task = store.call('favoritesUpdate', { accountId: 'a', taskId: task.id, status: 'running', reason: null })
+  task = save(store, task)
+  expect(task).toMatchObject({ status: 'completed', foldersDeferred: 0, issues: [] })
+  expect(store.call('query', { ...query, folderId: '8' }).total).toBe(0)
+})
+it('mirrors the cloud favorites list when writeback is enabled, keeping unavailable and pending works', () => {
+  const { store } = setup()
+  store.call('appPreferences', { preferences: { syncFavoritesToCloud: true } })
+  let task = store.call('favoritesStart', { accountId: 'a', id: 'seed' })
+  task = save(store, task, { items: [work('1'), work('2'), work('3'), work('4')] })
+  task = save(store, task, {})
+  expect(task.status).toBe('completed')
+  store.call('setWorkAvailability', { workId: '2', unavailable: true, coverCached: false, at: Date.now() })
+  store.call('favoriteConfirm', {
+    accountId: 'a',
+    remoteId: 'remote-a',
+    work: work('3'),
+    favoriteAddIntent: true,
+    queueFavoriteAdd: true
+  })
+  task = store.call('favoritesStart', { accountId: 'a', id: 'next' })
+  task = save(store, task, { items: [work('1')] })
+  task = save(store, task, {})
+  expect(task.status).toBe('completed')
+  expect(
+    store
+      .call('query', { ...query, source: 'favorites' })
+      .items.map((w) => w.id)
+      .sort()
+  ).toEqual(['1', '2', '3'])
+})
+it('does not mirror the cloud favorites list while writeback is disabled', () => {
+  const { store } = setup()
+  let task = store.call('favoritesStart', { accountId: 'a', id: 'seed' })
+  task = save(store, task, { items: [work('1'), work('2')] })
+  task = save(store, task, {})
+  expect(task.status).toBe('completed')
+  task = store.call('favoritesStart', { accountId: 'a', id: 'next' })
+  task = save(store, task, { items: [work('1')] })
+  task = save(store, task, {})
+  expect(task.status).toBe('completed')
+  expect(
+    store
+      .call('query', { ...query, source: 'favorites' })
+      .items.map((w) => w.id)
+      .sort()
+  ).toEqual(['1', '2'])
+})
+it('keeps the local favorites list when a writeback mirror scan has skipped entries', () => {
+  const { store } = setup()
+  store.call('appPreferences', { preferences: { syncFavoritesToCloud: true } })
+  let task = store.call('favoritesStart', { accountId: 'a', id: 'seed' })
+  task = save(store, task, { items: [work('1'), work('2')] })
+  task = save(store, task, {})
+  task = store.call('favoritesStart', { accountId: 'a', id: 'next' })
+  task = save(store, task, { items: [work('1')], skipped: [{ position: 2 }], received: 2 })
+  task = save(store, task, {})
+  expect(task.status).toBe('partial')
+  expect(
+    store
+      .call('query', { ...query, source: 'favorites' })
+      .items.map((w) => w.id)
+      .sort()
+  ).toEqual(['1', '2'])
 })
 it('defers one business-rejected folder, preserves its saved contents and continues syncing', async () => {
   const { store } = setup()
@@ -669,4 +764,82 @@ it('does not announce a committed page when the folder transaction rolls back', 
   })
   expect(store.call('query', query).total).toBe(0)
   expect(store.call('favoriteFolders', { accountId: 'a' }).map((folder) => folder.localCount)).toEqual([0, 0])
+})
+it('syncs only the selected folder and clears only its deferred issue', () => {
+  const { store } = setup()
+  let task = folders(store, 'sync', 2)
+  task = save(store, task, { items: [work('2')], skipped: [{ position: 2 }], received: 2 })
+  task = save(store, task, { items: [work('3')] })
+  expect(task).toMatchObject({ status: 'partial', issues: [{ folderId: '8' }] })
+
+  let single = store.call('favoritesStart', {
+    accountId: 'a',
+    id: 'single',
+    stage: 'folder',
+    folderId: '8'
+  })
+  expect(single).toMatchObject({ stage: 'folder', folderId: '8', status: 'running' })
+  single = save(store, single, { items: [work('3')] })
+  expect(single.status).toBe('completed')
+  expect(single.issues ?? []).toEqual([])
+  expect(store.call('query', { ...query, folderId: '8' }).items.map((w) => w.id)).toEqual(['3'])
+  expect(store.call('query', { ...query, folderId: '9' }).items.map((w) => w.id)).toEqual(['3'])
+})
+it('keeps other deferred folders when a single-folder sync succeeds', () => {
+  const { store } = setup()
+  let task = folders(store, 'sync', 3)
+  task = save(store, task, { items: [work('1')], skipped: [{ position: 2 }], received: 2 })
+  task = save(store, task, { items: [work('2')], skipped: [{ position: 2 }], received: 2 })
+  task = save(store, task, { items: [work('3')] })
+  expect(task.issues?.map((issue) => issue.folderId)).toEqual(['8', '9'])
+
+  const single = store.call('favoritesStart', {
+    accountId: 'a',
+    id: 'single',
+    stage: 'folder',
+    folderId: '8'
+  })
+  expect(single).toMatchObject({ folderId: '8', foldersDeferred: 1 })
+  const saved = save(store, single, { items: [work('4')] })
+  expect(saved.status).toBe('partial')
+  expect(saved.issues?.map((issue) => issue.folderId)).toEqual(['9'])
+})
+it('rejects syncing a folder that only exists locally', () => {
+  const { store } = setup()
+  store.call('favoriteLocalFolderCreate', {
+    accountId: 'a',
+    remoteId: 'remote-a',
+    id: 'local-custom',
+    title: '仅本地',
+    private: true,
+    queueWrite: false
+  })
+  expect(() =>
+    store.call('favoritesStart', {
+      accountId: 'a',
+      id: 'single',
+      stage: 'folder',
+      folderId: 'local-custom'
+    })
+  ).toThrow(/只在本机/)
+})
+it('runs a single-folder sync through the service without touching other folders', async () => {
+  const { store } = setup()
+  let task = folders(store, 'sync', 2)
+  task = save(store, task, { items: [work('1')], skipped: [{ position: 2 }], received: 2 })
+  task = save(store, task, { items: [work('2')] })
+  expect(task.issues?.map((issue) => issue.folderId)).toEqual(['8'])
+  const calls: [string, Record<string, string>][] = []
+  const instance = service(store, async (_id, operation, parameters) => {
+    calls.push([operation, parameters])
+    return { status_code: 0, has_more: 0, cursor: '0', aweme_list: [{ aweme_id: '4' }] }
+  })
+  await instance.start('a', 'sync', 'folder', '8')
+  await settled(instance)
+  expect(calls.length).toBeGreaterThanOrEqual(1)
+  expect(calls.every(([op, p]) => op === 'folderItems' && p.collects_id === '8')).toBe(true)
+  expect(calls[0]).toEqual(['folderItems', { cursor: '0', count: '20', collects_id: '8' }])
+  expect(store.call('favoritesTask', { accountId: 'a' })?.issues ?? []).toEqual([])
+  expect(store.call('query', { ...query, folderId: '8' }).items.map((w) => w.id)).toEqual(['4'])
+  expect(store.call('query', { ...query, folderId: '9' }).items.map((w) => w.id)).toEqual(['2'])
 })

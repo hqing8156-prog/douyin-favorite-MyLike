@@ -35,21 +35,25 @@ export class FavoritesService {
   async start(
     accountId: string,
     mode: 'sync' | 'update' = 'sync',
-    stage: 'all' | 'folders' = 'all'
+    stage: 'all' | 'folders' | 'folder' = 'all',
+    folderId?: string | null
   ): Promise<FavoritesTask> {
     if (this.loop) throw new AppError('BUSY', '请先暂停现有收藏同步任务。')
     const previous = await this.db.call('favoritesTask', { accountId, mode })
     this.engine.assertAvailable?.(
       accountId,
-      stage === 'folders' && (!previous || previous.status === 'completed')
-        ? 'folders'
-        : this.readOperation(previous, mode)
+      stage === 'folder'
+        ? 'folderItems'
+        : stage === 'folders' && (!previous || previous.status === 'completed')
+          ? 'folders'
+          : this.readOperation(previous, mode)
     )
     const task = await this.db.call('favoritesStart', {
       accountId,
       id: randomUUID(),
       mode,
-      ...(mode === 'sync' ? { stage } : {})
+      ...(mode === 'sync' ? { stage } : {}),
+      ...(mode === 'sync' && stage === 'folder' ? { folderId } : {})
     })
     this.launch(task)
     return task

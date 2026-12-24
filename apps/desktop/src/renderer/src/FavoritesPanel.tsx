@@ -1,13 +1,24 @@
 import { CollectionActions } from './CollectionActions'
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import { Cloud, CloudOff, Pencil, Sparkles, Trash2 } from 'lucide-react'
+import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent } from 'react'
+import {
+  Check,
+  Cloud,
+  CloudOff,
+  FolderPlus,
+  Pencil,
+  Search,
+  Sparkles,
+  Square,
+  SquareCheck,
+  Trash2
+} from 'lucide-react'
 import { type FavoriteFolder, type FavoritesTask, type Snapshot } from '../../shared/contracts'
 import type { RecoveryState } from '../../shared/recovery-state'
 import { taskRecovery } from '../../shared/task-recovery'
 import { call, type Perform } from './api'
 import { Select } from './Select'
-import { LocalFoldersDialog } from './LocalFoldersDialog'
 import { FavoriteFolderManagementDialog } from './FavoriteFolderManagementDialog'
+import { matchesFavoriteFolderSearch } from './favorite-folder-search'
 import {
   readFavoriteFolderVisits,
   recordFavoriteFolderVisit,
@@ -136,11 +147,39 @@ export function FavoritesPanel({
   const latest = snapshot?.favoritesUpdate
   const progress =
     latest && (latest.status === 'running' || latest.updatedAt > (task?.updatedAt ?? 0)) ? latest : task
-  const [manageLocalFolders, setManageLocalFolders] = useState(false)
   const [manageFolder, setManageFolder] = useState<{
     folder: FavoriteFolder
     action: 'edit' | 'delete'
   } | null>(null)
+  const [searchOpen, setSearchOpen] = useState(false)
+  const [searchQuery, setSearchQuery] = useState('')
+  const [createOpen, setCreateOpen] = useState(false)
+  const [createName, setCreateName] = useState('')
+  const [createPrivate, setCreatePrivate] = useState(true)
+  const [manageMode, setManageMode] = useState(false)
+  const searchInput = useRef<HTMLInputElement>(null)
+  useEffect(() => {
+    if (searchOpen) searchInput.current?.focus()
+  }, [searchOpen])
+  const closeSearch = () => {
+    setSearchOpen(false)
+    setSearchQuery('')
+  }
+  const createLocalFolder = async (event: FormEvent) => {
+    event.preventDefault()
+    const title = createName.trim()
+    if (!title || !accountId) return
+    const succeeded = await perform('新建本地收藏夹', async () => {
+      await call(
+        window.mylike.invoke('favoriteFolderCreateLocal', { accountId, title, private: createPrivate })
+      )
+    })
+    if (!succeeded) return
+    notice?.('本地收藏夹已创建。')
+    setCreateName('')
+    setCreatePrivate(true)
+    setCreateOpen(false)
+  }
   const [folderVisits, setFolderVisits] = useState<Record<string, number>>({})
   useEffect(() => {
     if (!accountId) {
@@ -158,7 +197,21 @@ export function FavoritesPanel({
     () => sortFavoriteFoldersByVisit(folders ?? [], folderVisits),
     [folders, folderVisits]
   )
+  const visibleFolders = useMemo(() => {
+    const scoped = manageMode ? sortedFolders.filter((folder) => folder.localOnly) : sortedFolders
+    const query = searchQuery.trim().toLocaleLowerCase()
+    if (!searchOpen || !query) return scoped
+    return scoped.filter((folder) => matchesFavoriteFolderSearch(folder.title, searchQuery))
+  }, [sortedFolders, manageMode, searchOpen, searchQuery])
   const selectedFolder = folders?.find((folder) => folder.id === folderId)
+  // 没有仅本机的收藏夹（已写回云端的不算）时，不能进入勾选/管理模式。
+  const hasLocalFolders = useMemo(
+    () => (folders ?? []).some((folder) => folder.localOnly),
+    [folders]
+  )
+  useEffect(() => {
+    if (!hasLocalFolders) setManageMode(false)
+  }, [hasLocalFolders])
   return (
     <section className={compact ? 'favorites-toolbar' : 'panel'} aria-label="收藏同步">
       {!compact && <h2>收藏与收藏夹</h2>}
@@ -168,8 +221,47 @@ export function FavoritesPanel({
             label="收藏夹筛选"
             value={folderId ?? ''}
             popupMinWidth={300}
+            afterFirstOption={
+              createOpen && accountId ? (
+                <form
+                  className="select-create-form"
+                  data-select-input
+                  onSubmit={(event) => void createLocalFolder(event)}
+                  onPointerDown={(event) => event.stopPropagation()}
+                  onClick={(event) => event.stopPropagation()}
+                >
+                  <input
+                    aria-label="新本地收藏夹名称"
+                    placeholder="收藏夹名称"
+                    maxLength={30}
+                    value={createName}
+                    disabled={busy}
+                    onChange={(event) => setCreateName(event.target.value)}
+                  />
+                  <label className="select-create-private">
+                    <input
+                      type="checkbox"
+                      checked={createPrivate}
+                      disabled={busy}
+                      onChange={(event) => setCreatePrivate(event.target.checked)}
+                    />
+                    设为私密
+                  </label>
+                  <div className="select-create-actions">
+                    <button type="button" disabled={busy} onClick={() => setCreateOpen(false)}>
+                      取消
+                    </button>
+                    <button type="submit" disabled={busy || !createName.trim()}>
+                      创建本地收藏夹
+                    </button>
+                  </div>
+                </form>
+              ) : undefined
+            }
             onChange={(value) => setFolderId(value || null)}
+            onReselect={() => closeSearch()}
             onSelect={(value) => {
+              closeSearch()
               if (!value || !accountId) return
               try {
                 setFolderVisits(
@@ -186,6 +278,62 @@ export function FavoritesPanel({
               }
             }}
             optionActions={(option) => {
+              if (!option.value) {
+                return (
+                  <>
+                    {!searchOpen && (
+                      <button
+                        type="button"
+                        data-keep-open
+                        aria-label="搜索收藏夹"
+                        title="搜索收藏夹"
+                        disabled={!accountId || busy || !foldersLoaded}
+                        onClick={() => {
+                          setCreateOpen(false)
+                          setSearchOpen(true)
+                        }}
+                      >
+                        <Search size={14} />
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      data-keep-open
+                      aria-label="添加本地收藏夹"
+                      title="添加本地收藏夹"
+                      disabled={!accountId || busy || !foldersLoaded}
+                      onClick={() => {
+                        closeSearch()
+                        setCreateName('')
+                        setCreatePrivate(true)
+                        setCreateOpen((open) => !open)
+                      }}
+                    >
+                      <FolderPlus size={14} />
+                    </button>
+                    <button
+                      type="button"
+                      data-keep-open
+                      className={manageMode ? 'is-active' : undefined}
+                      aria-label="管理收藏夹"
+                      aria-pressed={manageMode}
+                      title={
+                        hasLocalFolders
+                          ? '管理收藏夹：显示编辑/删除按钮'
+                          : '没有本地收藏夹'
+                      }
+                      disabled={!accountId || busy || !foldersLoaded || !hasLocalFolders}
+                      onClick={() => {
+                        closeSearch()
+                        setCreateOpen(false)
+                        setManageMode((mode) => !mode)
+                      }}
+                    >
+                      {manageMode && hasLocalFolders ? <SquareCheck size={14} /> : <Square size={14} />}
+                    </button>
+                  </>
+                )
+              }
               const folder = sortedFolders.find((entry) => entry.id === option.value)
               return folder ? (
                 <>
@@ -212,8 +360,39 @@ export function FavoritesPanel({
               ) : null
             }}
             options={[
-              { value: '', label: '全部收藏' },
-              ...sortedFolders.map((folder) => ({
+              {
+                value: '',
+                label: '全部收藏',
+                hideCheck: true,
+                displayLabel: searchOpen ? (
+                  <span className="select-search" data-select-input>
+                    <Search size={14} />
+                    <input
+                      ref={searchInput}
+                      aria-label="搜索收藏夹"
+                      placeholder="搜索收藏夹…"
+                      value={searchQuery}
+                      onChange={(event) => setSearchQuery(event.target.value)}
+                      onClick={(event) => event.stopPropagation()}
+                      onPointerDown={(event) => event.stopPropagation()}
+                      onKeyDown={(event) => {
+                        if (event.key === 'Escape') {
+                          event.stopPropagation()
+                          closeSearch()
+                        } else if (event.key === 'Enter') {
+                          event.preventDefault()
+                        }
+                      }}
+                    />
+                  </span>
+                ) : (
+                  <span className="select-folder-all">
+                    <span>全部收藏</span>
+                    {!folderId && <Check size={14} />}
+                  </span>
+                )
+              },
+              ...visibleFolders.map((folder) => ({
                 value: folder.id,
                 label: folder.title + ' · ' + folder.localCount,
                 displayLabel: (
@@ -237,9 +416,10 @@ export function FavoritesPanel({
       )}
       {selectedFolder &&
         !selectedFolder.localOnly &&
-        selectedFolder.localCount !== selectedFolder.remoteCount && (
+        (selectedFolder.visibleLocalCount ?? selectedFolder.localCount) !==
+          (selectedFolder.remoteReadCount ?? selectedFolder.remoteCount) && (
           <span className="favorites-progress" role="note">
-            {`本地 ${selectedFolder.localCount} 条 · 最近云端 ${selectedFolder.remoteCount} 条`}
+            {`本地 ${selectedFolder.localCount} 条 · 云端 ${selectedFolder.remoteCount} 条`}
           </span>
         )}
       {progress && (
@@ -275,7 +455,7 @@ export function FavoritesPanel({
           pendingWrites={snapshot?.favoriteWritePending ?? 0}
           notice={notice}
           folders={folders}
-          onManageLocalFolders={() => setManageLocalFolders(true)}
+          folderId={folderId ?? null}
           foldersLoaded={foldersLoaded}
           showCollectionControls={false}
         />
@@ -289,17 +469,6 @@ export function FavoritesPanel({
         </button>
       </div>
       <FavoriteIssues task={task} />
-      {manageLocalFolders && accountId && (
-        <LocalFoldersDialog
-          accountId={accountId}
-          folders={folders ?? []}
-          busy={busy}
-          error={error}
-          perform={perform}
-          close={() => setManageLocalFolders(false)}
-          notice={(message) => notice?.(message)}
-        />
-      )}
       {manageFolder && accountId && (
         <FavoriteFolderManagementDialog
           key={`${manageFolder.folder.id}:${manageFolder.action}`}

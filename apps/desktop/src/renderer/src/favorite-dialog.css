@@ -891,3 +891,25 @@
   :is(.favorite-folder-badge, .favorite-diff-error, .favorite-error, .favorite-writeback-kind) {
   color: #b42345;
 }
+.modal.confirm-dialog .delete-keep-default {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  margin-top: 0;
+  color: var(--text);
+  font-size: 12px;
+  line-height: 1.4;
+  cursor: pointer;
+}
+.modal.confirm-dialog .delete-keep-default input {
+  display: inline-block;
+  flex: 0 0 auto;
+  width: auto;
+  margin: 0;
+  padding: 0;
+  accent-color: #ff2b58;
+}
+.modal.confirm-dialog .delete-unfavorite-warning {
+  margin-top: 6px;
+  color: #e77979;
+}

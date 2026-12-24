@@ -345,15 +345,18 @@ export class FavoriteActions {
       const cloudFolder = cloudFolders.find((entry) => entry.remoteId === folder.remoteId)
       if (!cloudFolder) throw new AppError('FOLDER_CHANGED', '云端收藏夹已变化，请重新核对。')
       const expectedRemoteCount = cloudFolder.remoteCount
+      const remote = await this.remoteFolderWorks(accountId, folder.remoteId, expectedRemoteCount, check)
+      // The folder total keeps counting unavailable works the listing never
+      // returns; store what the listing actually returned alongside it.
       await this.db.call('favoriteFolderSetRemoteCount', {
         accountId,
         accountRemoteId: account.remoteId,
         folderId,
         folderRemoteId: folder.remoteId,
-        remoteCount: expectedRemoteCount
+        remoteCount: expectedRemoteCount,
+        remoteReadCount: remote.works.length
       })
       this.changed()
-      const remote = await this.remoteFolderWorks(accountId, folder.remoteId, expectedRemoteCount, check)
       const localIds = new Set(local.map((work) => work.id))
       const remoteIds = new Set(remote.works.map((work) => work.id))
       const add = local.filter((work) => !remoteIds.has(work.id))
@@ -1334,19 +1337,23 @@ export class FavoriteActions {
       const remoteFolderId = folder.remoteId ?? folder.id
       const cloudFolder = cloudFolders.find((entry) => entry.remoteId === remoteFolderId)
       if (!cloudFolder) throw new AppError('FOLDER_CHANGED', '云端收藏夹已变化，请重新选择写回范围。')
-      await this.db.call('favoriteFolderSetRemoteCount', {
-        accountId,
-        accountRemoteId: account.remoteId,
-        folderId: folder.id,
-        folderRemoteId: remoteFolderId,
-        remoteCount: cloudFolder.remoteCount
-      })
-      this.changed()
       const [localWorkIds, remoteWorkIds] = await Promise.all([
         this.db.call('favoriteFolderWorkIds', { accountId, folderId: folder.id }),
         this.remoteFolderWorkIds(accountId, remoteFolderId, cloudFolder.remoteCount, check, request)
       ])
       remoteWorkIdsByFolder.set(folder.id, remoteWorkIds)
+      // The folder total includes cloud works the listing never returns
+      // (unavailable works); store both so comparisons can use the readable
+      // count while the folder keeps its platform total.
+      await this.db.call('favoriteFolderSetRemoteCount', {
+        accountId,
+        accountRemoteId: account.remoteId,
+        folderId: folder.id,
+        folderRemoteId: remoteFolderId,
+        remoteCount: cloudFolder.remoteCount,
+        remoteReadCount: remoteWorkIds.size
+      })
+      this.changed()
       for (const workId of localWorkIds) {
         if (remoteWorkIds.has(workId)) continue
         await this.db.call('favoriteQueueWrite', {
@@ -1612,13 +1619,6 @@ export class FavoriteActions {
         const cloudFolder = currentCloudFolders.find((entry) => entry.remoteId === remoteFolderId)
         if (!folder || !cloudFolder)
           throw new AppError('FOLDER_CHANGED', '写回后无法核实目标云端收藏夹，待写回操作已保留。')
-        await this.db.call('favoriteFolderSetRemoteCount', {
-          accountId,
-          accountRemoteId: account.remoteId,
-          folderId,
-          folderRemoteId: remoteFolderId,
-          remoteCount: cloudFolder.remoteCount
-        })
         const remoteWorkIds = await this.remoteFolderWorkIds(
           accountId,
           remoteFolderId,
@@ -1626,6 +1626,16 @@ export class FavoriteActions {
           check,
           request
         )
+        // Remember how many works the listing actually returned alongside the
+        // platform folder total, which also counts unavailable works.
+        await this.db.call('favoriteFolderSetRemoteCount', {
+          accountId,
+          accountRemoteId: account.remoteId,
+          folderId,
+          folderRemoteId: remoteFolderId,
+          remoteCount: cloudFolder.remoteCount,
+          remoteReadCount: remoteWorkIds.size
+        })
         for (const operation of folderAddsToVerify.filter((entry) => entry.folderId === folderId)) {
           if (!operation.workId) continue
           if (!remoteWorkIds.has(operation.workId)) {
@@ -1710,13 +1720,6 @@ export class FavoriteActions {
             )
             if (!folder?.remoteId || !cloudFolder)
               throw new AppError('FOLDER_CHANGED', '写回后无法核实目标云端收藏夹，待写回操作已保留。')
-            await this.db.call('favoriteFolderSetRemoteCount', {
-              accountId,
-              accountRemoteId: account.remoteId,
-              folderId: folder.id,
-              folderRemoteId: folder.remoteId,
-              remoteCount: cloudFolder.remoteCount
-            })
             const remoteWorkIds = await this.remoteFolderWorkIds(
               accountId,
               folder.remoteId,
@@ -1724,6 +1727,14 @@ export class FavoriteActions {
               check,
               request
             )
+            await this.db.call('favoriteFolderSetRemoteCount', {
+              accountId,
+              accountRemoteId: account.remoteId,
+              folderId: folder.id,
+              folderRemoteId: folder.remoteId,
+              remoteCount: cloudFolder.remoteCount,
+              remoteReadCount: remoteWorkIds.size
+            })
             for (const operation of retried.filter((entry) => entry.folderId === folderId)) {
               if (!operation.workId || !pending.has(operation.id)) continue
               if (!remoteWorkIds.has(operation.workId)) {
@@ -2119,6 +2130,9 @@ export class FavoriteActions {
           title: mixTitle,
           drawerId: drawer.id
         })
+        // Publish each saved page so the drawer and its works render right away
+        // while the remaining pages keep importing in the background.
+        this.changed()
         if (!data.hasMore) return { cancelled: false, drawer, mixId, mixTitle, added, skipped, pages }
         cursor = data.cursor
         await this.pauseImport(check)

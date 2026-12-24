@@ -121,7 +121,7 @@ function FolderDiffPanel({
           <small className="favorite-diff-counts">
             本地 {data.localCount} · 云端{' '}
             {data.expectedRemoteCount !== undefined && data.expectedRemoteCount !== data.remoteCount
-              ? `记录 ${data.expectedRemoteCount}（本次读取 ${data.remoteCount}）`
+              ? `记录 ${data.expectedRemoteCount}（实际读取 本地 ${data.localCount}，云端 ${data.remoteCount}）`
               : data.remoteCount}
           </small>
         ) : null}
@@ -291,7 +291,10 @@ export function FavoriteWritebackDialog({
   const changedFolders = folders
     .filter(
       (folder) =>
-        folder.localOnly || folder.localCount !== folder.remoteCount || (folder.pendingWrites ?? 0) > 0
+        // Writeback only adds what is missing in the cloud and never deletes, so
+        // a count mismatch alone (usually cloud-only works) means nothing will be
+        // written. Keep only local-only folders and folders with pending writes.
+        folder.localOnly || (folder.pendingWrites ?? 0) > 0
     )
     .sort((a, b) => {
       const aiA = aiFolder(a.title),
@@ -508,8 +511,9 @@ export function FavoriteWritebackDialog({
                               <small>
                                 {entry.folder.localOnly || !entry.folder.remoteId
                                   ? `仅本地 · ${entry.folder.localCount} 条`
-                                  : `本地 ${entry.folder.localCount} 条 · 最近云端 ${entry.folder.remoteCount} 条${
-                                      entry.folder.localCount === entry.folder.remoteCount
+                                  : `本地 ${entry.folder.localCount} 条 · 云端 ${entry.folder.remoteCount} 条${
+                                      (entry.folder.visibleLocalCount ?? entry.folder.localCount) ===
+                                      (entry.folder.remoteReadCount ?? entry.folder.remoteCount)
                                         ? ' · 有本地改动'
                                         : ''
                                     }`}

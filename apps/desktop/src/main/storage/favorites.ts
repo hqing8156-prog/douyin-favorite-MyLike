@@ -44,6 +44,8 @@ export type FavoritesPage = {
   incomplete?: boolean
   checkpointCursor?: string
   traversedCursors?: string[]
+  /** Cloud writeback is enabled, so the favorites list mirrors the cloud. */
+  syncFavorites?: boolean
 }
 /** Parent directory of a Windows or POSIX folder path; null at a drive root. */
 export function parentFolderPath(folderPath: string): string | null {
@@ -123,12 +125,34 @@ export class FavoritesStore {
     // simply overwriting one side with the other.
     if (!folderColumns.has('syncedAt'))
       db.exec('ALTER TABLE saved_folders ADD COLUMN syncedAt INTEGER NOT NULL DEFAULT 0')
+    // Cloud works actually returned by the latest folder listing; NULL until
+    // the folder is checked. remoteCount stays the platform folder total.
+    if (!folderColumns.has('remoteReadCount'))
+      db.exec('ALTER TABLE saved_folders ADD COLUMN remoteReadCount INTEGER')
     db.prepare(
       "UPDATE favorite_folder_links SET managedLocally=1 WHERE managedLocally=0 AND (localOnly=1 OR localId LIKE 'local-%')"
     ).run()
     db.prepare(
       'INSERT OR IGNORE INTO favorite_folder_links(accountId,localId,remoteId,localOnly) SELECT accountId,id,id,0 FROM saved_folders'
     ).run()
+    // A folder whose cloud listing came back empty while local cloud-backed
+    // works were still visible must come back empty once more before the empty
+    // reply is accepted. Older rows default to 0 (no confirmation yet).
+    const jobMetaColumns = new Set(
+      (db.prepare('PRAGMA table_info(saved_job_meta)').all() as { name: string }[]).map(
+        (column) => column.name
+      )
+    )
+    if (!jobMetaColumns.has('emptyConfirm'))
+      db.exec('ALTER TABLE saved_job_meta ADD COLUMN emptyConfirm INTEGER NOT NULL DEFAULT 0')
+    // A single-folder sync only revisits one folder; other jobs keep their state.
+    const taskColumns = new Set(
+      (db.prepare('PRAGMA table_info(saved_tasks)').all() as { name: string }[]).map(
+        (column) => column.name
+      )
+    )
+    if (!taskColumns.has('targetFolderId'))
+      db.exec('ALTER TABLE saved_tasks ADD COLUMN targetFolderId TEXT')
     // A resumed task could previously persist `stage='folder'` without a folder
     // id. Requesting folder items without `collects_id` is rejected by the
     // platform (status_code 4), so restore such tasks to the folder-list stage.
@@ -207,8 +231,10 @@ export class FavoritesStore {
     const folders = this.db
       .prepare(
         `SELECT f.id,l.remoteId,l.localOnly,l.managedLocally,l.localMedia,
-        coalesce(l.localTitle,f.title) AS title,f.remoteCount,l.isPrivate AS isPrivate,
+        coalesce(l.localTitle,f.title) AS title,f.remoteCount,f.remoteReadCount,l.isPrivate AS isPrivate,
         (SELECT count(*) FROM saved_members m WHERE m.accountId=f.accountId AND m.folderId=f.id) AS localCount,
+        (SELECT count(*) FROM saved_members m JOIN works w ON w.id=m.workId
+          WHERE m.accountId=f.accountId AND m.folderId=f.id AND w.unavailableAt IS NULL) AS visibleLocalCount,
         (SELECT k.coverUrl FROM saved_members m JOIN works k ON k.id=m.workId
           WHERE m.accountId=f.accountId AND m.folderId=f.id AND nullif(trim(k.coverUrl),'') IS NOT NULL
           ORDER BY m.rowid DESC LIMIT 1) AS coverUrl,
@@ -232,7 +258,9 @@ export class FavoritesStore {
       isPrivate: number | null
       title: string
       remoteCount: number
+      remoteReadCount: number | null
       localCount: number
+      visibleLocalCount: number
       pendingWrites: number
       private?: boolean
       coverUrl?: string | null
@@ -243,6 +271,8 @@ export class FavoritesStore {
       localOnly: !!folder.localOnly,
       managedLocally: !!folder.managedLocally,
       localMedia: !!folder.localMedia,
+      remoteReadCount: folder.remoteReadCount ?? null,
+      visibleLocalCount: folder.visibleLocalCount,
       pendingWrites: folder.pendingWrites,
       private: !!folder.isPrivate
     }))
@@ -996,7 +1026,8 @@ export class FavoritesStore {
                 best.workId
               )
             const nextFirst = scanFiles[0] ?? null
-            if (nextFirst && nextFirst !== best.first)
+            // Galleries show their first image directly and need no thumbnail.
+            if (nextFirst && nextFirst !== best.first && scanned.kind === 'video')
               covers.push({ workId: best.workId, sourcePath: nextFirst })
             updated++
             continue
@@ -1021,7 +1052,7 @@ export class FavoritesStore {
               Date.now()
             )
           const nextFirst = scanFiles[0] ?? null
-          if (nextFirst) covers.push({ workId, sourcePath: nextFirst })
+          if (nextFirst && scanned.kind === 'video') covers.push({ workId, sourcePath: nextFirst })
           added++
         }
         for (const candidate of existing) {
@@ -1659,7 +1690,12 @@ export class FavoritesStore {
       )
       .all(input.accountId, ...workIds) as { folderId: string; count: number }[]
   }
-  /** Full local works of a folder, used by the read-only writeback diff. */
+  /**
+   * Visible local works of a folder, used by the read-only writeback diff.
+   * Works the platform confirmed unavailable stay in saved_members but are
+   * hidden here: the cloud listing never returns them, so comparing them
+   * would report them as differences that can never be written back.
+   */
   folderWorks(input: { accountId: string; folderId: string }): Work[] {
     if (!this.folders(input.accountId).some((folder) => folder.id === input.folderId))
       throw new AppError('FOLDER_CHANGED', '收藏夹已变化，请重新读取。')
@@ -1667,7 +1703,8 @@ export class FavoritesStore {
       this.db
         .prepare(
           `SELECT w.* FROM saved_members m JOIN works w ON w.id=m.workId
-          WHERE m.accountId=? AND m.folderId=? ORDER BY w.publishedAt DESC,w.id DESC`
+          WHERE m.accountId=? AND m.folderId=? AND w.unavailableAt IS NULL
+          ORDER BY w.publishedAt DESC,w.id DESC`
         )
         .all(input.accountId, input.folderId) as unknown as Work[]
     ).map((work) => ({ ...work, isLive: !!work.isLive }))
@@ -1749,6 +1786,7 @@ export class FavoritesStore {
     folderId: string
     folderRemoteId: string
     remoteCount: number
+    remoteReadCount?: number
   }): null {
     return this.transaction(() => {
       this.verifyIdentity(input.accountId, input.accountRemoteId)
@@ -1756,9 +1794,19 @@ export class FavoritesStore {
         (entry) => entry.id === input.folderId && entry.remoteId === input.folderRemoteId
       )
       if (!folder) throw new AppError('FOLDER_CHANGED', '收藏夹已变化，请重新核对。')
-      this.db
-        .prepare('UPDATE saved_folders SET remoteCount=? WHERE accountId=? AND id=?')
-        .run(Math.max(0, Math.trunc(input.remoteCount)), input.accountId, input.folderId)
+      if (input.remoteReadCount === undefined)
+        this.db
+          .prepare('UPDATE saved_folders SET remoteCount=? WHERE accountId=? AND id=?')
+          .run(Math.max(0, Math.trunc(input.remoteCount)), input.accountId, input.folderId)
+      else
+        this.db
+          .prepare('UPDATE saved_folders SET remoteCount=?,remoteReadCount=? WHERE accountId=? AND id=?')
+          .run(
+            Math.max(0, Math.trunc(input.remoteCount)),
+            Math.max(0, Math.trunc(input.remoteReadCount)),
+            input.accountId,
+            input.folderId
+          )
       return null
     })
   }
@@ -2120,8 +2168,13 @@ export class FavoritesStore {
     accountId: string,
     id: string,
     mode: 'sync' | 'update' = 'sync',
-    stage: 'all' | 'folders' = 'all'
+    stage: 'all' | 'folders' | 'folder' = 'all',
+    folderId?: string | null
   ): FavoritesTask {
+    if (mode === 'sync' && stage === 'folder') {
+      if (!folderId) throw new AppError('INVALID_INPUT', '缺少要同步的收藏夹。')
+      return this.startFolder(accountId, id, folderId)
+    }
     const previous = this.task(accountId, mode)
     if (previous && previous.status !== 'completed') {
       // An explicit "sync folders" request always re-reads the collection list
@@ -2131,7 +2184,7 @@ export class FavoritesStore {
         return this.transaction(() => {
           this.db
             .prepare(
-              "UPDATE saved_tasks SET stage='folders',folderId=NULL,cursor='0',status='running',reason=NULL,errorCode=NULL,updatedAt=? WHERE id=?"
+              "UPDATE saved_tasks SET stage='folders',folderId=NULL,cursor='0',status='running',reason=NULL,errorCode=NULL,targetFolderId=NULL,updatedAt=? WHERE id=?"
             )
             .run(Date.now(), previous.id)
           // Re-verify every folder's contents. Trusting jobs completed by an
@@ -2156,11 +2209,14 @@ export class FavoritesStore {
           this.db
             .prepare("UPDATE saved_scan_members SET scanId='' WHERE taskId=? AND manual=0")
             .run(previous.id)
+          this.db.prepare('DELETE FROM saved_item_scans WHERE taskId=?').run(previous.id)
           this.db.prepare('DELETE FROM saved_cursors WHERE taskId=?').run(previous.id)
           this.state.touch(previous.id)
           return this.task(accountId, mode)!
         })
       }
+      if (mode === 'sync')
+        this.db.prepare('UPDATE saved_tasks SET targetFolderId=NULL WHERE id=?').run(previous.id)
       return this.update(accountId, previous.id, 'running', null, null, mode)
     }
     if (mode === 'update') {
@@ -2180,6 +2236,68 @@ export class FavoritesStore {
       .run(accountId, id, stage, Date.now())
     this.state.touch(id)
     return this.task(accountId)!
+  }
+  /**
+   * Revisits one cloud-backed folder only. Its job is reset and re-read while
+   * every other job keeps its progress and deferred state, so other known
+   * issues stay visible and interrupted folders are not resumed unexpectedly.
+   */
+  private startFolder(accountId: string, id: string, folderId: string): FavoritesTask {
+    return this.transaction(() => {
+      const link = this.db
+        .prepare(
+          'SELECT remoteId,localOnly,localMedia FROM favorite_folder_links WHERE accountId=? AND localId=?'
+        )
+        .get(accountId, folderId) as
+        | { remoteId: string | null; localOnly: number; localMedia: number }
+        | undefined
+      const remoteId = link && !link.localOnly && !link.localMedia ? link.remoteId : null
+      if (!remoteId)
+        throw new AppError('INVALID_INPUT', '这个收藏夹只在本机，没有可同步的云端收藏夹。')
+      const previous = this.task(accountId)
+      const taskId = previous?.id ?? id
+      if (previous)
+        this.db
+          .prepare(
+            "UPDATE saved_tasks SET stage='folder',folderId=?,cursor='0',status='running',reason=NULL,errorCode=NULL,targetFolderId=?,updatedAt=? WHERE id=?"
+          )
+          .run(remoteId, remoteId, Date.now(), previous.id)
+      else {
+        this.db.prepare('DELETE FROM saved_tasks WHERE accountId=?').run(accountId)
+        this.db
+          .prepare(
+            "INSERT INTO saved_tasks(accountId,id,stage,folderId,cursor,status,targetFolderId,updatedAt) VALUES(?,?,'folder',?,'0','running',?,?)"
+          )
+          .run(accountId, taskId, remoteId, remoteId, Date.now())
+      }
+      this.db
+        .prepare(
+          'INSERT OR IGNORE INTO saved_jobs(taskId,folderId,position) VALUES(?,?,(SELECT coalesce(max(position),-1)+1 FROM saved_jobs WHERE taskId=?))'
+        )
+        .run(taskId, remoteId, taskId)
+      this.db
+        .prepare('INSERT OR IGNORE INTO saved_job_meta(taskId,folderId,scanId) VALUES(?,?,?)')
+        .run(taskId, remoteId, randomUUID())
+      this.db
+        .prepare("UPDATE saved_jobs SET completed=0,cursor='0' WHERE taskId=? AND folderId=?")
+        .run(taskId, remoteId)
+      this.db
+        .prepare(
+          'UPDATE saved_job_meta SET deferred=0,incomplete=0,emptyConfirm=0,reason=NULL,errorCode=NULL,scanId=? WHERE taskId=? AND folderId=?'
+        )
+        .run(randomUUID(), taskId, remoteId)
+      this.db
+        .prepare("UPDATE saved_scan_members SET scanId='' WHERE taskId=? AND folderId=? AND manual=0")
+        .run(taskId, remoteId)
+      this.db
+        .prepare('DELETE FROM saved_cursors WHERE taskId=? AND scope=?')
+        .run(taskId, `folder:${remoteId}`)
+      this.db
+        .prepare('UPDATE saved_task_meta SET incomplete=0,skipped=0,partial=0 WHERE taskId=?')
+        .run(taskId)
+      this.state.touch(taskId)
+      return this.task(accountId)!
+    })
   }
   update(
     accountId: string,
@@ -2224,6 +2342,7 @@ export class FavoritesStore {
             this.db
               .prepare("DELETE FROM saved_cursors WHERE taskId=? AND scope IN ('all:','folders:')")
               .run(taskId)
+            this.db.prepare('DELETE FROM saved_item_scans WHERE taskId=?').run(taskId)
             this.db
               .prepare("UPDATE saved_tasks SET stage='all',folderId=NULL,cursor='0' WHERE id=?")
               .run(taskId)
@@ -2266,11 +2385,17 @@ export class FavoritesStore {
     return this.task(accountId, mode)!
   }
   private advance(taskId: string): void {
+    const target =
+      (
+        this.db.prepare('SELECT targetFolderId FROM saved_tasks WHERE id=?').get(taskId) as
+          | { targetFolderId: string | null }
+          | undefined
+      )?.targetFolderId ?? null
     const next = this.db
       .prepare(
-        'SELECT j.folderId,j.cursor FROM saved_jobs j JOIN saved_job_meta m USING(taskId,folderId) WHERE taskId=? AND j.completed=0 AND m.deferred=0 ORDER BY j.position LIMIT 1'
+        'SELECT j.folderId,j.cursor FROM saved_jobs j JOIN saved_job_meta m USING(taskId,folderId) WHERE taskId=? AND j.completed=0 AND m.deferred=0 AND (? IS NULL OR j.folderId=?) ORDER BY j.position LIMIT 1'
       )
-      .get(taskId)
+      .get(taskId, target, target)
     const warning = !!this.db
       .prepare(
         'SELECT 1 FROM saved_task_meta WHERE taskId=? AND incomplete<>0 UNION ALL SELECT 1 FROM saved_job_meta WHERE taskId=? AND deferred=1 LIMIT 1'
@@ -2299,6 +2424,8 @@ export class FavoritesStore {
         taskId
       )
     this.state.partial(taskId, !next && warning)
+    // A single-folder run ends here; later resumes may read any pending folder.
+    if (!next) this.db.prepare('UPDATE saved_tasks SET targetFolderId=NULL WHERE id=?').run(taskId)
     this.state.touch(taskId)
   }
   defer(input: {
@@ -2334,6 +2461,25 @@ export class FavoritesStore {
       this.advance(task.id)
       return this.task(input.accountId)!
     })
+  }
+  /**
+   * With cloud writeback enabled the favorites library mirrors the cloud:
+   * after a clean full scan of the favorites list, works the cloud no longer
+   * returns leave the local library (and, through the foreign key, every
+   * folder membership). Unavailable works and works with pending writeback
+   * stay, so an empty reply cannot erase them by accident.
+   */
+  private mirrorFavorites(accountId: string, taskId: string): void {
+    this.db
+      .prepare(
+        `DELETE FROM saved_items
+        WHERE accountId=? AND origin='favorite'
+          AND NOT EXISTS(SELECT 1 FROM saved_item_scans s WHERE s.taskId=? AND s.accountId=saved_items.accountId AND s.workId=saved_items.workId)
+          AND NOT EXISTS(SELECT 1 FROM favorite_default_overrides o WHERE o.accountId=saved_items.accountId AND o.workId=saved_items.workId AND o.synced=0)
+          AND NOT EXISTS(SELECT 1 FROM favorite_write_ops w WHERE w.accountId=saved_items.accountId AND w.workId=saved_items.workId)
+          AND NOT EXISTS(SELECT 1 FROM works k WHERE k.id=saved_items.workId AND k.unavailableAt IS NOT NULL)`
+      )
+      .run(accountId, taskId)
   }
   private writeWork(
     accountId: string,
@@ -2513,6 +2659,10 @@ export class FavoritesStore {
           : 0
       for (const work of input.items ?? []) {
         added += this.writeWork(input.accountId, work)
+        if (task.stage === 'all')
+          this.db
+            .prepare('INSERT OR IGNORE INTO saved_item_scans(taskId,accountId,workId) VALUES(?,?,?)')
+            .run(task.id, input.accountId, work.id)
         if (task.stage === 'folder') {
           const memberOverride = this.db
             .prepare(
@@ -2587,6 +2737,9 @@ export class FavoritesStore {
         .run(input.skipped?.length ?? 0, task.id)
       if (!input.hasMore) {
         if (task.stage === 'all') {
+          if (input.syncFavorites && !(this.state.read(task.id).incomplete & 1))
+            this.mirrorFavorites(input.accountId, task.id)
+          this.db.prepare('DELETE FROM saved_item_scans WHERE taskId=?').run(task.id)
           this.db.prepare("UPDATE saved_tasks SET stage='folders',cursor='0' WHERE id=?").run(task.id)
         } else {
           if (task.stage === 'folders') {
@@ -2611,20 +2764,45 @@ export class FavoritesStore {
               )
               .run(task.id, input.accountId)
           } else {
-            const oldMembers = Number(
+            const meta = this.db
+              .prepare('SELECT incomplete,emptyConfirm FROM saved_job_meta WHERE taskId=? AND folderId=?')
+              .get(task.id, task.folderId) as { incomplete: number; emptyConfirm: number } | undefined
+            // Only visible cloud-backed members can be lost by accepting an
+            // empty reply. Unavailable works are never returned by the cloud
+            // folder listing, and locally added works (desired=1) are kept by
+            // the completion rules below, so neither contradicts an empty page.
+            const cloudVisible = Number(
               this.db
-                .prepare('SELECT count(*) AS total FROM saved_members WHERE accountId=? AND folderId=?')
+                .prepare(
+                  `SELECT count(*) AS total FROM saved_members m
+                  JOIN works w ON w.id=m.workId
+                  WHERE m.accountId=? AND m.folderId=? AND w.unavailableAt IS NULL
+                    AND NOT EXISTS(SELECT 1 FROM favorite_member_overrides o
+                      WHERE o.accountId=m.accountId AND o.folderId=m.folderId AND o.workId=m.workId AND o.desired=1)`
+                )
                 .get(input.accountId, localFolderId)?.total ?? 0
             )
-            if (
-              task.cursor === '0' &&
-              !input.items?.length &&
-              !input.skipped?.length &&
-              !input.incomplete &&
-              oldMembers > 0
-            )
+            const emptyPage =
+              task.cursor === '0' && !input.items?.length && !input.skipped?.length && !input.incomplete
+            if (emptyPage) {
+              // A single empty reply that contradicts visible cloud-backed
+              // members may be a temporary platform answer. Keep everything
+              // once, then accept a second empty reply for the same folder.
+              if (cloudVisible > 0 && !meta?.emptyConfirm)
+                this.db
+                  .prepare(
+                    'UPDATE saved_job_meta SET incomplete=1,emptyConfirm=1 WHERE taskId=? AND folderId=?'
+                  )
+                  .run(task.id, task.folderId)
+              else
+                this.db
+                  .prepare(
+                    'UPDATE saved_job_meta SET incomplete=0,emptyConfirm=0 WHERE taskId=? AND folderId=?'
+                  )
+                  .run(task.id, task.folderId)
+            } else
               this.db
-                .prepare('UPDATE saved_job_meta SET incomplete=1 WHERE taskId=? AND folderId=?')
+                .prepare('UPDATE saved_job_meta SET emptyConfirm=0 WHERE taskId=? AND folderId=?')
                 .run(task.id, task.folderId)
             const dirty = !!this.db
               .prepare('SELECT incomplete FROM saved_job_meta WHERE taskId=? AND folderId=?')
@@ -2657,7 +2835,9 @@ export class FavoritesStore {
               this.state.importManual(task.id)
               this.db
                 .prepare(
-                  'DELETE FROM saved_members WHERE accountId=? AND folderId=? AND NOT EXISTS(SELECT 1 FROM saved_scan_members s WHERE s.taskId=? AND s.accountId=saved_members.accountId AND s.folderId=saved_members.folderId AND s.workId=saved_members.workId AND (s.scanId=? OR s.manual=1))'
+                  `DELETE FROM saved_members WHERE accountId=? AND folderId=?
+                  AND NOT EXISTS(SELECT 1 FROM saved_scan_members s WHERE s.taskId=? AND s.accountId=saved_members.accountId AND s.folderId=saved_members.folderId AND s.workId=saved_members.workId AND (s.scanId=? OR s.manual=1))
+                  AND NOT EXISTS(SELECT 1 FROM works w WHERE w.id=saved_members.workId AND w.unavailableAt IS NOT NULL)`
                 )
                 .run(input.accountId, localFolderId, task.id, memberRun)
               this.db

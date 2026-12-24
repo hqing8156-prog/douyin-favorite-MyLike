@@ -694,6 +694,7 @@ function DrawerDetail({
   // Local-media drawers open their subfolders inside the drawer instead of the favorites page.
   const [openedChild, setOpenedChild] = useState<string | null>(null)
   const opened = openedChild ? (drawer.children.find((child) => child.id === openedChild) ?? null) : null
+  const [foldersCollapsed, setFoldersCollapsed] = useState(false)
   const [search, setSearch] = useState('')
   const [childSearch, setChildSearch] = useState('')
   const childKey = drawer.children.map((child) => child.id).join('\u0000')
@@ -730,9 +731,14 @@ function DrawerDetail({
     })
   }, [members])
   useEffect(() => {
-    if (view !== 'intersect') setPicked([])
+    // 交集/并集之间切换时保留已选收藏夹，离开这两个视图才清空。
+    if (view !== 'intersect' && view !== 'union') setPicked([])
     if (view !== 'merged' && view !== 'own') setSearch('')
   }, [view])
+  useEffect(() => {
+    // 没有子收藏夹时合并展示/交集/并集没有意义，回到抽屉视图。
+    if (drawer.children.length === 0) setView('own')
+  }, [drawer.children.length])
   useEffect(() => {
     setChildSearch('')
   }, [openedChild])
@@ -748,13 +754,23 @@ function DrawerDetail({
         folderIds: pickedMembers.map((member) => member.id),
         ...(view === 'intersect' ? { intersectFolderIds: pickedMembers.map((member) => member.id) } : {})
       }
-    return { source: 'favorites' as const, folderId: drawer.id, excludeFolderIds: childIds }
+    return {
+      source: 'favorites' as const,
+      folderId: drawer.id,
+      excludeFolderIds: childIds,
+      // 抽屉视图搜索时覆盖子收藏夹：独有内容列表本来排除它们，只搜抽屉体会搜不到。
+      ...(childIds.length ? { searchIncludesExcludedFolders: true } : {})
+    }
   }, [view, drawer.id, childIds, pickedMembers])
+  const searchingChildren = !opened && view === 'own' && !!search.trim() && drawer.children.length > 0
+  const mergedScope = view === 'merged' || searchingChildren
+  // 抽屉里搜索作品时结果不分文件夹：收起子收藏夹卡片和切换范围的按钮。
+  const drawerSearching = !opened && !!search.trim() && (view === 'own' || view === 'merged')
   const readyIntersect = (view === 'intersect' || view === 'union') && pickedMembers.length >= 2
   const moveScope =
     view === 'intersect'
       ? pickedMembers.map((member) => member.id)
-      : view === 'merged'
+      : mergedScope
         ? [drawer.id, ...childIds]
         : [drawer.id]
   const canMoveToFolder = folders.some((folder) => !moveScope.includes(folder.id))
@@ -766,7 +782,7 @@ function DrawerDetail({
         ...new Set(
           opened
             ? [opened.id]
-            : view === 'merged'
+            : mergedScope
               ? [drawer.id, ...childIds]
               : view === 'union' || view === 'intersect'
                 ? pickedMembers.map((member) => member.id)
@@ -790,7 +806,7 @@ function DrawerDetail({
       })
       return
     }
-    const merged = view === 'merged'
+    const merged = mergedScope
     const intersect = view === 'intersect'
     void perform('从收藏夹中移除', async () => {
       if (merged) {
@@ -843,9 +859,11 @@ function DrawerDetail({
   const importActive =
     !!drawerImport && (drawerImport.phase === 'resolving' || drawerImport.phase === 'importing')
   const updatingDrawer = importActive && drawerImport?.drawerId === drawer.id
+  // 抽屉名本身用来收起/展开子收藏夹卡片；只有卡片确实显示时才可点。
+  const canToggleFolders = !opened && view === 'own' && !drawerSearching && drawer.children.length > 0
   const head = (
     <div className={`cabinet-detail-head${headerHost ? ' cabinet-page-head' : ''}`}>
-      <h1 title={opened ? `返回抽屉“${drawer.title}”` : drawer.title}>
+      <h1 title={opened ? `返回抽屉“${drawer.title}”` : canToggleFolders ? undefined : drawer.title}>
         {opened ? (
           <button
             type="button"
@@ -854,6 +872,17 @@ function DrawerDetail({
             onClick={() => setOpenedChild(null)}
           >
             {opened.title}
+          </button>
+        ) : canToggleFolders ? (
+          <button
+            type="button"
+            className="cabinet-title-toggle"
+            aria-expanded={!foldersCollapsed}
+            aria-controls="cabinet-drawer-children"
+            title={foldersCollapsed ? '展开子收藏夹' : '收起子收藏夹'}
+            onClick={() => setFoldersCollapsed((current) => !current)}
+          >
+            {drawer.title}
           </button>
         ) : (
           drawer.title
@@ -872,7 +901,7 @@ function DrawerDetail({
         <>
           {(view === 'merged' || view === 'own') && <LibrarySearch value={search} change={setSearch} />}
           <div className="cabinet-detail-actions">
-            {view === 'own' && (
+            {view === 'own' && drawer.children.length > 0 && !drawerSearching && (
               <>
                 <button type="button" onClick={() => setView('merged')}>
                   合并展示
@@ -892,12 +921,23 @@ function DrawerDetail({
                 <button type="button" onClick={() => setView('merged')}>
                   合并展示
                 </button>
+                {view === 'intersect' ? (
+                  <button type="button" onClick={() => setView('union')}>
+                    并集
+                  </button>
+                ) : (
+                  !drawer.localMedia && (
+                    <button type="button" onClick={() => setView('intersect')}>
+                      交集
+                    </button>
+                  )
+                )}
                 <button type="button" onClick={() => setView('own')}>
                   返回抽屉视图
                 </button>
               </>
             )}
-            {view === 'merged' && (
+            {view === 'merged' && !drawerSearching && (
               <button type="button" onClick={() => setView('own')}>
                 返回抽屉视图
               </button>
@@ -938,8 +978,8 @@ function DrawerDetail({
   return (
     <div className="cabinet-detail">
       {headerHost ? createPortal(head, headerHost) : head}
-      {!opened && view === 'own' && drawer.children.length > 0 && (
-        <div className="cabinet-folders" aria-label="子收藏夹">
+      {!opened && view === 'own' && drawer.children.length > 0 && !drawerSearching && !foldersCollapsed && (
+        <div className="cabinet-folders" id="cabinet-drawer-children" aria-label="子收藏夹">
           {drawer.children.map((child) => (
             <button
               key={child.id}
@@ -1048,11 +1088,15 @@ function DrawerDetail({
           revision={revision}
           origin={origin}
           title={
-            view === 'intersect' || view === 'union'
-              ? `交集内容 · ${pickedMembers.map((member) => member.title).join(' ∩ ')}`
-              : view === 'merged'
-                ? '合并内容'
-                : '独有内容'
+            searchingChildren
+              ? '搜索结果'
+              : view === 'intersect' || view === 'union'
+                ? `${view === 'intersect' ? '交集' : '并集'}内容 · ${pickedMembers
+                    .map((member) => member.title)
+                    .join(view === 'intersect' ? ' ∩ ' : ' ∪ ')}`
+                : view === 'merged'
+                  ? '合并内容'
+                  : '独有内容'
           }
           emptyTitle={
             view === 'intersect'
@@ -1067,14 +1111,17 @@ function DrawerDetail({
               : view === 'merged'
                 ? '把收藏夹添加到抽屉，或往抽屉对应的收藏夹里添加作品后，这里会显示合并后的全部内容。'
                 : drawer.children.length
-                  ? '抽屉自身的作品都已归入子收藏夹；点上面的文件夹查看各自内容。'
+                  ? foldersCollapsed
+                    ? '展开子收藏夹后选择要查看的收藏夹。'
+                    : '抽屉自身的作品都已归入子收藏夹；点上面的文件夹查看各自内容。'
                   : '这个抽屉自身没有内容。添加子收藏夹后，合并展示会显示它们与抽屉的全部作品。'
           }
           onError={onError}
           playFilter={playFilter}
-          merged={view === 'merged'}
+          merged={view === 'merged' || searchingChildren}
           search={view === 'merged' || view === 'own' ? search : ''}
           onSearchChange={setSearch}
+          scopeFolderIds={searchingChildren ? [drawer.id, ...childIds] : undefined}
           resume={view === 'merged' ? (resume ?? null) : null}
           continuePlayback={continuePlayback}
           dismissPlayback={dismissPlayback}
@@ -1106,6 +1153,7 @@ function DrawerWorkGrid({
   merged,
   search,
   onSearchChange,
+  scopeFolderIds,
   resume,
   continuePlayback,
   dismissPlayback,
@@ -1136,11 +1184,14 @@ function DrawerWorkGrid({
     folderIds?: string[]
     excludeFolderIds?: string[]
     intersectFolderIds?: string[]
+    searchIncludesExcludedFolders?: boolean
   }
   title: string
   merged: boolean
   search: string
   onSearchChange: (value: string) => void
+  /** 抽屉视图搜索时列表跨子收藏夹，批量操作范围随之扩大到整个抽屉。 */
+  scopeFolderIds?: string[]
   resume?: QueueState | null
   continuePlayback?: () => void
   dismissPlayback?: () => void
@@ -1361,7 +1412,7 @@ function DrawerWorkGrid({
                 // The source folder is always removed; in drawer and merged
                 // views that is the drawer itself, while an intersection has
                 // to name one of its own member folders.
-                const scope = origin.folderIds
+                const scope = origin.folderIds ?? scopeFolderIds
                 const fromFolderId = scope?.includes(drawerId) ? drawerId : (scope?.[0] ?? drawerId)
                 onMoveToFolder(fromFolderId, selectedIds, selection.clear, scope)
               }}

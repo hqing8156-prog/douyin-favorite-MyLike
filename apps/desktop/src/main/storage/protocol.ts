@@ -49,7 +49,9 @@ export interface Inputs {
     accountId: string
     id: string
     mode?: 'sync' | 'update'
-    stage?: 'all' | 'folders'
+    stage?: 'all' | 'folders' | 'folder'
+    /** Local folder id to sync alone; only valid with stage 'folder'. */
+    folderId?: string | null
   }
   favoritesDefer: {
     accountId: string
@@ -157,6 +159,7 @@ export interface Inputs {
     folderId: string
     folderRemoteId: string
     remoteCount: number
+    remoteReadCount?: number
   }
   favoriteLinkFolder: {
     accountId: string
@@ -481,7 +484,11 @@ export interface Replies {
   collectionEstimate: { likes: number; lastFullPages: number | null }
   startCollection: CollectionTask
   updateCollection: CollectionTask
-  saveCollectionPage: CollectionTask & { addedWorkIds: string[]; unfillableWorkIds: string[] }
+  saveCollectionPage: CollectionTask & {
+    addedWorkIds: string[]
+    unfillableWorkIds: string[]
+    traversalAddedWorkIds: string[]
+  }
   savePage: PageResult & { previouslyCollected: number; addedWorkIds: string[] }
   query: LibraryPage
   libraryOverview: Omit<LibraryOverview, 'metadataBytes'>

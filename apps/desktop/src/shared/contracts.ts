@@ -38,7 +38,12 @@ export const filterSchema = z.object({
   /** Exclude works that belong to any of these favorite folders. */
   excludeFolderIds: z.array(folderIdSchema).max(500).optional(),
   /** Match only works that belong to every one of these favorite folders (intersection). */
-  intersectFolderIds: z.array(folderIdSchema).max(500).optional()
+  intersectFolderIds: z.array(folderIdSchema).max(500).optional(),
+  /**
+   * 抽屉“独有内容”视图用 excludeFolderIds 排除子收藏夹；设为 true 后有关键词搜索时
+   * 把被排除的子收藏夹并回搜索范围，让搜索覆盖整个抽屉。
+   */
+  searchIncludesExcludedFolders: z.boolean().optional()
 })
 export const querySchema = filterSchema.extend({
   offset: z.number().int().min(0).max(1_000_000).default(0),
@@ -81,7 +86,9 @@ export const commands = {
   collectionAction: z.object({
     accountId: idSchema,
     source: z.enum(['likes', 'favorites']),
-    action: z.enum(['top', 'down', 'stop', 'folders', 'rescan'])
+    action: z.enum(['top', 'down', 'stop', 'folders', 'rescan']),
+    /** When set, "folders" only syncs this local favorite folder. */
+    folderId: folderIdSchema.optional()
   }),
   createAccount: z.object({ name: z.string().trim().min(1).max(40) }),
   switchAccount: z.object({ accountId: idSchema }),
@@ -100,7 +107,8 @@ export const commands = {
   favoritesStart: z.object({
     accountId: idSchema,
     mode: z.enum(['sync', 'update']).optional(),
-    stage: z.enum(['all', 'folders']).optional()
+    stage: z.enum(['all', 'folders', 'folder']).optional(),
+    folderId: folderIdSchema.optional()
   }),
   favoritesProbe: z.object({ accountId: idSchema }),
   favoritesControl: z.object({
@@ -115,6 +123,10 @@ export const commands = {
   favoriteFolderMemberships: z.object({
     accountId: idSchema,
     workIds: z.array(workIdSchema).min(1).max(MAX_BATCH_SIZE)
+  }),
+  favoriteFolderWorkIds: z.object({
+    accountId: idSchema,
+    folderId: z.string().min(1).max(100)
   }),
   favoriteSyncToCloud: favoriteWritebackSchema,
   favoriteSyncAutoStart: favoriteWritebackSchema,
@@ -1001,7 +1013,11 @@ export interface FavoriteFolder {
   localMedia?: boolean
   title: string
   remoteCount: number
+  /** Cloud works the latest listing actually returned; differs from remoteCount when works are unavailable. */
+  remoteReadCount?: number | null
   localCount: number
+  /** Local members still visible on the platform; unavailable works are excluded. */
+  visibleLocalCount?: number
   /** Local operations not yet written back to the cloud for this folder. */
   pendingWrites?: number
   private?: boolean
@@ -1133,6 +1149,7 @@ export interface FavoriteFolderDiff {
   complete: boolean
   /** Cloud rows that could not be parsed; they are excluded from both sides. */
   skipped: number
+  /** Local members still visible on the platform; unavailable works are excluded. */
   localCount: number
   remoteCount: number
   /** Count reported by the latest cloud folder listing. */
@@ -1194,6 +1211,7 @@ export interface Outputs {
   favoriteFoldersRefresh: FavoriteFolder[]
   favoriteFoldersReconcile: { folders: FavoriteFolder[]; removed: number; unlinked: number }
   favoriteFolderMemberships: { folderId: string; count: number }[]
+  favoriteFolderWorkIds: string[]
   favoriteSyncToCloud: {
     synced: number
     remaining: number

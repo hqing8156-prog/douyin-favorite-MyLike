@@ -86,13 +86,14 @@ export function ConnectionPanel({
   const pendingWrites = snapshot?.favoriteWritePending ?? 0
   const autoContinue = snapshot?.appPreferences.autoContinueWriteback ?? false
   const syncToCloudEnabled = snapshot?.appPreferences.syncFavoritesToCloud ?? false
-  // Keep the card out of the way unless sync is enabled, has pending work, is running, or last failed.
+  // Keep the card out of the way unless sync is enabled and a writeback is running, has pending
+  // work, or last failed. Once writeback finishes with nothing left to write back, hide the card.
   const showWriteback =
-    syncToCloudEnabled && (!!sync || pendingWrites > 0 || autoContinue || lastSync?.status === 'failed')
-  const changedFolders = folders.filter(
-    (folder) =>
-      folder.localOnly || folder.localCount !== folder.remoteCount || (folder.pendingWrites ?? 0) > 0
-  )
+    syncToCloudEnabled && (!!sync || pendingWrites > 0 || lastSync?.status === 'failed')
+  // Only folders that will actually receive writes: local-only folders and
+  // folders with pending writes. A count mismatch alone is usually cloud-only
+  // works, which writeback never deletes.
+  const changedFolders = folders.filter((folder) => folder.localOnly || (folder.pendingWrites ?? 0) > 0)
   const likesRunning = snapshot?.collection?.status === 'running'
   const [now, setNow] = useState(Date.now())
   useEffect(() => {

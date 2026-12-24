@@ -184,6 +184,28 @@
   outline-offset: 2px;
   border-radius: 2px;
 }
+.cabinet-title-toggle {
+  display: block;
+  max-width: 100%;
+  padding: 0;
+  border: 0;
+  background: none;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.cabinet-title-toggle:hover {
+  color: var(--accent, #fe2c55);
+}
+.cabinet-title-toggle:focus-visible {
+  outline: 2px solid var(--accent, #fe2c55);
+  outline-offset: 2px;
+  border-radius: 2px;
+}
 .cabinet-detail-head {
   display: flex;
   align-items: center;
@@ -205,21 +227,37 @@
   font-size: 12px;
   padding: 8px 12px;
 }
+/* 子收藏夹只占一栏：单行横向排列，超出时横向滚动。 */
 .cabinet-folders {
-  display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(132px, 1fr));
+  display: flex;
+  flex-wrap: nowrap;
   gap: 14px;
-  padding: 0 24px 18px;
+  margin-top: -8px;
+  padding: 0 24px 8px;
   flex-shrink: 0;
-  max-height: 40%;
-  overflow: auto;
+  overflow-x: auto;
+  overflow-y: hidden;
+  overscroll-behavior-x: contain;
+}
+/* 滚动条平时隐藏，鼠标移到这一栏附近（或键盘聚焦）时才显示。 */
+.cabinet-folders::-webkit-scrollbar-thumb {
+  background: transparent;
+}
+.cabinet-folders:hover::-webkit-scrollbar-thumb,
+.cabinet-folders:focus-within::-webkit-scrollbar-thumb {
+  background: var(--line);
+}
+.cabinet-folders::-webkit-scrollbar-thumb:hover {
+  background: var(--muted);
 }
 .drawer-folder-card {
+  flex: 0 0 132px;
+  width: 132px;
   display: flex;
   flex-direction: column;
   align-items: stretch;
   gap: 4px;
-  padding: 8px 8px 10px;
+  padding: 6px 8px 8px;
   background: transparent;
   border: 1px solid transparent;
   border-radius: 12px;

@@ -16,6 +16,10 @@ CREATE TABLE IF NOT EXISTS saved_scan_members(
  taskId TEXT NOT NULL REFERENCES saved_tasks(id) ON DELETE CASCADE,accountId TEXT NOT NULL,
  folderId TEXT NOT NULL,workId TEXT NOT NULL,scanId TEXT NOT NULL DEFAULT '',manual INTEGER NOT NULL DEFAULT 0,
  PRIMARY KEY(taskId,folderId,workId),FOREIGN KEY(accountId,folderId,workId) REFERENCES saved_members(accountId,folderId,workId) ON DELETE CASCADE);
+CREATE TABLE IF NOT EXISTS saved_item_scans(
+ taskId TEXT NOT NULL REFERENCES saved_tasks(id) ON DELETE CASCADE,
+ accountId TEXT NOT NULL,workId TEXT NOT NULL,
+ PRIMARY KEY(taskId,accountId,workId));
 CREATE TABLE IF NOT EXISTS saved_updates(
  accountId TEXT PRIMARY KEY REFERENCES accounts(id) ON DELETE CASCADE,id TEXT NOT NULL UNIQUE,
  cursor TEXT NOT NULL,status TEXT NOT NULL,pages INTEGER NOT NULL DEFAULT 0,received INTEGER NOT NULL DEFAULT 0,

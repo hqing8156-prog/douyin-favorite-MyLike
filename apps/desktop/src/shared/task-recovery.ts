@@ -167,6 +167,14 @@ export function taskRecovery(code?: string | null, unknown = false): TaskRecover
         action: 'retry',
         actionLabel: '重试未完成项'
       }
+    case 'INCOMPLETE_FOLDER':
+      return {
+        title: '收藏夹需要再次确认',
+        message:
+          '云端本次没有完整返回这个收藏夹（空结果或存在异常条目），本地内容和分类已保留。请再次同步收藏夹确认。',
+        action: 'retry',
+        actionLabel: '再次同步'
+      }
     case 'INTERRUPTED':
       return {
         title: '上次操作未完成',

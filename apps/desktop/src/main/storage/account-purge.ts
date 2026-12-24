@@ -21,6 +21,7 @@ export function purgeAccountRows(db: DatabaseSync, accountId: string): void {
     'unavailable_refresh_tasks',
     'liked_order_tail_tasks',
     'liked_order_tail_confirmed',
+    'liked_order_tail_extra',
     'duration_refresh_tasks',
     'cover_refresh_tasks',
     'cover_refresh_completed',

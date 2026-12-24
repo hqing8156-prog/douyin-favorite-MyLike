@@ -1,4 +1,5 @@
 import {
+  Fragment,
   useEffect,
   useId,
   useLayoutEffect,
@@ -10,7 +11,7 @@ import {
 import { Check, ChevronDown } from 'lucide-react'
 import './select.css'
 
-type Option = { value: string; label: string; disabled?: boolean; displayLabel?: ReactNode }
+type Option = { value: string; label: string; disabled?: boolean; displayLabel?: ReactNode; hideCheck?: boolean }
 type Props = {
   label: string
   value: string
@@ -21,6 +22,8 @@ type Props = {
   /** Called when the already-selected option is picked again. */
   onReselect?: (value: string) => void
   optionActions?: (option: Option) => ReactNode
+  /** Rendered right after the first option row (e.g. an inline create form). */
+  afterFirstOption?: ReactNode
   popupMinWidth?: number
   /** Render only the chevron; the selected label stays available via title/aria-label. */
   hideValue?: boolean
@@ -37,6 +40,7 @@ export function Select({
   onSelect,
   onReselect,
   optionActions,
+  afterFirstOption,
   popupMinWidth
 }: Props) {
   const id = useId()
@@ -176,46 +180,52 @@ export function Select({
           aria-label={label}
           className="select-popup"
           onPointerDown={(event) => {
-            if (!(event.target as Element).closest('.select-option-actions')) event.preventDefault()
+            const target = event.target as Element
+            if (!target.closest('.select-option-actions') && !target.closest('[data-select-input]'))
+              event.preventDefault()
           }}
         >
           <div id={id} role="listbox" aria-label={label}>
             {options.map((option, index) => {
               const actions = optionActions?.(option)
               return (
-                <div key={option.value} className="select-option-row" data-index={index}>
-                  <div
-                    role="option"
-                    id={`${id}-${index}`}
-                    aria-label={option.label}
-                    aria-selected={option.value === value}
-                    aria-disabled={!!option.disabled}
-                    className={`select-option${index === active ? ' is-active' : ''}`}
-                    onPointerMove={() => {
-                      if (!option.disabled) setActive(index)
-                    }}
-                    onClick={() => choose(index)}
-                  >
-                    {option.displayLabel ? (
-                      <span className="select-option-label">{option.displayLabel}</span>
-                    ) : (
-                      <span>{option.label}</span>
-                    )}
-                    {option.value === value && <Check size={14} />}
-                  </div>
-                  {actions && (
-                    <span
-                      className="select-option-actions"
-                      onClick={(event) => {
-                        event.stopPropagation()
-                        setOpen(false)
-                        trigger.current?.focus()
+                <Fragment key={option.value}>
+                  <div className="select-option-row" data-index={index}>
+                    <div
+                      role="option"
+                      id={`${id}-${index}`}
+                      aria-label={option.label}
+                      aria-selected={option.value === value}
+                      aria-disabled={!!option.disabled}
+                      className={`select-option${index === active ? ' is-active' : ''}`}
+                      onPointerMove={() => {
+                        if (!option.disabled) setActive(index)
                       }}
+                      onClick={() => choose(index)}
                     >
-                      {actions}
-                    </span>
-                  )}
-                </div>
+                      {option.displayLabel ? (
+                        <span className="select-option-label">{option.displayLabel}</span>
+                      ) : (
+                        <span>{option.label}</span>
+                      )}
+                      {option.value === value && !option.hideCheck && <Check size={14} />}
+                    </div>
+                    {actions && (
+                      <span
+                        className="select-option-actions"
+                        onClick={(event) => {
+                          event.stopPropagation()
+                          if ((event.target as Element).closest('[data-keep-open]')) return
+                          setOpen(false)
+                          trigger.current?.focus()
+                        }}
+                      >
+                        {actions}
+                      </span>
+                    )}
+                  </div>
+                  {index === 0 && afterFirstOption}
+                </Fragment>
               )
             })}
           </div>

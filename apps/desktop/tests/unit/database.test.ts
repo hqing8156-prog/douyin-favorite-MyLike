@@ -933,6 +933,39 @@ describe('SQLite transactions and account ownership', () => {
     expect(store.call('query', { ...query, search: `${ids[0]},${ids[2]}` }).total).toBe(2)
     expect(store.call('query', { ...query, search: `${ids[0]} 作者` }).total).toBe(0)
   })
+  it('finds every local work when searching a list of pasted local IDs', () => {
+    const { file, store } = setup()
+    const ids = [
+      'local-0f1e2d3c-4b5a-4678-9abc-def012345678',
+      'local-1a2b3c4d-5e6f-4789-8abc-def012345679',
+      'local-2b3c4d5e-6f70-489a-9bcd-ef012345678a',
+      'local-3c4d5e6f-7081-49ab-8cde-f0123456789b'
+    ]
+    const raw = new DatabaseSync(file)
+    const work = raw.prepare(
+      'INSERT INTO works(id,title,author,publishedAt,coverUrl,mediaType,isLive) VALUES(?,?,?,?,?,?,?)'
+    )
+    const member = raw.prepare('INSERT INTO account_items(accountId,workId,firstSeen) VALUES(?,?,?)')
+    const local = raw.prepare(
+      'INSERT INTO local_works(workId,mediaKind,videoPath,imagePaths,folderPath,scannedAt) VALUES(?,?,?,?,?,?)'
+    )
+    for (const id of ids) {
+      work.run(id, '本地作品', '', 1_700_000_000, null, 'video', 0)
+      member.run('a', id, 1_700_000_000)
+      local.run(id, 'video', `C:/local/${id}.mp4`, '[]', 'C:/local', 1_700_000_000)
+    }
+    raw.close()
+    expect(store.call('query', { ...query, search: ids.join('\n') }).total).toBe(ids.length)
+    expect(store.call('query', { ...query, search: ids.join(' ') }).total).toBe(ids.length)
+    expect(
+      store.call('query', {
+        ...query,
+        search: `${ids[0]}，${ids[1]}，local-ffffffff-ffff-4fff-8fff-ffffffffffff`
+      }).total
+    ).toBe(2)
+    expect(store.call('query', { ...query, search: `${ids[0]},${ids[2]}` }).total).toBe(2)
+    expect(store.call('query', { ...query, search: `${ids[0]} 作者` }).total).toBe(0)
+  })
   it('finds a work by its author name', () => {
     const { store } = setup()
     store.call('savePage', {
@@ -1363,6 +1396,63 @@ it('lists visible works without a like order for the tail check and persists its
   expect(reopened.call('tailCheckCheckpoint', { accountId: 'a' })).toEqual(checkpoint)
   reopened.call('deleteTailCheckCheckpoint', { accountId: 'a' })
   expect(reopened.call('tailCheckCheckpoint', { accountId: 'a' })).toBeNull()
+})
+
+it('adds works first collected by a full traversal to the tail check', () => {
+  const { store } = setup()
+  store.call('savePage', {
+    accountId: 'a',
+    remoteId: 'remote-a',
+    cursor: '0',
+    hasMore: false,
+    items: [item('1')]
+  })
+  const task = store.call('startCollection', { accountId: 'a', id: 'tail-added', mode: 'full' })
+  store.call('saveCollectionPage', {
+    accountId: 'a',
+    taskId: task.id,
+    remoteId: 'remote-a',
+    requestCursor: '0',
+    items: [item('1'), item('2')],
+    cursor: '10',
+    hasMore: true
+  })
+  const done = store.call('saveCollectionPage', {
+    accountId: 'a',
+    taskId: task.id,
+    remoteId: 'remote-a',
+    requestCursor: '10',
+    items: [item('3')],
+    cursor: '0',
+    hasMore: false
+  })
+  // 1 was already collected; the works first seen in this traversal (2 and 3)
+  // join the tail check even though they have a likes order position.
+  expect(done.traversalAddedWorkIds).toEqual(['2', '3'])
+  expect(store.call('tailCheckStats', { accountId: 'a' })).toEqual({ total: 2 })
+  expect(
+    store.call('likedOrderTailVisible', { accountId: 'a', offset: 0, limit: 120 }).map((work) => work.id)
+  ).toEqual(['3', '2'])
+  store.call('markTailCheckConfirmed', { accountId: 'a', workId: '2' })
+  store.call('setWorkAvailability', { workId: '3', unavailable: true, coverCached: false, at: 100 })
+  expect(store.call('tailCheckStats', { accountId: 'a' })).toEqual({ total: 0 })
+})
+
+it('clears previous traversal additions when a new full traversal starts', () => {
+  const { store } = setup()
+  const task = store.call('startCollection', { accountId: 'a', id: 'tail-clear', mode: 'full' })
+  store.call('saveCollectionPage', {
+    accountId: 'a',
+    taskId: task.id,
+    remoteId: 'remote-a',
+    requestCursor: '0',
+    items: [item('1')],
+    cursor: '0',
+    hasMore: false
+  })
+  expect(store.call('tailCheckStats', { accountId: 'a' })).toEqual({ total: 1 })
+  store.call('startCollection', { accountId: 'a', id: 'tail-clear-next', mode: 'full' })
+  expect(store.call('tailCheckStats', { accountId: 'a' })).toEqual({ total: 0 })
 })
 
 it('orders by public like count with unknown counts last', () => {

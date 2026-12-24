@@ -529,9 +529,33 @@ it('marks a diff incomplete when the item list is shorter than the latest cloud 
     remoteCount: 1,
     expectedRemoteCount: 2
   })
-  expect(
-    store.call('favoriteFolders', { accountId: 'a' }).find((folder) => folder.id === '8')?.remoteCount
-  ).toBe(2)
+  // The folder keeps its platform total; the readable count is stored next to it.
+  expect(store.call('favoriteFolders', { accountId: 'a' }).find((folder) => folder.id === '8')).toMatchObject(
+    { remoteCount: 2, remoteReadCount: 1 }
+  )
+})
+it('hides locally unavailable works from the folder diff', async () => {
+  const { service, store, platform } = setup()
+  const visible = { ...work, id: '2', title: '可见作品' }
+  const target = { id: '8', title: '音乐', remoteCount: 2, localCount: 0 }
+  store.call('favoriteConfirm', { accountId: 'a', remoteId: 'remote-a', work, folder: target })
+  store.call('favoriteConfirm', { accountId: 'a', remoteId: 'remote-a', work: visible, folder: target })
+  store.call('setWorkAvailability', {
+    workId: work.id,
+    unavailable: true,
+    at: Date.now(),
+    coverCached: false
+  })
+  platform.folderWorkIds = [visible.id]
+
+  const diff = await service.diffFolder('a', '8')
+
+  expect(diff).toMatchObject({ localCount: 1, remoteCount: 1, expectedRemoteCount: 2, complete: false })
+  expect(diff.add).toEqual([])
+  expect(diff.remoteOnly).toEqual([])
+  expect(store.call('favoriteFolders', { accountId: 'a' }).find((folder) => folder.id === '8')).toMatchObject(
+    { localCount: 2, visibleLocalCount: 1, remoteCount: 2, remoteReadCount: 1 }
+  )
 })
 it('creates a cloud folder directly from the video view', async () => {
   const { service, scope, store, writes } = setup()

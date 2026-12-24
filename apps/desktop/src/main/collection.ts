@@ -264,6 +264,9 @@ export class CollectionService {
               `完整扫描结束（${originText(task.origin)}）：共 ${saved.pages} 页，扫描 ${saved.received} 条，新增 ${saved.added} 条；` +
                 `无法补齐点赞顺序的作品 ${saved.unfillableWorkIds.length} 条${
                   saved.unfillableWorkIds.length ? '：' + saved.unfillableWorkIds.join(', ') : ''
+                }` +
+                `；本次新增整合进待检测的作品 ${saved.traversalAddedWorkIds.length} 条${
+                  saved.traversalAddedWorkIds.length ? '：' + saved.traversalAddedWorkIds.join(', ') : ''
                 }`
             )
           this.pageTimes.push(Date.now())

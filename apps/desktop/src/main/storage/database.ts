@@ -1,12 +1,14 @@
 import { FavoritesStore, favoritesMigration } from './favorites'
 import { FavoriteState, favoriteStateSchema } from './favorite-state'
 import {
+  clearLikedOrderTailExtra,
   ensureLikedFallback,
   likedOrderJoin,
   likedOrderSchema,
   likedOrderSort,
   recordLikedOrder,
   recordLikedOrderGeneration,
+  recordLikedOrderTailExtra,
   recordLikedOrderUnfillable
 } from './liked-order'
 import { RuntimeEventsStore } from './runtime-events'
@@ -36,10 +38,14 @@ import { UnlikeStore } from './unlike'
 import { appPreferencesSchema } from '../../shared/preferences'
 import { resolveBackupDir } from '../backup-dir'
 
-/** A pasted list of platform work IDs (space, comma or newline separated) is matched exactly as a set. */
+/** A pasted list of platform or local work IDs (space, comma or newline separated) is matched exactly as a set. */
 function searchIdList(search: string): string[] | null {
   const tokens = search.split(/[\s,，、;；]+/).filter(Boolean)
-  if (tokens.length < 2 || !tokens.every((token) => /^\d{10,30}$/.test(token))) return null
+  if (
+    tokens.length < 2 ||
+    !tokens.every((token) => /^\d{10,30}$/.test(token) || /^local-[0-9a-fA-F-]{36}$/.test(token))
+  )
+    return null
   return [...new Set(tokens)]
 }
 
@@ -1377,7 +1383,8 @@ export class Store {
             `SELECT w.id,w.title,w.author,w.authorId,w.authorUrl,w.publishedAt,w.coverUrl,w.mediaType,w.isLive,w.durationMs,w.awemeType,w.diggCount
             FROM account_items a JOIN works w ON w.id=a.workId
             WHERE a.accountId=? AND w.unavailableAt IS NULL
-              AND NOT EXISTS(SELECT 1 FROM liked_order l WHERE l.accountId=a.accountId AND l.workId=a.workId)
+              AND (NOT EXISTS(SELECT 1 FROM liked_order l WHERE l.accountId=a.accountId AND l.workId=a.workId)
+                OR EXISTS(SELECT 1 FROM liked_order_tail_extra e WHERE e.accountId=a.accountId AND e.workId=a.workId))
               AND NOT EXISTS(SELECT 1 FROM liked_order_tail_confirmed c WHERE c.accountId=a.accountId AND c.workId=a.workId)
             ORDER BY w.id DESC
             LIMIT ? OFFSET ?`
@@ -1391,7 +1398,8 @@ export class Store {
           .prepare(
             `SELECT count(*) AS total FROM account_items a JOIN works w ON w.id=a.workId
             WHERE a.accountId=? AND w.unavailableAt IS NULL
-              AND NOT EXISTS(SELECT 1 FROM liked_order l WHERE l.accountId=a.accountId AND l.workId=a.workId)
+              AND (NOT EXISTS(SELECT 1 FROM liked_order l WHERE l.accountId=a.accountId AND l.workId=a.workId)
+                OR EXISTS(SELECT 1 FROM liked_order_tail_extra e WHERE e.accountId=a.accountId AND e.workId=a.workId))
               AND NOT EXISTS(SELECT 1 FROM liked_order_tail_confirmed c WHERE c.accountId=a.accountId AND c.workId=a.workId)`
           )
           .get(input.accountId) as { total: number } | undefined
@@ -1707,7 +1715,7 @@ export class Store {
         return null
       case 'favoritesStart':
         this.account(input.accountId)
-        return this.favorites.start(input.accountId, input.id, input.mode, input.stage)
+        return this.favorites.start(input.accountId, input.id, input.mode, input.stage, input.folderId)
       case 'favoritesDefer':
         return this.favorites.defer(input)
       case 'favoritesUpdate':
@@ -1720,7 +1728,10 @@ export class Store {
           input.mode
         )
       case 'favoritesSave':
-        return this.favorites.save(input)
+        return this.favorites.save({
+          ...input,
+          syncFavorites: this.call('appPreferences', {}).syncFavoritesToCloud
+        })
       case 'accounts':
         return this.db.prepare('SELECT * FROM accounts ORDER BY createdAt, id').all()
       case 'createAccount': {
@@ -1847,6 +1858,9 @@ export class Store {
           const resumeBackfill = input.mode === 'update' && previous?.mode === 'incremental' && saved?.hasMore
           const head = input.mode === 'incremental' || (input.mode === 'update' && saved && !resumeBackfill)
           this.db.prepare('DELETE FROM collection_tasks WHERE accountId=?').run(input.accountId)
+          // A new full traversal starts its own set of works added during this
+          // traversal; they are added to the tail check when the scan ends.
+          if (input.mode === 'full') clearLikedOrderTailExtra(this.db, input.accountId)
           const origin =
             input.mode === 'full' && (input.origin === 'like-order' || input.origin === 'rescan')
               ? input.origin
@@ -1934,6 +1948,7 @@ export class Store {
             preserveCheckpoint: task.phase === 'head' && (input.hasMore || task.backfillCursor !== null)
           })
           recordLikedOrder(this.db, task, input.items)
+          if (task.mode === 'full') recordLikedOrderTailExtra(this.db, task.accountId, result.addedWorkIds)
           let phase = task.phase,
             cursor = input.cursor,
             status: CollectionTask['status'] = 'running',
@@ -1989,6 +2004,7 @@ export class Store {
           // likes list, so works still without an order cannot be filled from
           // the list and stop counting as pending.
           let unfillableWorkIds: string[] = []
+          let traversalAddedWorkIds: string[] = []
           if (status === 'completed' && task.mode === 'full') {
             recordLikedOrderGeneration(this.db, task.id, task.accountId)
             recordLikedOrderUnfillable(this.db, task.accountId)
@@ -2002,6 +2018,11 @@ export class Store {
                 )
                 .all(task.accountId) as { id: string }[]
             ).map((row) => row.id)
+            traversalAddedWorkIds = (
+              this.db
+                .prepare('SELECT workId AS id FROM liked_order_tail_extra WHERE accountId=? ORDER BY workId')
+                .all(task.accountId) as { id: string }[]
+            ).map((row) => row.id)
             this.db
               .prepare(
                 'INSERT INTO settings(key,value) VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value'
@@ -2011,7 +2032,8 @@ export class Store {
           return {
             ...this.collection(input.accountId)!,
             addedWorkIds: result.addedWorkIds,
-            unfillableWorkIds
+            unfillableWorkIds,
+            traversalAddedWorkIds
           }
         })
       case 'query':
@@ -2173,9 +2195,18 @@ export class Store {
         clauses.push(`(${groups.join(' OR ')})`)
       } else {
         clauses.push(
-          "(instr(lower(w.id),lower(?))>0 OR instr(lower(w.title),lower(?))>0 OR instr(lower(w.author),lower(?))>0 OR instr(lower(coalesce(w.authorId,'')),lower(?))>0 OR (trim(coalesce(w.title,''))='' AND instr('未命名作品',lower(?))>0))"
+          "(instr(lower(w.id),lower(?))>0 OR instr(lower(w.title),lower(?))>0 OR instr(lower(w.author),lower(?))>0 OR instr(lower(coalesce(w.authorId,'')),lower(?))>0 OR (trim(coalesce(w.title,''))='' AND instr('未命名作品',lower(?))>0) OR (w.id LIKE 'local-%' AND EXISTS(SELECT 1 FROM local_works lw WHERE lw.workId=w.id AND (instr(lower(coalesce(lw.videoPath,'')),lower(?))>0 OR instr(lower(coalesce(lw.videoPaths,'')),lower(?))>0 OR instr(lower(coalesce(lw.imagePaths,'')),lower(?))>0))))"
         )
-        params.push(query.search, query.search, query.search, query.search, query.search)
+        params.push(
+          query.search,
+          query.search,
+          query.search,
+          query.search,
+          query.search,
+          query.search,
+          query.search,
+          query.search
+        )
       }
     }
     if (query.durationGreaterThanMs !== undefined && query.durationGreaterThanMs !== null) {
@@ -2199,7 +2230,12 @@ export class Store {
     const includeFolders = [
       ...new Set([...(query.folderId ? [query.folderId] : []), ...(query.folderIds ?? [])])
     ]
-    const excludeFolders = [...new Set(query.excludeFolderIds ?? [])]
+    let excludeFolders = [...new Set(query.excludeFolderIds ?? [])]
+    if (query.search && query.searchIncludesExcludedFolders && excludeFolders.length) {
+      // 抽屉视图搜索时覆盖全部子收藏夹，而不是只搜抽屉本体。
+      for (const id of excludeFolders) if (!includeFolders.includes(id)) includeFolders.push(id)
+      excludeFolders = []
+    }
     const intersectFolders = [...new Set(query.intersectFolderIds ?? [])]
     if (includeFolders.length || excludeFolders.length || intersectFolders.length) {
       if (query.source !== 'favorites') throw new AppError('INVALID_INPUT', '收藏夹筛选需要收藏来源。')

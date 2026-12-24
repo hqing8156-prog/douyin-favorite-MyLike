@@ -16,7 +16,7 @@ export function CollectionActions({
   pendingWrites = 0,
   notice,
   folders = [],
-  onManageLocalFolders,
+  folderId = null,
   foldersLoaded = true,
   showCollectionControls = true
 }: {
@@ -30,7 +30,8 @@ export function CollectionActions({
   pendingWrites?: number
   notice?: (message: string) => void
   folders?: FavoriteFolder[]
-  onManageLocalFolders?: () => void
+  /** Currently filtered folder; "同步收藏夹" then syncs only this folder. */
+  folderId?: string | null
   foldersLoaded?: boolean
   showCollectionControls?: boolean
 }) {
@@ -42,7 +43,13 @@ export function CollectionActions({
   const pending = [task, top].some((t) => t && t.status !== 'completed' && t.status !== 'stopped')
   const waiting = (operation: string) =>
     accountId ? recoveryUntil(accountId, ['self', operation], snapshot?.recovery) > now : false
-  const execute = (action: 'top' | 'down' | 'stop' | 'folders' | 'rescan') =>
+  // Only a cloud-backed folder can be synced on its own; a local-only folder
+  // has no upstream listing. Without a selected folder the whole library syncs.
+  const scopedFolder = source === 'favorites' && folderId ? folders.find((f) => f.id === folderId) : null
+  const syncFolderId = scopedFolder && !scopedFolder.localOnly ? scopedFolder.id : null
+  const folderOnlyBlocked = !!folderId && !!scopedFolder?.localOnly
+  const execute = (action: 'top' | 'down' | 'stop' | 'folders' | 'rescan') => {
+    const targetFolder = action === 'folders' && source === 'favorites' ? syncFolderId : null
     void perform(
       action === 'stop'
         ? '停止任务'
@@ -53,9 +60,17 @@ export function CollectionActions({
             : '启动采集',
       async () => {
         if (!accountId) return
-        await call(window.mylike.invoke('collectionAction', { accountId, source, action }))
+        await call(
+          window.mylike.invoke('collectionAction', {
+            accountId,
+            source,
+            action,
+            ...(targetFolder ? { folderId: targetFolder } : {})
+          })
+        )
       }
     )
+  }
   return (
     <div className="collection-control-group">
       <div
@@ -103,20 +118,24 @@ export function CollectionActions({
         )}
         {syncFolders && (
           <button
-            disabled={!accountId || busy || running || waiting('folders')}
+            disabled={
+              !accountId ||
+              busy ||
+              running ||
+              !foldersLoaded ||
+              folderOnlyBlocked ||
+              waiting(syncFolderId ? 'folderItems' : 'folders')
+            }
             onClick={() => execute('folders')}
-            title="从抖音读取收藏夹及其作品的最新内容到本机，不会修改云端"
+            title={
+              folderOnlyBlocked
+                ? '本地收藏夹没有云端来源，无法同步'
+                : syncFolderId
+                  ? `只同步「${scopedFolder?.title}」的最新内容到本机，不会修改云端`
+                  : '从抖音读取收藏夹及其作品的最新内容到本机，不会修改云端'
+            }
           >
             同步收藏夹
-          </button>
-        )}
-        {syncFolders && onManageLocalFolders && (
-          <button
-            disabled={!accountId || busy || !foldersLoaded}
-            onClick={onManageLocalFolders}
-            title="创建、改名或删除本地创建的收藏夹"
-          >
-            管理本地收藏夹
           </button>
         )}
         {syncToCloud && (

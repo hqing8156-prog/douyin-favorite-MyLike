@@ -164,6 +164,32 @@ it('groups folders into a drawer and queries own and merged works', () => {
     excludeFolderIds: ['8', upper.id]
   })
   expect([...own].sort()).toEqual(['4', '5'])
+  // 抽屉视图有关键词时覆盖子收藏夹，空搜索仍只显示独有内容
+  const ownSearch = {
+    ...query,
+    source: 'favorites' as const,
+    folderId: drawer.id,
+    excludeFolderIds: ['8', upper.id]
+  }
+  expect([...store.call('matchingIds', { ...ownSearch, search: '作品 2' })]).toEqual([])
+  expect(
+    [...store.call('matchingIds', { ...ownSearch, search: '作品 2', searchIncludesExcludedFolders: true })]
+  ).toEqual(['2'])
+  expect(
+    [...store.call('matchingIds', { ...ownSearch, search: '作品 3', searchIncludesExcludedFolders: true })]
+  ).toEqual(['3'])
+  expect(
+    [...store.call('matchingIds', { ...ownSearch, search: '作品 4', searchIncludesExcludedFolders: true })]
+  ).toEqual(['4'])
+  expect(
+    [
+      ...store.call('matchingIds', {
+        ...ownSearch,
+        search: '',
+        searchIncludesExcludedFolders: true
+      })
+    ].sort()
+  ).toEqual(['4', '5'])
   const children = store.call('matchingIds', {
     ...query,
     source: 'favorites',

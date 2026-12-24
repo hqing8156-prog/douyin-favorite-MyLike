@@ -1025,6 +1025,12 @@ async function bootstrap(): Promise<void> {
     if (kind === 'cover') {
       file = media.coverPath
       if (!file && media.kind === 'gallery') file = media.imagePaths[0] ?? null
+      if (!file && media.kind === 'video') {
+        // Cards request covers only as they scroll into view, so a video's
+        // thumbnail is produced on its first request instead of at import.
+        const sourcePath = media.videoPaths[0] ?? null
+        if (sourcePath && service) file = await service.localCover(workId, sourcePath)
+      }
     } else if (kind === 'video') {
       const index = indexRaw === undefined ? 0 : Number(indexRaw)
       if (media.kind === 'video' && Number.isInteger(index) && index >= 0)

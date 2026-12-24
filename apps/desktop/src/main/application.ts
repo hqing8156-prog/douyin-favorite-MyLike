@@ -71,6 +71,7 @@ import {
 import { VideoTranscriber } from './video-transcription'
 import type { TranscriptionProgress } from '../shared/transcription'
 import { scanLocalFolder, type ScannedLocalFolder, type ScannedLocalWork } from './local-media'
+import { findSidecarCover, LocalCoverQueue, pruneLocalThumbs } from './local-covers'
 
 // Electron's net.fetch runs on Chromium's network stack, which honours the
 // system proxy; Node's fetch connects directly and fails where GitHub is
@@ -115,6 +116,14 @@ type CoverRefreshTask = {
 }
 const COVER_REFRESH_REQUEST_INTERVAL_MS = 1_000
 const COVER_DOWNLOAD_INTERVAL_MS = 200
+/** Local video covers produced at once; cards on screen wait for their own cover. */
+const LOCAL_COVER_CONCURRENCY = 2
+/** Works stored per database call while a local folder fills in. */
+const LOCAL_IMPORT_BATCH_SIZE = 200
+/** Thumbnails kept in <userData>/local-thumbs; older ones are moved to the trash. */
+const LOCAL_THUMB_LIMIT = 1_000
+/** Minimum spacing between thumbnail cache prunes. */
+const LOCAL_THUMB_PRUNE_INTERVAL_MS = 30_000
 /** How long a finished collection import stays visible in the cabinet header. */
 const DRAWER_IMPORT_NOTICE_MS = 12_000
 
@@ -199,6 +208,8 @@ export class Application {
   private drawerImport: (DrawerImportProgress & { cancel: boolean }) | null = null
   private drawerImportNotice: ReturnType<typeof setTimeout> | null = null
   private localImportRunning = false
+  private readonly localCovers: LocalCoverQueue
+  private lastLocalThumbPruneAt = 0
   private closing = false
   private updateInfo: AppUpdateInfo | null = null
   private updateCheck: Promise<AppUpdateInfo> | null = null
@@ -373,6 +384,17 @@ export class Application {
       const timer = setTimeout(() => this.scheduleCoverPrecacheForActive(0), 10_000)
       timer.unref?.()
     }
+    this.localCovers = new LocalCoverQueue({
+      concurrency: LOCAL_COVER_CONCURRENCY,
+      produce: (workId, sourcePath) => this.produceLocalCover(workId, sourcePath),
+      commit: (workId, coverPath) =>
+        this.database.call('localWorkCover', { workId, coverPath }).then(() => {}),
+      onError: (workId, error) =>
+        console.warn(
+          `[local-media] cover failed work=${workId}:`,
+          error instanceof Error ? error.message : error
+        )
+    })
   }
   private record(accountId: string, event: RuntimeEventInput) {
     if (!this.closing && event.operation) {
@@ -790,21 +812,60 @@ export class Application {
       const image = await nativeImage.createThumbnailFromPath(sourcePath, { width: 480, height: 480 })
       if (image.isEmpty()) return null
       await writeFile(target, image.toJPEG(82))
+      void this.pruneLocalThumbsWhenDue()
       return target
     } catch {
       return null
     }
   }
+  /**
+   * Finds or generates a local video's cover when its card asks for one. Only
+   * cards on screen (or about to be) request covers, so imports do no thumbnail
+   * work and works the user never scrolls to keep no cover on disk.
+   */
+  localCover(workId: string, sourcePath: string): Promise<string | null> {
+    if (this.closing) return Promise.resolve(null)
+    return this.localCovers.request(workId, sourcePath)
+  }
+  /** A same-named image beside the video is used first, else the system thumbnail of the file. */
+  private async produceLocalCover(workId: string, sourcePath: string): Promise<string | null> {
+    const sidecar = await findSidecarCover(sourcePath)
+    if (sidecar) return sidecar
+    return this.localThumbnail(workId, sourcePath)
+  }
+  /**
+   * Moves thumbnails beyond the cache limit to the trash and clears their
+   * stored cover paths, so those works get a fresh cover when next requested.
+   */
+  private async pruneLocalThumbsWhenDue(): Promise<void> {
+    const now = Date.now()
+    if (now - this.lastLocalThumbPruneAt < LOCAL_THUMB_PRUNE_INTERVAL_MS) return
+    this.lastLocalThumbPruneAt = now
+    try {
+      const removed = await pruneLocalThumbs(
+        join(app.getPath('userData'), 'local-thumbs'),
+        LOCAL_THUMB_LIMIT,
+        (file) => shell.trashItem(file)
+      )
+      for (const workId of removed) {
+        await this.database
+          .call('localWorkCover', { workId, coverPath: null })
+          .catch((error) =>
+            console.warn(
+              `[local-media] cover reset failed work=${workId}:`,
+              error instanceof Error ? error.message : error
+            )
+          )
+      }
+    } catch (error) {
+      console.warn('[local-media] prune failed:', error instanceof Error ? error.message : error)
+    }
+  }
   /** Turns one scanned file group into the work row and local path record stored in the database. */
-  private async buildLocalWorkEntry(
-    work: ScannedLocalWork,
-    folderPath: string
-  ): Promise<LocalMediaWorkEntry> {
+  private buildLocalWorkEntry(work: ScannedLocalWork, folderPath: string): LocalMediaWorkEntry {
     const id = `local-${randomUUID()}`
     const videoPaths =
       work.kind === 'video' ? (work.videoPaths ?? (work.videoPath ? [work.videoPath] : [])) : []
-    const sourcePath = work.kind === 'video' ? (videoPaths[0] ?? null) : (work.imagePaths?.[0] ?? null)
-    const coverPath = sourcePath ? await this.localThumbnail(id, sourcePath) : null
     return {
       work: {
         id,
@@ -824,13 +885,16 @@ export class Application {
       videoPath: videoPaths[0] ?? work.videoPath ?? null,
       videoPaths,
       imagePaths: work.imagePaths ?? [],
-      coverPath,
+      // Covers are produced lazily when a card asks for one (see localCover);
+      // galleries fall back to their first image in the protocol.
+      coverPath: null,
       folderPath
     }
   }
   /**
-   * Fills local drawers in the background one work at a time so the drawer
-   * cards appear immediately and works stream in as thumbnails are produced.
+   * Fills local drawers in the background in batches so the drawer cards
+   * appear immediately and works stream in without any thumbnail work; covers
+   * are produced lazily when cards ask for them.
    */
   private async importLocalFolderContents(
     accountId: string,
@@ -859,22 +923,39 @@ export class Application {
           if (childId) jobs.push({ folderId: childId, folderPath: child.path, works: child.works })
         })
         for (const job of jobs) {
-          for (const work of job.works) {
+          for (let start = 0; start < job.works.length; start += LOCAL_IMPORT_BATCH_SIZE) {
             if (this.closing) return
+            const entries = job.works
+              .slice(start, start + LOCAL_IMPORT_BATCH_SIZE)
+              .map((work) => this.buildLocalWorkEntry(work, job.folderPath))
             try {
-              const entry = await this.buildLocalWorkEntry(work, job.folderPath)
               await this.database.call('localFolderAddWorks', {
                 accountId,
                 folderId: job.folderId,
-                works: [entry]
+                works: entries
               })
-              notify()
             } catch (error) {
+              // One bad row must not drop the rest of the batch: retry one by one.
               console.warn(
-                `[local-media] import failed folder=${job.folderId} work=${work.title}:`,
+                `[local-media] import batch failed folder=${job.folderId}:`,
                 error instanceof Error ? error.message : error
               )
+              for (const entry of entries) {
+                try {
+                  await this.database.call('localFolderAddWorks', {
+                    accountId,
+                    folderId: job.folderId,
+                    works: [entry]
+                  })
+                } catch (single) {
+                  console.warn(
+                    `[local-media] import failed folder=${job.folderId} work=${entry.work.title}:`,
+                    single instanceof Error ? single.message : single
+                  )
+                }
+              }
             }
+            notify()
           }
         }
       }
@@ -884,31 +965,12 @@ export class Application {
     }
   }
   /**
-   * Regenerates thumbnails for synced local works (new works or whose first
-   * file changed) without recreating any work record.
+   * Queues covers for synced local works (new works or whose first video
+   * changed) after the scan transaction, without recreating any work record.
    */
-  private async refreshLocalCovers(covers: { workId: string; sourcePath: string }[]): Promise<void> {
-    let changed = false
-    try {
-      for (const cover of covers) {
-        if (this.closing) break
-        try {
-          const coverPath = await this.localThumbnail(cover.workId, cover.sourcePath)
-          if (!coverPath) continue
-          await this.database.call('localWorkCover', { workId: cover.workId, coverPath })
-          changed = true
-        } catch (error) {
-          console.warn(
-            `[local-media] cover failed work=${cover.workId}:`,
-            error instanceof Error ? error.message : error
-          )
-        }
-      }
-    } finally {
-      if (changed) this.libraryRevision++
-      this.localImportRunning = false
-      this.changed()
-    }
+  private refreshLocalCovers(covers: { workId: string; sourcePath: string }[]): void {
+    this.localCovers.retry()
+    for (const cover of covers) this.localCovers.prefetch(cover.workId, cover.sourcePath)
   }
   private async active(accountId: string): Promise<Account> {
     const snapshot = await this.snapshot()
@@ -1611,9 +1673,10 @@ export class Application {
           needsVerification,
           stopped
         }
+        const deferredWorkIds = completed ? [] : task.workIds.slice(task.nextIndex)
         await this.logs.append(
           'duration-refresh.log',
-          `${new Date().toISOString()} ${stopped ? '手动停止' : result.deferred ? '稍后继续' : '同步结束'}：未同步 ${result.failed + result.deferred} 条（失败 ${result.failed} 条，待处理 ${result.deferred} 条）；失败原因：${maintenanceFailureSummary(failureReasons)}。\n`
+          `${new Date().toISOString()} ${stopped ? '手动停止' : result.deferred ? '稍后继续' : '同步结束'}：未同步 ${result.failed + result.deferred} 条（失败 ${result.failed} 条，待处理 ${result.deferred} 条${deferredWorkIds.length ? `，待处理作品：${formatWorkIdList(deferredWorkIds)}` : ''}）；失败原因：${maintenanceFailureSummary(failureReasons)}。\n`
         )
         return result
       })
@@ -1846,9 +1909,10 @@ export class Application {
           needsVerification,
           stopped
         }
+        const deferredWorkIds = completed ? [] : task.workIds.slice(task.nextIndex)
         await this.logs.append(
           'author-id-refresh.log',
-          `${new Date().toISOString()} ${stopped ? '手动停止' : result.deferred ? '稍后继续' : '补全结束'}：未补齐 ${result.failed + result.deferred} 条（失败 ${result.failed} 条，待处理 ${result.deferred} 条）；失败原因：${maintenanceFailureSummary(failureReasons)}。\n`
+          `${new Date().toISOString()} ${stopped ? '手动停止' : result.deferred ? '稍后继续' : '补全结束'}：未补齐 ${result.failed + result.deferred} 条（失败 ${result.failed} 条，待处理 ${result.deferred} 条${deferredWorkIds.length ? `，待处理作品：${formatWorkIdList(deferredWorkIds)}` : ''}）；失败原因：${maintenanceFailureSummary(failureReasons)}。\n`
         )
         return result
       })
@@ -2096,9 +2160,10 @@ export class Application {
           needsVerification,
           stopped
         }
+        const deferredWorkIds = completed ? [] : task.workIds.slice(task.nextIndex)
         await this.logs.append(
           'unavailable-refresh.log',
-          `${new Date().toISOString()} ${stopped ? '手动停止' : result.deferred ? '稍后继续' : '复检结束'}：恢复可见 ${result.updated} 条，仍不可见 ${result.stillUnavailable} 条，失败 ${result.failed} 条，待处理 ${result.deferred} 条；失败原因：${maintenanceFailureSummary(failureReasons)}。\n`
+          `${new Date().toISOString()} ${stopped ? '手动停止' : result.deferred ? '稍后继续' : '复检结束'}：恢复可见 ${result.updated} 条，仍不可见 ${result.stillUnavailable} 条，失败 ${result.failed} 条，待处理 ${result.deferred} 条${deferredWorkIds.length ? `（待处理作品：${formatWorkIdList(deferredWorkIds)}）` : ''}；失败原因：${maintenanceFailureSummary(failureReasons)}。\n`
         )
         return result
       })
@@ -2177,7 +2242,7 @@ export class Application {
         if (!checkpoint && !works.length) {
           await this.logs.append(
             'like-order.log',
-            `${new Date().toISOString()} 队尾检查结束：没有待检查的无点赞顺序可见作品。\n`
+            `${new Date().toISOString()} 队尾检查结束：没有待检查的队尾作品。\n`
           )
           return {
             total: 0,
@@ -2669,7 +2734,8 @@ export class Application {
   private async collectionAction(
     accountId: string,
     source: 'likes' | 'favorites',
-    action: 'top' | 'down' | 'stop' | 'folders' | 'rescan'
+    action: 'top' | 'down' | 'stop' | 'folders' | 'rescan',
+    folderId?: string
   ) {
     await this.active(accountId)
     if (action === 'rescan') {
@@ -2713,7 +2779,14 @@ export class Application {
               mode: task.mode,
               action: 'stop'
             })
-      } else
+      } else if (action === 'folders' && folderId)
+        await this.execute('favoritesStart', {
+          accountId,
+          mode: 'sync',
+          stage: 'folder',
+          folderId
+        })
+      else
         await this.execute('favoritesStart', {
           accountId,
           mode: action === 'top' ? 'update' : 'sync',
@@ -3336,13 +3409,19 @@ export class Application {
         return this.checkHealth(input.accountId)
       case 'collectionAction': {
         try {
-          await this.collectionAction(input.accountId, input.source, input.action)
+          await this.collectionAction(input.accountId, input.source, input.action, input.folderId)
           return null
         } catch (error) {
           if (error instanceof AppError)
             this.health.observe(
               input.accountId,
-              input.source === 'likes' ? 'likes' : input.action === 'folders' ? 'folders' : 'favorites',
+              input.source === 'likes'
+                ? 'likes'
+                : input.action === 'folders'
+                  ? input.folderId
+                    ? 'folderItems'
+                    : 'folders'
+                  : 'favorites',
               error.code,
               error.retryAt
             )
@@ -3429,6 +3508,9 @@ export class Application {
       case 'favoriteFolderMemberships':
         await this.active(input.accountId)
         return this.database.call('favoriteFolderMemberships', input)
+      case 'favoriteFolderWorkIds':
+        await this.active(input.accountId)
+        return this.database.call('favoriteFolderWorkIds', input)
       case 'favoriteWritebackPending':
         await this.active(input.accountId)
         return this.database.call('favoriteWritebackPending', input)
@@ -3584,7 +3666,6 @@ export class Application {
         if (!info?.isDirectory())
           throw new AppError('DRAWER_CHANGED', `找不到原始文件夹：${source.path}，请确认磁盘上的文件夹仍在。`)
         this.localImportRunning = true
-        let handedOff = false
         try {
           const scanned = await scanLocalFolder(source.path)
           const result = await this.database.call('localFolderSync', {
@@ -3600,13 +3681,11 @@ export class Application {
           })
           this.libraryRevision++
           this.changed()
-          if (result.covers.length) {
-            handedOff = true
-            void this.refreshLocalCovers(result.covers)
-          }
+          // Covers for new or changed videos are produced a couple at a time in the background.
+          this.refreshLocalCovers(result.covers)
           return { started: true }
         } finally {
-          if (!handedOff) this.localImportRunning = false
+          this.localImportRunning = false
         }
       }
       case 'localWorkDuration': {
@@ -4013,12 +4092,14 @@ export class Application {
           this.assertAvailable(input.accountId, [
             input.stage === 'folders'
               ? 'folders'
-              : await this.favoriteReadOperation(input.accountId, input.mode)
+              : input.stage === 'folder'
+                ? 'folderItems'
+                : await this.favoriteReadOperation(input.accountId, input.mode)
           ])
           if (this.collection.running || this.unlike.running)
             throw new AppError('BUSY', '请先暂停喜欢采集或取消点赞 / 收藏任务。')
           return input.stage
-            ? this.favorites.start(input.accountId, input.mode, input.stage)
+            ? this.favorites.start(input.accountId, input.mode, input.stage, input.folderId)
             : this.favorites.start(input.accountId, input.mode)
         })
       case 'favoritesProbe':
@@ -4547,6 +4628,7 @@ export class Application {
   }
   async close(): Promise<void> {
     this.closing = true
+    this.localCovers.close()
     if (this.drawerImportNotice) {
       clearTimeout(this.drawerImportNotice)
       this.drawerImportNotice = null

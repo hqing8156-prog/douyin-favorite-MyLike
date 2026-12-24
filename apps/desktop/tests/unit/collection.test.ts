@@ -707,6 +707,7 @@ describe('request scheduling and task control', () => {
     await expect.poll(() => store.call('collection', { accountId: 'a' })?.status).toBe('completed')
     expect(lines.some((line) => line.includes('新增 1 条作品：1'))).toBe(true)
     expect(lines.some((line) => line.includes('无法补齐点赞顺序的作品 1 条：99'))).toBe(true)
+    expect(lines.some((line) => line.includes('本次新增整合进待检测的作品 1 条：1'))).toBe(true)
   })
   it('notifies only after a completed full traversal', async () => {
     const completed: string[] = []

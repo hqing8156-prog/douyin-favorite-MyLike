@@ -31,6 +31,12 @@ CREATE TABLE IF NOT EXISTS liked_order_tail_confirmed (
   confirmedAt INTEGER NOT NULL,
   PRIMARY KEY(accountId, workId)
 );
+CREATE TABLE IF NOT EXISTS liked_order_tail_extra (
+  accountId TEXT NOT NULL,
+  workId TEXT NOT NULL,
+  recordedAt INTEGER NOT NULL,
+  PRIMARY KEY(accountId, workId)
+);
 CREATE TABLE IF NOT EXISTS liked_fallback_keys (
   accountId TEXT NOT NULL,
   workId TEXT NOT NULL,
@@ -269,6 +275,23 @@ export function recordLikedOrderUnfillable(db: DatabaseSync, accountId: string):
       SELECT 1 FROM liked_order l WHERE l.accountId=a.accountId AND l.workId=a.workId
     )`
   ).run(Date.now(), accountId)
+}
+
+/**
+ * Works first added by the current full traversal, kept so the tail check
+ * includes them together with the works that have no likes order at all.
+ */
+export function recordLikedOrderTailExtra(db: DatabaseSync, accountId: string, workIds: string[]): void {
+  if (!workIds.length) return
+  const insert = db.prepare(
+    'INSERT OR IGNORE INTO liked_order_tail_extra(accountId,workId,recordedAt) VALUES(?,?,?)'
+  )
+  const now = Date.now()
+  for (const workId of workIds) insert.run(accountId, workId, now)
+}
+
+export function clearLikedOrderTailExtra(db: DatabaseSync, accountId: string): void {
+  db.prepare('DELETE FROM liked_order_tail_extra WHERE accountId=?').run(accountId)
 }
 
 export function recordLikedOrder(db: DatabaseSync, task: CollectionTask, items: Work[]): void {

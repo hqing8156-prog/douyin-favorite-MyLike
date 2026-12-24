@@ -19,6 +19,7 @@ export function useLibrary(
     folderIds?: string[]
     excludeFolderIds?: string[]
     intersectFolderIds?: string[]
+    searchIncludesExcludedFolders?: boolean
   },
   mode: AppPreferences['libraryMode'] = 'scroll'
 ) {
@@ -62,7 +63,11 @@ export function useLibrary(
     selectionSequence = useRef(0),
     // The first query for an account (app startup, account switch) skips the
     // typing debounce; later queries wait for typing to settle.
-    loadedAccount = useRef<string | null>(null)
+    loadedAccount = useRef<string | null>(null),
+    // Identifies the scope currently on screen so a revision bump from a
+    // background task reloads it in place instead of flashing a loading state.
+    loadedKey = useRef<string | null>(null),
+    loadedPage = useRef(0)
   const filter: Filter = {
     accountId: accountId ?? '',
     search,
@@ -125,13 +130,12 @@ export function useLibrary(
     setMonth(null)
   }, [accountId, originKey])
   // Revision refreshes wait while the view is hidden (another tab, the player,
-  // settings) and apply once it is visible again. Each refresh restarts from
-  // the first page instead of re-reading every page scrolled to so far.
+  // settings) and apply once it is visible again. Each refresh re-reads the
+  // range already on screen (and, in paged mode, the current page) in place,
+  // keeping the scroll position so background tasks such as metadata backfill
+  // or collection never yank the list back to the top.
   const refreshToRevision = () => {
     appliedRevision.current = revision
-    loadedCount.current = PAGE_SIZE
-    savedScroll.current = 0
-    if (scroll.current) scroll.current.scrollTop = 0
     setQueryRevision(revision)
   }
   useEffect(() => {
@@ -157,12 +161,16 @@ export function useLibrary(
     setMoreError('')
     if (!accountId) {
       loadedAccount.current = null
+      loadedKey.current = null
       setResult(null)
       setQuerying(false)
       setLoadError('')
       return
     }
-    setQuerying(true)
+    // Reloading the scope already on screen (a revision bump, or a retry after
+    // a failed refresh) keeps the list visible and the controls usable.
+    const refreshingInPlace = loadedKey.current === key && (!paginated || loadedPage.current === pageNumber)
+    if (!refreshingInPlace) setQuerying(true)
     setLoadError('')
     const timer = setTimeout(
       () => {
@@ -180,6 +188,8 @@ export function useLibrary(
               throw new Error('列表已变化，请重新读取。')
             }
             loadedAccount.current = accountId
+            loadedKey.current = key
+            loadedPage.current = pageNumber
             setResult({
               key,
               revision: queryRevision,
@@ -206,6 +216,7 @@ export function useLibrary(
           if (seq === sequence.current && scope.current === key) {
             const unique = [...new Map(items.map((work) => [work.id, work])).values()]
             loadedAccount.current = accountId
+            loadedKey.current = key
             setResult({
               key,
               revision: queryRevision,

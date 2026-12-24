@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState, type FormEvent } from 'react'
 import { Pencil, Trash2, X } from 'lucide-react'
-import type { FavoriteFolder } from '../../shared/contracts'
+import { MAX_BATCH_SIZE, type FavoriteFolder } from '../../shared/contracts'
 import { ConfirmDialog } from './ConfirmDialog'
 import { call, type Perform } from './api'
 import './favorite-dialog.css'
@@ -27,6 +27,7 @@ export function FavoriteFolderManagementDialog({
   const dialog = useRef<HTMLDialogElement>(null)
   const [name, setName] = useState(folder.title)
   const [confirmDelete, setConfirmDelete] = useState(initialAction === 'delete')
+  const [keepInDefault, setKeepInDefault] = useState(true)
   const cloudLinked = !!folder.remoteId && !folder.localOnly
 
   // Only one modal stays open: the management panel steps aside while the
@@ -35,6 +36,7 @@ export function FavoriteFolderManagementDialog({
     const node = dialog.current
     if (!node) return
     if (confirmDelete) {
+      setKeepInDefault(true)
       if (node.open) node.close()
     } else if (!node.open) node.showModal()
   }, [confirmDelete])
@@ -60,17 +62,50 @@ export function FavoriteFolderManagementDialog({
   }
 
   const remove = async () => {
+    let workIds: string[] = []
+    if (!keepInDefault) {
+      try {
+        workIds = await call(
+          window.mylike.invoke('favoriteFolderWorkIds', { accountId, folderId: folder.id })
+        )
+      } catch (error) {
+        notice(`读取收藏夹内作品失败：${error instanceof Error ? error.message : '请稍后重试。'}`)
+        return
+      }
+    }
     const command = cloudLinked ? 'favoriteFolderDeleteCloud' : 'favoriteFolderDeleteLocal'
     const succeeded = await perform('删除收藏夹', async () => {
       await call(window.mylike.invoke(command, { accountId, folderId: folder.id }))
     })
     if (!succeeded) return
-    notice(
-      cloudLinked
-        ? `已删除云端收藏夹“${folder.title}”；其中作品仍保留在默认收藏列表中。`
-        : `已删除本地收藏夹“${folder.title}”；作品仍保留在默认收藏列表中。`
-    )
     close()
+    const base = cloudLinked
+      ? `已删除云端收藏夹“${folder.title}”。`
+      : `已删除本地收藏夹“${folder.title}”。`
+    if (keepInDefault || !workIds.length) {
+      notice(keepInDefault ? `${base}其中作品仍保留在默认收藏列表中。` : base)
+      return
+    }
+    const batch = workIds.slice(0, MAX_BATCH_SIZE)
+    const leftover = workIds.length - batch.length
+    try {
+      await call(
+        window.mylike.invoke('unlikeStart', {
+          accountId,
+          workIds: batch,
+          source: 'favorites',
+          mode: 'batch'
+        })
+      )
+      notice(
+        `${base}已开始取消其中 ${batch.length} 条作品的收藏，可在任务页查看进度。` +
+          (leftover > 0 ? `另有 ${leftover} 条超过单次 ${MAX_BATCH_SIZE} 条上限，未处理。` : '')
+      )
+    } catch (error) {
+      notice(
+        `${base}取消收藏任务未启动：${error instanceof Error ? error.message : '请稍后重试。'}`
+      )
+    }
   }
 
   return (
@@ -138,10 +173,24 @@ export function FavoriteFolderManagementDialog({
         >
           <p>
             确定删除“{folder.title}”及其 {folder.localCount} 条夹内关联吗？
-            {cloudLinked
-              ? '此操作会删除抖音云端收藏夹；作品仍保留在默认收藏列表。'
-              : '此操作仅删除本机收藏夹；作品仍保留在默认收藏列表。'}
+            {cloudLinked ? '此操作会删除抖音云端收藏夹。' : '此操作仅删除本机收藏夹。'}
           </p>
+          <p>
+            <label className="delete-keep-default">
+              <input
+                type="checkbox"
+                checked={keepInDefault}
+                disabled={busy}
+                onChange={(event) => setKeepInDefault(event.target.checked)}
+              />
+              删除后作品仍保留在默认收藏中
+            </label>
+          </p>
+          {!keepInDefault && (
+            <p className="delete-unfavorite-warning">
+              不勾选：将同时取消夹内作品在抖音的收藏，从默认收藏及所有收藏夹中移除。
+            </p>
+          )}
           {error && (
             <p className="task-error" role="alert">
               {error}

@@ -220,3 +220,73 @@
   margin: 6px 0 0 23px;
   color: #e77979;
 }
+.select-folder-all {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+.select-option-actions button.is-active {
+  color: var(--accent);
+}
+.select-search {
+  display: flex;
+  flex: 1;
+  min-width: 0;
+  align-items: center;
+  gap: 6px;
+  padding-right: 58px;
+  color: var(--muted);
+}
+.select-search > svg {
+  flex: 0 0 auto;
+}
+.select-search input {
+  flex: 1;
+  min-width: 0;
+  padding: 4px 0;
+  border: 0;
+  outline: 0;
+  background: transparent;
+  color: var(--text);
+  font-size: 12px;
+}
+.select-create-form {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin: 4px 4px 6px;
+  padding: 10px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--surface2);
+  font-size: 12px;
+}
+.select-create-form > input {
+  box-sizing: border-box;
+  width: 100%;
+  min-height: 32px;
+  padding: 6px 8px;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  background: var(--surface);
+  color: var(--text);
+  font-size: 12px;
+}
+.select-create-private {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  color: var(--muted);
+}
+.select-create-private input {
+  accent-color: var(--accent);
+}
+.select-create-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 6px;
+}
+.select-create-actions button {
+  padding: 5px 12px;
+  font-size: 12px;
+}

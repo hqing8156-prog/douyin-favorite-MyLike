@@ -35,7 +35,8 @@ export function useLibrary(
     collected: 'desc',
     liked: 'desc',
     digg: 'desc',
-    duration: 'desc'
+    duration: 'desc',
+    name: 'desc'
   })
   const direction = directions[sort]
   const [result, setResult] = useState<Result | null>(null)
@@ -432,7 +433,7 @@ export function useLibrary(
       setYear(null)
       setMonthState(null)
       setSortState('published')
-      setDirections({ published: 'desc', collected: 'desc', liked: 'desc', digg: 'desc', duration: 'desc' })
+      setDirections({ published: 'desc', collected: 'desc', liked: 'desc', digg: 'desc', duration: 'desc', name: 'desc' })
     },
     filter,
     jumpPending,

@@ -3695,6 +3695,8 @@ export class Application {
           durationMs: input.durationMs
         })
       }
+      case 'localWorkMedia':
+        return this.database.call('localWorkMedia', input)
       case 'favoriteLocalMediaRemoveWorks': {
         await this.active(input.accountId)
         const result = await this.database.call('favoriteLocalMediaRemoveWorks', input)

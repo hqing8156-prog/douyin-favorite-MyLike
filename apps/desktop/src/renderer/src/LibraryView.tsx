@@ -36,7 +36,8 @@ const sortOptions = [
   { value: 'published', text: '按发布时间' },
   { value: 'liked', text: '按点赞时间' },
   { value: 'digg', text: '按点赞量' },
-  { value: 'duration', text: '按时长' }
+  { value: 'duration', text: '按时长' },
+  { value: 'name', text: '按名称' }
 ] as const
 
 export function LibrarySortSelect({
@@ -54,7 +55,7 @@ export function LibrarySortSelect({
   visibleSorts?: readonly Filter['sort'][]
 }) {
   const pick = (value: string) =>
-    onChange(value === 'liked' || value === 'digg' || value === 'duration' ? value : 'published')
+    onChange(value === 'liked' || value === 'digg' || value === 'duration' || value === 'name' ? value : 'published')
   const visible = visibleSorts
     ? sortOptions.filter((option) => visibleSorts.includes(option.value))
     : sortOptions
@@ -337,6 +338,7 @@ export function LibraryView({
           directions={directions}
           onChange={setSort}
           onToggleDirection={toggleSortDirection}
+          visibleSorts={['published', 'liked', 'digg', 'duration']}
         />
       </div>
       <div className="list-caption">

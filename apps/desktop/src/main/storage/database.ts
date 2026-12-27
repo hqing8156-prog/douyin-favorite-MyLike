@@ -37,6 +37,7 @@ import { PlaybackStore } from './playback'
 import { UnlikeStore } from './unlike'
 import { appPreferencesSchema } from '../../shared/preferences'
 import { resolveBackupDir } from '../backup-dir'
+import { titleSortKey } from '../../shared/title-sort-key'
 
 /** A pasted list of platform or local work IDs (space, comma or newline separated) is matched exactly as a set. */
 function searchIdList(search: string): string[] | null {
@@ -88,6 +89,7 @@ export class Store {
   private readonly unlike: UnlikeStore
   constructor(private readonly file: string) {
     this.db = new DatabaseSync(file)
+    this.db.function('title_key', (title) => titleSortKey(String(title ?? '')))
     this.events = new RuntimeEventsStore(this.db)
     try {
       this.db.exec('PRAGMA foreign_keys=ON; PRAGMA busy_timeout=5000;')
@@ -2289,9 +2291,13 @@ export class Store {
               ? query.direction === 'asc'
                 ? 'ORDER BY (w.durationMs IS NULL OR w.durationMs<=0),w.durationMs,w.publishedAt,w.id'
                 : 'ORDER BY coalesce(w.durationMs,0) DESC,w.publishedAt DESC,w.id DESC'
-              : query.direction === 'asc'
-                ? 'ORDER BY w.publishedAt,w.id'
-                : 'ORDER BY w.publishedAt DESC,w.id DESC'
+              : query.sort === 'name'
+                ? query.direction === 'asc'
+                  ? "ORDER BY (trim(w.title)=''),title_key(w.title),w.title,w.id"
+                  : "ORDER BY (trim(w.title)=''),title_key(w.title) DESC,w.title DESC,w.id DESC"
+                : query.direction === 'asc'
+                  ? 'ORDER BY w.publishedAt,w.id'
+                  : 'ORDER BY w.publishedAt DESC,w.id DESC'
     }
   }
   private query(query: Query): Replies['query'] {

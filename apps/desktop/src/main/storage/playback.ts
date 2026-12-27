@@ -5,6 +5,7 @@ import { readPlaybackPreferences } from '../../shared/preferences'
 import type { Inputs, Replies } from './protocol'
 import { AppError } from '../errors'
 import { ensureLikedFallback, likedOrderJoin } from './liked-order'
+import { titleSortKey } from '../../shared/title-sort-key'
 
 type Method =
   | 'queueState'
@@ -112,13 +113,14 @@ export class PlaybackStore {
           const liked = input.source.sort === 'liked'
           if (liked) ensureLikedFallback(this.db, input.accountId)
           const find = this.db.prepare(
-            `SELECT w.id,w.publishedAt,w.diggCount,w.durationMs,a.firstSeen${liked ? ',k.anchorRank,k.side,k.basis,k.timeValue' : ''} FROM works w JOIN ${table} a ON a.workId=w.id ${liked ? likedOrderJoin : ''} WHERE a.accountId=? AND w.id=?`
+            `SELECT w.id,w.title,w.publishedAt,w.diggCount,w.durationMs,a.firstSeen${liked ? ',k.anchorRank,k.side,k.basis,k.timeValue' : ''} FROM works w JOIN ${table} a ON a.workId=w.id ${liked ? likedOrderJoin : ''} WHERE a.accountId=? AND w.id=?`
           )
           const rows = [...new Set<string>(input.source.ids)].map((id) => {
             const row = find.get(input.accountId, id)
             if (!row) throw new AppError('WORK_NOT_FOUND', '部分条目已不在当前账号列表，请刷新选择。')
             return row as {
               id: string
+              title: string
               publishedAt: number
               diggCount?: number | null
               durationMs?: number | null
@@ -137,6 +139,14 @@ export class PlaybackStore {
             if (x === null || x === undefined) return y === null || y === undefined ? 0 : 1
             if (y === null || y === undefined) return -1
             return (x - y) * dir
+          }
+          const byTitle = (x: string, y: string) => {
+            const kx = titleSortKey(x)
+            const ky = titleSortKey(y)
+            if (!kx && !ky) return 0
+            if (!kx) return 1
+            if (!ky) return -1
+            return kx === ky ? 0 : (kx < ky ? -1 : 1) * dir
           }
           /**
            * Mirrors `likedOrderSort`: anchor rank, side, basis and time value
@@ -181,7 +191,9 @@ export class PlaybackStore {
                   ? byValue(a.firstSeen, b.firstSeen)
                   : input.source.sort === 'duration'
                     ? byValue(a.durationMs || null, b.durationMs || null)
-                    : byValue(a.publishedAt, b.publishedAt)
+                    : input.source.sort === 'name'
+                      ? byTitle(a.title, b.title)
+                      : byValue(a.publishedAt, b.publishedAt)
             if (primary) return primary
             return (a.id < b.id ? 1 : a.id > b.id ? -1 : 0) * -dir
           })

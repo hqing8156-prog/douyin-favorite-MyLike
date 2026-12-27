@@ -738,6 +738,36 @@ describe('SQLite transactions and account ownership', () => {
       '1'
     ])
   })
+  it('orders works by name with pinyin and natural numeric order, empty titles last', () => {
+    const { store } = setup()
+    store.call('savePage', {
+      accountId: 'a',
+      remoteId: 'remote-a',
+      cursor: '0',
+      hasMore: false,
+      items: [
+        { ...item('1'), title: '第10集' },
+        { ...item('2'), title: '第2集' },
+        { ...item('3'), title: '健身教程' },
+        { ...item('4'), title: '第1集' },
+        { ...item('5'), title: '' }
+      ]
+    })
+    expect(store.call('query', { ...query, sort: 'name', direction: 'asc' }).items.map((w) => w.id)).toEqual([
+      '4',
+      '2',
+      '1',
+      '3',
+      '5'
+    ])
+    expect(store.call('query', { ...query, sort: 'name', direction: 'desc' }).items.map((w) => w.id)).toEqual([
+      '3',
+      '1',
+      '2',
+      '4',
+      '5'
+    ])
+  })
   it('filters videos strictly above the entered duration for both pages and batch selections', () => {
     const { store } = setup()
     store.call('savePage', {

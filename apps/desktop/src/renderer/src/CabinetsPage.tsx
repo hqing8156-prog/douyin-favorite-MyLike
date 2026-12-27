@@ -1350,7 +1350,13 @@ function DrawerWorkGrid({
           directions={library.directions}
           onChange={library.setSort}
           onToggleDirection={library.toggleSortDirection}
-          visibleSorts={importedContent ? ['published', 'digg'] : ['published', 'duration']}
+          visibleSorts={
+            importedContent
+              ? ['published', 'digg']
+              : localMedia
+                ? ['published', 'duration', 'name']
+                : ['published', 'duration']
+          }
         />
       </div>
       <div className="list-caption">
@@ -2434,15 +2440,15 @@ function DrawerManageDialog({
 
 /** Local videos report their duration only once metadata loads; probe each one once. */
 const probedLocalDurations = new Set<string>()
-const durationProbeQueue: { accountId: string; workId: string }[] = []
+const durationProbeQueue: { accountId: string; workId: string; hadDuration: boolean }[] = []
 let durationProbeRunning = false
 
 function queueLocalDurationProbe(accountId: string, works: Work[]) {
   for (const work of works) {
     if (!isLocalWorkId(work.id) || work.mediaType !== 'video') continue
-    if ((work.durationMs ?? 0) > 0 || probedLocalDurations.has(work.id)) continue
+    if (probedLocalDurations.has(work.id)) continue
     probedLocalDurations.add(work.id)
-    durationProbeQueue.push({ accountId, workId: work.id })
+    durationProbeQueue.push({ accountId, workId: work.id, hadDuration: (work.durationMs ?? 0) > 0 })
   }
   if (durationProbeRunning || !durationProbeQueue.length) return
   durationProbeRunning = true
@@ -2450,7 +2456,15 @@ function queueLocalDurationProbe(accountId: string, works: Work[]) {
     try {
       while (durationProbeQueue.length) {
         const next = durationProbeQueue.shift()!
-        const durationMs = await probeLocalVideoDuration(next.workId)
+        const media = await call(window.mylike.invoke('localWorkMedia', { workId: next.workId })).catch(
+          () => null
+        )
+        if (!media || media.kind !== 'video') continue
+        const segments = media.videoPaths.length
+        // A single-segment work with a stored duration is already correct; merged
+        // works are always re-summed so a stale first-segment value gets fixed.
+        if (segments <= 1 && next.hadDuration) continue
+        const durationMs = await probeLocalVideoDuration(next.workId, segments)
         if (durationMs > 0)
           await call(
             window.mylike.invoke('localWorkDuration', {
@@ -2466,7 +2480,8 @@ function queueLocalDurationProbe(accountId: string, works: Work[]) {
   })()
 }
 
-function probeLocalVideoDuration(workId: string): Promise<number> {
+/** Probes one video segment's duration via a hidden `<video>` element. */
+function probeLocalVideoSegment(workId: string, index: number): Promise<number> {
   return new Promise((resolve) => {
     const video = document.createElement('video')
     video.preload = 'metadata'
@@ -2485,6 +2500,16 @@ function probeLocalVideoDuration(workId: string): Promise<number> {
       finish(Number.isFinite(video.duration) ? Math.round(video.duration * 1000) : 0)
     video.onerror = () => finish(0)
     window.setTimeout(() => finish(0), 15_000)
-    video.src = `mylike://local/video/${encodeURIComponent(workId)}`
+    video.src = `mylike://local/video/${encodeURIComponent(workId)}/${index}`
   })
+}
+
+/**
+ * Sums the durations of every segment of a merged local video, so the duration
+ * sort uses the whole work rather than just its first file.
+ */
+async function probeLocalVideoDuration(workId: string, segments: number): Promise<number> {
+  let total = 0
+  for (let index = 0; index < segments; index++) total += await probeLocalVideoSegment(workId, index)
+  return total
 }

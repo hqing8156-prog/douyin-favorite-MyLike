@@ -28,7 +28,7 @@ export const filterSchema = z.object({
   durationGreaterThanMs: z.number().int().min(0).max(86_400_000).nullable().optional(),
   year: z.number().int().min(2000).max(2200).nullable().default(null),
   month: z.number().int().min(1).max(12).nullable().default(null),
-  sort: z.enum(['published', 'collected', 'liked', 'digg', 'duration']).default('published'),
+  sort: z.enum(['published', 'collected', 'liked', 'digg', 'duration', 'name']).default('published'),
   /** Sort direction: desc (first click) flips to asc when the same choice is clicked again. */
   direction: z.enum(['desc', 'asc']).default('desc'),
   source: z.enum(['likes', 'favorites', 'all']).optional(),
@@ -65,7 +65,7 @@ const queueSourceSchema = z.discriminatedUnion('type', [
     type: z.literal('ids'),
     source: z.enum(['likes', 'favorites']).optional(),
     ids: z.array(workIdSchema).min(1).max(100000),
-    sort: z.enum(['published', 'collected', 'liked', 'digg', 'duration']).default('published'),
+    sort: z.enum(['published', 'collected', 'liked', 'digg', 'duration', 'name']).default('published'),
     direction: z.enum(['desc', 'asc']).default('desc')
   })
 ])
@@ -266,6 +266,8 @@ export const commands = {
     workId: workIdSchema,
     durationMs: z.number().int().min(0).max(86_400_000)
   }),
+  /** Returns a local work's stored media paths, including every video segment. */
+  localWorkMedia: z.object({ workId: workIdSchema }),
   favoriteDrawerUpdateCollection: z.object({ accountId: idSchema, drawerId: folderIdSchema }),
   favoriteFolderRenameCloud: z.object({
     accountId: idSchema,
@@ -1259,6 +1261,13 @@ export interface Outputs {
   favoriteDrawerUpdateLocal: { started: true }
   favoriteLocalMediaRemoveWorks: { folderId: string; removed: number }
   localWorkDuration: null
+  localWorkMedia: {
+    kind: 'video' | 'gallery'
+    videoPath: string | null
+    videoPaths: string[]
+    imagePaths: string[]
+    coverPath: string | null
+  } | null
   favoriteMixesList: FavoriteImportLinkState
   favoriteDrawerImportBatch: { started: true; id: string }
   favoriteDrawerImportDismiss: null

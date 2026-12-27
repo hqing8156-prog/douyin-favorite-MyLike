@@ -132,7 +132,8 @@ it('keeps the core layout and uses only legacy task statuses even for partial co
       'added',
       'reason',
       'errorCode',
-      'updatedAt'
+      'updatedAt',
+      'targetFolderId'
     ])
     expect(
       db

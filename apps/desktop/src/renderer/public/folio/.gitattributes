@@ -1,0 +1,3 @@
+# Every file stays as it is, on Windows too: Git would end the lines of text files there with \r\n, and Folio reads some of
+# them line by line (assets/catalogue).
+* -text

@@ -328,7 +328,7 @@ it('keeps the current core layout and preserves current folder progress after th
   expect(reopened.call('query', { ...query, folderId: '8' }).items.map((w) => w.id)).toEqual(['1'])
   expect(readdirSync(root).includes('backups')).toBe(false)
   const db = new DatabaseSync(file, { readOnly: true })
-  expect(db.prepare('PRAGMA user_version').get()?.user_version).toBe(28)
+  expect(db.prepare('PRAGMA user_version').get()?.user_version).toBe(29)
   expect(
     db
       .prepare('PRAGMA table_info(works)')

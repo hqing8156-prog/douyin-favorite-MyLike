@@ -164,6 +164,11 @@ body {
    slides the column flow over by two columns. */
 .article-view.folio-view {
   --folio-sans: 'Noto Sans SC', 'Microsoft YaHei UI', 'Microsoft YaHei', 'PingFang SC', sans-serif;
+  /* Folio's Chinese `novel` setting: Chinese in Song serif, Latin and digits
+     in EB Garamond (falling back to Georgia when it is not installed). */
+  --folio-serif: 'EB Garamond', Georgia, 'Noto Serif SC', 'Source Han Serif SC', 'Songti SC', STSong,
+    SimSun, serif;
+  --folio-kai: 'Kaiti SC', KaiTi, STKaiti, 'Noto Serif SC', 'Songti SC', STSong, SimSun, serif;
   --folio-desk: radial-gradient(120% 110% at 50% 42%, #f7f4ed 0%, #f1ede4 55%, #e6e1d6 100%);
   --folio-desk-a: #f7f4ed;
   --folio-desk-b: #e6e1d6;
@@ -532,14 +537,37 @@ body {
     inset 10px 0 14px -12px rgba(90, 68, 40, 0.28),
     inset 0 0 0 1px rgba(0, 0, 0, 0.03);
 }
+/* Running head centred over the type area (folio top 13 mm + 7 pt baseline);
+   verso carries the author or title, recto the title. */
+.folio-running-head {
+  position: absolute;
+  top: 36px;
+  right: 45px;
+  left: 58px;
+  overflow: hidden;
+  font-family: var(--folio-serif);
+  font-size: 8.5px;
+  line-height: 11px;
+  letter-spacing: 0.12em;
+  color: var(--folio-ink-soft);
+  text-align: center;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.folio-paper-right .folio-running-head {
+  right: 58px;
+  left: 45px;
+}
+/* Folio number at the foot, centred under the type area: 1.5 lines below the
+   last line of the text block. */
 .folio-page-num {
   position: absolute;
   right: 0;
-  bottom: 9px;
+  bottom: 36px;
   left: 0;
-  font-family: var(--folio-sans);
-  font-size: 9px;
-  letter-spacing: 0.06em;
+  font-family: var(--folio-serif);
+  font-size: 10.9px;
+  letter-spacing: 0.02em;
   color: var(--folio-ink-soft);
   text-align: center;
 }
@@ -568,29 +596,40 @@ body {
   background: var(--folio-line);
 }
 
-/* Window onto the column flow: two pages of text area plus the spine gap. */
+/* Window onto the column flow: two type areas plus the gap between them.
+   Left page type area starts at 8 (paper) + 58 (outer margin) = 66; width
+   287 + 106 (gap) + 287 = 680. Top 13 mm + running head and its space = 66,
+   type area height 461 (26 lines of 17.7 px). */
 .folio-flowport {
   position: absolute;
-  top: 22px;
-  left: 22px;
+  top: 66px;
+  left: 66px;
   z-index: 3;
-  width: 768px;
-  height: 552px;
+  width: 680px;
+  height: 461px;
   overflow: hidden;
 }
 
-/* Dense folio-style text: about 36 characters per line, ~35 lines per page. */
+/* Folio's Chinese `novel` setting: 11.8 px type on a 1.5 lead (17.7 px),
+   287 px measure (24 characters a line, 26 lines a page), justified with a
+   two-character first-line indent on every paragraph. */
 .folio-flow {
-  width: 362px;
-  height: 552px;
-  column-width: 362px;
-  column-gap: 44px;
+  width: 287px;
+  height: 461px;
+  column-width: 287px;
+  column-gap: 106px;
   column-fill: auto;
   color: var(--folio-ink);
-  font-family: var(--folio-sans);
-  font-size: 10px;
-  line-height: 1.55;
+  font-family: var(--folio-serif);
+  font-size: 11.8px;
+  line-height: 1.5;
   letter-spacing: 0;
+  text-align: justify;
+  /* Keep closing punctuation off the start of a line and opening marks off
+     the end, and halve the side bearing of full-width marks. */
+  line-break: strict;
+  text-spacing-trim: normal;
+  hanging-punctuation: allow-end;
   cursor: text;
   user-select: text;
   transition: transform 0.5s cubic-bezier(0.3, 0.1, 0.2, 1);
@@ -602,39 +641,43 @@ body {
 }
 
 /* ===== Article typography inside the column flow ===== */
+/* Every paragraph opens two characters in and there is no extra space between
+   paragraphs — the indent marks the break, as in folio's novel setting. */
 .folio-flow p {
-  margin: 0 0 0.45em;
+  margin: 0;
+  text-indent: 2em;
   white-space: pre-wrap;
   overflow-wrap: anywhere;
   orphans: 2;
   widows: 2;
-}
-.folio-flow p:last-child {
-  margin-bottom: 0;
 }
 .folio-flow h2,
 .folio-flow h3,
 .folio-flow h4,
 .folio-flow h5,
 .folio-flow h6 {
-  line-height: 1.35;
+  margin: 0;
+  font-family: var(--folio-kai);
   font-weight: 700;
+  line-height: 1.35;
   color: var(--folio-ink);
+  text-align: center;
+  text-indent: 0;
   break-after: avoid;
 }
 .folio-flow h2 {
-  margin: 0.85em 0 0.35em;
-  font-size: 13.5px;
+  margin: 1.6em 0 0.7em;
+  font-size: 1.3em;
 }
 .folio-flow h3 {
-  margin: 0.8em 0 0.3em;
-  font-size: 12px;
+  margin: 1.2em 0 0.45em;
+  font-size: 1.12em;
 }
 .folio-flow h4,
 .folio-flow h5,
 .folio-flow h6 {
-  margin: 0.75em 0 0.25em;
-  font-size: 10.5px;
+  margin: 1em 0 0.35em;
+  font-size: 1em;
 }
 .folio-flow h2:first-child,
 .folio-flow h3:first-child,
@@ -642,20 +685,23 @@ body {
   margin-top: 0;
 }
 .folio-flow strong {
-  font-weight: 600;
+  font-weight: 700;
 }
+/* Chinese is never slanted in folio; emphasis is set in the Kai hand instead. */
 .folio-flow em {
-  font-style: italic;
+  font-family: var(--folio-kai);
+  font-style: normal;
 }
 .folio-flow code {
   padding: 0.05em 0.3em;
   border-radius: 3px;
   background: rgba(120, 100, 60, 0.1);
-  font-size: 0.94em;
+  font-family: ui-monospace, Consolas, 'Courier New', monospace;
+  font-size: 0.9em;
   overflow-wrap: anywhere;
 }
 .folio-flow pre {
-  margin: 0 0 0.6em;
+  margin: 0.5em 0;
   padding: 8px 10px;
   border: 1px solid rgba(120, 100, 60, 0.2);
   border-radius: 6px;
@@ -664,7 +710,9 @@ body {
   overflow-wrap: anywhere;
   break-inside: avoid;
   font-size: 0.9em;
-  line-height: 1.55;
+  line-height: 1.45;
+  text-align: left;
+  text-indent: 0;
 }
 .folio-flow pre code {
   padding: 0;
@@ -672,19 +720,21 @@ body {
   overflow-wrap: inherit;
 }
 .folio-flow blockquote {
-  margin: 0 0 0.6em;
-  padding: 0.05em 0 0.05em 0.8em;
+  margin: 0;
+  padding: 0 0 0 0.8em;
   border-left: 2px solid #c9b79a;
   color: #6f6754;
+  text-indent: 0;
   break-inside: avoid;
 }
 .folio-flow ul,
 .folio-flow ol {
-  margin: 0 0 0.6em;
-  padding-left: 1.4em;
+  margin: 0 0 0.4em;
+  padding-left: 1.6em;
 }
 .folio-flow li {
-  margin: 0.15em 0;
+  margin: 0;
+  text-indent: 0;
   overflow-wrap: anywhere;
 }
 .folio-flow li::marker {
@@ -734,6 +784,7 @@ body {
   text-decoration: underline dotted;
 }
 .folio-flow .article-empty {
+  text-indent: 0;
   color: var(--folio-ink-soft);
 }
 
@@ -752,7 +803,7 @@ body {
     inset 0 0 0 1px rgba(0, 0, 0, 0.03);
 }
 .folio-book.is-single .folio-flowport {
-  width: 362px;
+  width: 287px;
 }
 
 @media (max-width: 720px) {
@@ -775,7 +826,6 @@ body {
     width: min(300px, calc(100vw - 20px));
   }
 }
-
 
 /* ===== book-cover.css（与 MyLike 实现同源） ===== */
 /* Standing hardcover book used as the cover of text works in work grids. */
@@ -919,8 +969,8 @@ body {
             <div class="folio-mount" id="mount">
               <div class="folio-book" id="book">
                 <div class="folio-board"></div>
-                <div class="folio-paper folio-paper-left"><span class="folio-page-num" id="pageNumLeft">第 1 页</span></div>
-                <div class="folio-paper folio-paper-right"><span class="folio-page-num" id="pageNumRight">第 2 页</span></div>
+                <div class="folio-paper folio-paper-left"><span class="folio-running-head" id="runningLeft">2035科技爆炸</span><span class="folio-page-num" id="pageNumLeft">第 1 页</span></div>
+                <div class="folio-paper folio-paper-right"><span class="folio-running-head" id="runningRight">梁文峰七月四小时闭门会议内容</span><span class="folio-page-num" id="pageNumRight">第 2 页</span></div>
                 <div class="folio-flowport" id="flowport"><div class="folio-flow" id="flow"></div></div>
                 <div class="folio-spine" aria-hidden="true"></div>
               </div>
@@ -1047,9 +1097,9 @@ const OUTER_W = BOOK_W + BOARD_PAD_X * 2;
 const OUTER_H = BOOK_H + BOARD_PAD_Y * 2;
 const SINGLE_OUTER_W = SINGLE_BOOK_W + BOARD_PAD_X * 2;
 const SINGLE_THRESHOLD = 900;
-const COLUMN_W = 362;
-const COLUMN_GAP = 44;
-const COLUMN_H = 552;
+const COLUMN_W = 287;
+const COLUMN_GAP = 106;
+const COLUMN_H = 461;
 const COLUMN_STEP = COLUMN_W + COLUMN_GAP;
 const ZOOM_STEP = 0.15;
 const ZOOM_MIN = 0.6;
@@ -1063,6 +1113,8 @@ const flow = document.getElementById('flow');
 const flowport = document.getElementById('flowport');
 const pageNumLeft = document.getElementById('pageNumLeft');
 const pageNumRight = document.getElementById('pageNumRight');
+const runningLeft = document.getElementById('runningLeft');
+const runningRight = document.getElementById('runningRight');
 const count = document.getElementById('count');
 const prev = document.getElementById('prev');
 const next = document.getElementById('next');
@@ -1212,6 +1264,13 @@ function render() {
   pageNumLeft.textContent = '第 ' + first + ' 页';
   pageNumRight.textContent = '第 ' + (first + 1) + ' 页';
   pageNumRight.style.display = !single && first + 1 <= pageCount ? '' : 'none';
+  {
+    const author = document.getElementById('bookAuthor').textContent.trim();
+    const title = document.getElementById('bookTitle').textContent.trim() || '未命名作品';
+    runningLeft.textContent = author || title;
+    runningRight.textContent = title;
+    runningRight.style.display = pageNumRight.style.display;
+  }
   flow.style.transform = 'translateX(-' + spread * perView * COLUMN_STEP + 'px)';
   count.textContent = single ? String(first) : first + 1 <= pageCount ? first + '–' + (first + 1) : String(first);
   prev.disabled = spread === 0;

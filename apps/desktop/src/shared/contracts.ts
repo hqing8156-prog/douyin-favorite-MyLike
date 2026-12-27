@@ -254,6 +254,12 @@ export const commands = {
   }),
   /** Rescans a local-media drawer's original folder and refreshes its works. */
   favoriteDrawerUpdateLocal: z.object({ accountId: idSchema, drawerId: folderIdSchema }),
+  /** Imports a text work's article body from its Douyin link as a local book. */
+  importTextWork: z.object({
+    accountId: idSchema,
+    /** Douyin work link or share text pointing at a text work. */
+    link: z.string().trim().min(1).max(2000)
+  }),
   /** Removes local works from a local-media folder without any cloud request. */
   favoriteLocalMediaRemoveWorks: z.object({
     accountId: idSchema,
@@ -1129,6 +1135,8 @@ export interface FavoriteDrawer {
   importedContent?: boolean
   /** Drawer created from local folders; hides cloud-only actions such as downloads. */
   localMedia?: boolean
+  /** Local-media drawer holding text works imported from links. */
+  localBooks?: boolean
   children: FavoriteDrawerChild[]
 }
 export interface PendingFavoriteWrite {
@@ -1259,6 +1267,7 @@ export interface Outputs {
   favoriteDrawerImport: { started: true; id: string }
   favoriteDrawerImportLocal: { drawers: FavoriteDrawer[]; cancelled: boolean }
   favoriteDrawerUpdateLocal: { started: true }
+  importTextWork: { drawer: FavoriteDrawer; work: Work; added: boolean }
   favoriteLocalMediaRemoveWorks: { folderId: string; removed: number }
   localWorkDuration: null
   localWorkMedia: {

@@ -94,7 +94,7 @@ export class Store {
     try {
       this.db.exec('PRAGMA foreign_keys=ON; PRAGMA busy_timeout=5000;')
       const version = this.db.prepare('PRAGMA user_version').get() as { user_version: number }
-      if (version.user_version > 28) throw new Error('Database version is newer than this application')
+      if (version.user_version > 29) throw new Error('Database version is newer than this application')
       this.db.exec('PRAGMA journal_mode=WAL; PRAGMA synchronous=FULL;')
       if (version.user_version > 0 && version.user_version < 6) {
         this.backup('before-v6')
@@ -427,6 +427,27 @@ export class Store {
         if (!localColumns.some(({ name }) => name === 'videoPaths'))
           this.db.exec("ALTER TABLE local_works ADD COLUMN videoPaths TEXT NOT NULL DEFAULT '[]';")
         this.db.exec('PRAGMA user_version=28; COMMIT;')
+      }
+      if (version.user_version < 29) {
+        // Text works imported from a link: their article markdown stays local
+        // so the reading view never needs the signed source address again.
+        this.db.exec('BEGIN IMMEDIATE;')
+        this.db.exec(`
+          CREATE TABLE IF NOT EXISTS local_books (
+            workId TEXT PRIMARY KEY REFERENCES works(id) ON DELETE CASCADE,
+            remoteId TEXT,
+            markdown TEXT NOT NULL,
+            sourceUrl TEXT,
+            importedAt INTEGER NOT NULL
+          );
+          CREATE INDEX IF NOT EXISTS local_books_remote ON local_books(remoteId);
+        `)
+        const drawerColumns = this.db.prepare('PRAGMA table_info(favorite_drawers)').all() as {
+          name: string
+        }[]
+        if (!drawerColumns.some(({ name }) => name === 'localBooks'))
+          this.db.exec('ALTER TABLE favorite_drawers ADD COLUMN localBooks INTEGER NOT NULL DEFAULT 0;')
+        this.db.exec('PRAGMA user_version=29; COMMIT;')
       }
       // Startup recovery writes only mark interrupted work; they are
       // idempotent and re-derived on the next launch, so WAL NORMAL avoids one
@@ -832,6 +853,13 @@ export class Store {
         return this.favorites.localFolderSync(input)
       case 'localWorkCover':
         return this.favorites.localWorkCover(input)
+      case 'importTextBook':
+        return this.favorites.importTextBook(input)
+      case 'localBookMedia': {
+        const row = this.db.prepare('SELECT markdown FROM local_books WHERE workId=?').get(input.workId) as
+          { markdown: string } | undefined
+        return row ? { markdown: row.markdown } : null
+      }
       case 'favoriteLocalMediaRemoveWorks':
         return this.favorites.removeLocalMediaWorks(input)
       case 'localWorkDuration': {

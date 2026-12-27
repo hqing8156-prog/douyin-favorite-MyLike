@@ -21,7 +21,8 @@ const MIX_ID_PATTERN = /^\d{8,30}$/
 const MIX_PATH_PATTERN =
   /(?:^|\/)(?:collection|collections|mix\/detail|share\/mix\/detail|share\/collection)\/(\d{8,30})(?:\/|$)/i
 const MIX_QUERY_KEYS = ['mix_id', 'mixId', 'collection_id', 'collectionId']
-const WORK_PATH_PATTERN = /(?:^|\/)(?:video|note|share\/video|share\/note)\/(\d{8,30})(?:\/|$)/i
+const WORK_PATH_PATTERN =
+  /(?:^|\/)(?:video|note|article|share\/video|share\/note|share\/article)\/(\d{8,30})(?:\/|$)/i
 const WORK_QUERY_KEYS = ['modal_id', 'aweme_id', 'item_id']
 const SHORT_HOSTS = new Set(['v.douyin.com'])
 const MAX_REDIRECTS = 6

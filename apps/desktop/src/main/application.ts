@@ -42,7 +42,7 @@ import {
   parseCommentPage,
   parseDanmaku
 } from './douyin/parse'
-import { parseMixLink } from './douyin/mix-link'
+import { parseMixLink, resolveMixShortLink } from './douyin/mix-link'
 import { Authentication } from './authentication'
 import type { AccessTarget } from './douyin/page-state'
 import type { Operation } from './douyin/page-request'
@@ -3697,6 +3697,48 @@ export class Application {
       }
       case 'localWorkMedia':
         return this.database.call('localWorkMedia', input)
+      case 'importTextWork': {
+        // Reads a text work's article markdown from its Douyin link and keeps
+        // it locally as a book, so the reading view no longer depends on the
+        // signed source address.
+        return this.run(input.accountId, async (check) => {
+          const account = await this.identity(input.accountId, check)
+          check()
+          let parsed = parseMixLink(input.link)
+          if (parsed.kind === 'short') {
+            parsed = await resolveMixShortLink(parsed.url, systemProxyFetch)
+            check()
+          }
+          if (parsed.kind !== 'work')
+            throw new AppError(
+              'INVALID_INPUT',
+              parsed.kind === 'invalid' ? parsed.reason : '请粘贴单个抖音文字作品链接或分享文本。'
+            )
+          const workId = parsed.workId
+          const media = parseMedia(
+            await this.engine.request(input.accountId, 'detail', {
+              aweme_id: workId,
+              publish_video_strategy_type: '2',
+              pc_client_type: '1'
+            })
+          )
+          check()
+          if (media.work.id !== workId) throw new AppError('INVALID_RESPONSE', '作品详情与请求目标不一致。')
+          const markdown = (media.caption ?? '').trim()
+          if (media.work.mediaType !== 'text' || !markdown)
+            throw new AppError('INVALID_INPUT', '这个链接里没有可导入的文字作品正文。')
+          const saved = await this.database.call('importTextBook', {
+            accountId: input.accountId,
+            remoteId: account.remoteId ?? '',
+            work: media.work,
+            markdown,
+            sourceUrl: input.link
+          })
+          this.libraryRevision++
+          this.changed()
+          return saved
+        })
+      }
       case 'favoriteLocalMediaRemoveWorks': {
         await this.active(input.accountId)
         const result = await this.database.call('favoriteLocalMediaRemoveWorks', input)
@@ -4452,6 +4494,19 @@ export class Application {
           }
           await validateQueue()
           guard()
+          const localBook = await this.database.call('localBookMedia', { workId: input.workId })
+          if (localBook) {
+            const [work] = await this.database.call('worksByIds', { workIds: [input.workId] })
+            if (!work) throw new AppError('WORK_NOT_FOUND', '本地文字作品已不存在，请重新导入。')
+            guard()
+            return {
+              work: { ...work, isLive: false },
+              caption: localBook.markdown,
+              videos: [],
+              images: [],
+              music: null
+            }
+          }
           const localMedia = await this.database.call('localWorkMedia', { workId: input.workId })
           if (localMedia) {
             const [work] = await this.database.call('worksByIds', { workIds: [input.workId] })

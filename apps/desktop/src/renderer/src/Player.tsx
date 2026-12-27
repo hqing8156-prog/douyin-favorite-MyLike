@@ -1222,6 +1222,17 @@ export function Player({
       className={`player-view${queueOpen && !clean ? ' queue-visible' : ''}${clean ? ' is-clean' : ''}`}
       aria-label="播放器"
     >
+      {article && media && (
+        <ArticleView
+          key={work.id}
+          work={media.work}
+          caption={media.caption ?? ''}
+          accountId={queue.accountId}
+          openAuthor={openAuthor}
+          copyAuthor={copyAuthor}
+          onBack={back}
+        />
+      )}
       <header className="player-heading">
         <button className="quiet" aria-label="返回内容库" title="返回内容库 (Esc)" onClick={back}>
           <ArrowLeft size={18} />
@@ -1259,16 +1270,6 @@ export function Player({
                 onError={() => setCoverFailed(true)}
               />
             </>
-          )}
-          {article && media && (
-            <ArticleView
-              key={work.id}
-              work={media.work}
-              caption={media.caption ?? ''}
-              accountId={queue.accountId}
-              openAuthor={openAuthor}
-              copyAuthor={copyAuthor}
-            />
           )}
           {!media && !error && (
             <div className="stage-message">

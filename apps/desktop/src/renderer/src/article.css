@@ -1,173 +1,620 @@
-/* Reading view for text works: the article sits on a paper sheet over the
-   stage backdrop and scrolls like the web reader, while the player chrome
-   stays outside it. */
-.article-view {
+/* Reading view for text works, modelled on the folio open-book reader: a brown
+   hardcover board around pages on a paper desk, the title in a floating pill
+   on top and page/zoom/light controls in a floating pill below. Lighting
+   presets (candle, oil lamp, fireplace…) tint the desk and pages and switch
+   the chrome to translucent dark pills. The article is laid out with CSS
+   columns, one column per page, so pages fill by height; turning a spread
+   slides the column flow over by two columns. */
+.article-view.folio-view {
+  --folio-sans: 'Noto Sans SC', 'Microsoft YaHei UI', 'Microsoft YaHei', 'PingFang SC', sans-serif;
+  --folio-desk: radial-gradient(120% 110% at 50% 42%, #f7f4ed 0%, #f1ede4 55%, #e6e1d6 100%);
+  --folio-desk-a: #f7f4ed;
+  --folio-desk-b: #e6e1d6;
+  --folio-paper-hi: #fcfbf9;
+  --folio-paper-lo: #f5f4f1;
+  --folio-ink: #2b2823;
+  --folio-ink-soft: #9a9284;
+  --folio-line: #d9d5cd;
+  --folio-glow-color: transparent;
+  --folio-glow-at: 50% 0%;
+  --folio-glow-opacity: 0;
+  --folio-vignette: 0;
+  --folio-desk-brightness: 1;
+  --folio-book-brightness: 1;
+  --folio-chrome-bg: #ffffff;
+  --folio-chrome-fg: #3a332a;
+  --folio-chrome-muted: #968c7b;
+  --folio-chrome-hover: #f2ede2;
+  --folio-chrome-line: #e6dfd0;
+  --folio-chrome-shadow: 0 3px 14px rgba(80, 60, 30, 0.18);
   position: absolute;
   inset: 0;
   z-index: 2;
-  overflow-y: auto;
-  overscroll-behavior: contain;
-  scrollbar-gutter: stable;
-  background: var(--reader-bg);
-  padding: 56px 32px 88px;
+  overflow: hidden;
+  background: var(--folio-desk);
+  color: var(--folio-chrome-fg);
 }
-.article-sheet {
-  width: min(840px, 100%);
-  margin: 0 auto;
-  padding: 52px 64px 60px;
-  border: 1px solid var(--reader-sheet-line);
-  border-radius: 18px;
-  background: var(--reader-sheet);
-  box-shadow: var(--reader-sheet-shadow);
-  /* Pinch / Ctrl+wheel zoom enlarges the article text; the view keeps scrolling. */
-  zoom: var(--stage-zoom, 1);
+/* Light/ dark ink for the player's floating back button over the paper desk. */
+.player-view:has(.article-view.folio-view) .player-heading .quiet {
+  color: #3a332a;
+  background: #ffffff;
+  border-color: #0000001a;
+  box-shadow: 0 2px 10px rgba(80, 60, 30, 0.14);
+  backdrop-filter: none;
 }
-.article-head h1 {
-  margin: 0 0 16px;
-  font-size: 30px;
-  line-height: 1.35;
-  font-weight: 700;
+.player-view:has(.article-view.folio-view) .player-heading .quiet:hover:not(:disabled) {
+  background: #f7f3ea;
+}
+
+.folio-desk {
+  position: absolute;
+  inset: 0;
+}
+/* The desk backdrop is painted with the lighting preset's gradient and dimmed
+   by the brightness slider, without touching the floating chrome. */
+.folio-desk::before {
+  content: '';
+  position: absolute;
+  inset: 0;
+  background: radial-gradient(120% 110% at 50% 42%, var(--folio-desk-a), var(--folio-desk-b));
+  filter: brightness(var(--folio-desk-brightness, 1));
+  pointer-events: none;
+}
+/* Warm glow and vignette of the chosen lamp, above the book and below the chrome. */
+.folio-light {
+  position: absolute;
+  inset: 0;
+  z-index: 5;
+  pointer-events: none;
+  opacity: var(--folio-glow-opacity, 0);
+  background:
+    radial-gradient(
+      120% 100% at var(--folio-glow-at, 50% 40%),
+      transparent 42%,
+      rgba(0, 0, 0, var(--folio-vignette, 0)) 100%
+    ),
+    radial-gradient(
+      56% 52% at var(--folio-glow-at, 50% 40%),
+      var(--folio-glow-color, transparent) 0%,
+      transparent 74%
+    );
+  mix-blend-mode: soft-light;
+}
+
+/* ===== Floating chrome ===== */
+.folio-head {
+  position: absolute;
+  top: 14px;
+  left: 50%;
+  z-index: 6;
+  display: flex;
+  align-items: baseline;
+  gap: 10px;
+  max-width: min(72%, 640px);
+  padding: 8px 22px;
+  border-radius: 999px;
+  background: var(--folio-chrome-bg);
+  box-shadow:
+    var(--folio-chrome-shadow),
+    0 0 0 1px rgba(110, 85, 50, 0.06);
+  transform: translateX(-50%);
+}
+.folio-head h1 {
+  /* The global h1 is a flex row (for page headers); the pill title is plain text. */
+  display: block;
+  min-width: 0;
+  margin: 0;
+  overflow: hidden;
+  font-size: 15px;
+  font-weight: 600;
+  line-height: 1.4;
   letter-spacing: 0.01em;
-  color: var(--player-text);
-  overflow-wrap: anywhere;
+  color: var(--folio-chrome-fg);
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
-.article-meta {
+.folio-meta {
+  display: flex;
+  flex: none;
+  align-items: baseline;
+  gap: 8px;
+  font-size: 11.5px;
+  color: var(--folio-chrome-muted);
+  white-space: nowrap;
+}
+.folio-meta .article-author {
+  color: var(--folio-chrome-fg);
+}
+
+.folio-toolbar {
+  position: absolute;
+  bottom: 14px;
+  left: 50%;
+  z-index: 6;
+  display: flex;
+  flex-direction: row;
+  align-items: center;
+  gap: 2px;
+  padding: 6px 10px;
+  border-radius: 999px;
+  background: var(--folio-chrome-bg);
+  box-shadow:
+    var(--folio-chrome-shadow),
+    0 0 0 1px rgba(110, 85, 50, 0.06);
+  transform: translateX(-50%);
+}
+.folio-toolbar button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 34px;
+  height: 34px;
+  padding: 0;
+  border: 0;
+  border-radius: 50%;
+  background: transparent;
+  color: var(--folio-chrome-fg);
+  font-size: 13px;
+  cursor: pointer;
+}
+.folio-toolbar button:hover:not(:disabled) {
+  background: var(--folio-chrome-hover);
+}
+.folio-toolbar button:disabled {
+  opacity: 0.3;
+  cursor: default;
+}
+.folio-toolbar .folio-zoom-value {
+  width: auto;
+  min-width: 52px;
+  padding: 0 8px;
+  border-radius: 999px;
+  font-size: 12.5px;
+  font-variant-numeric: tabular-nums;
+}
+.folio-toolbar .folio-light-toggle.is-active {
+  background: var(--folio-chrome-hover);
+}
+.folio-count {
+  min-width: 52px;
+  padding: 0 4px;
+  font-size: 14px;
+  font-variant-numeric: tabular-nums;
+  color: var(--folio-chrome-fg);
+  text-align: center;
+}
+.folio-divider {
+  width: 1px;
+  height: 20px;
+  margin: 0 6px;
+  background: var(--folio-chrome-line);
+}
+
+/* ===== Lighting panel ===== */
+.folio-panel {
+  position: absolute;
+  right: 20px;
+  bottom: 72px;
+  z-index: 8;
+  width: 300px;
+  padding: 14px;
+  border-radius: 18px;
+  background: #26262b;
+  box-shadow:
+    0 18px 48px rgba(0, 0, 0, 0.45),
+    0 0 0 1px #ffffff14;
+  color: #f3f3f6;
+  font-family: var(--folio-sans);
+  font-size: 12px;
+}
+.folio-panel-title {
   display: flex;
   align-items: center;
-  flex-wrap: wrap;
-  gap: 4px 12px;
-  padding-bottom: 20px;
-  margin-bottom: 30px;
-  border-bottom: 1px solid var(--player-line);
-  font-size: 14px;
-  color: var(--player-muted);
+  justify-content: space-between;
+  margin: 0 2px 10px;
+  font-size: 12.5px;
+  color: #d9d9e0;
 }
-.article-author {
-  color: var(--player-text);
+.folio-panel-title button {
+  padding: 2px 4px;
+  border: 0;
+  background: transparent;
+  color: #9a9aa6;
+  font-size: 11.5px;
+  cursor: pointer;
 }
-.article-body {
-  font-size: 16.5px;
-  line-height: 1.9;
-  letter-spacing: 0.01em;
-  color: var(--player-text);
+.folio-panel-title button:hover {
+  color: #f3f3f6;
 }
-.article-body p {
-  margin: 0 0 1.15em;
+.folio-scenes {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 8px;
+}
+.folio-scene {
+  position: relative;
+  height: 58px;
+  padding: 0;
+  overflow: hidden;
+  border: 2px solid transparent;
+  border-radius: 10px;
+  background: linear-gradient(160deg, var(--scene-a), var(--scene-b));
+  cursor: pointer;
+}
+.folio-scene::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  background: radial-gradient(70% 70% at var(--scene-at), var(--scene-glow), transparent 72%);
+}
+.folio-scene span {
+  position: absolute;
+  bottom: 4px;
+  left: 6px;
+  z-index: 1;
+  color: #ffffff;
+  font-size: 10.5px;
+  text-shadow: 0 1px 3px #00000099;
+}
+.folio-scene.is-active {
+  border-color: #ffffff;
+}
+.folio-sliders {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  margin: 12px 2px 4px;
+}
+.folio-slider {
+  display: grid;
+  grid-template-columns: 34px 1fr 28px;
+  align-items: center;
+  gap: 8px;
+  color: #c9c9d2;
+  font-size: 11px;
+}
+.folio-slider input[type='range'] {
+  width: 100%;
+  min-width: 0;
+  margin: 0;
+  accent-color: #ffb45e;
+}
+.folio-slider output {
+  font-variant-numeric: tabular-nums;
+  text-align: right;
+}
+.folio-papers {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin: 10px 2px 2px;
+  color: #c9c9d2;
+  font-size: 11px;
+}
+.folio-paper-dot {
+  width: 22px;
+  height: 22px;
+  padding: 0;
+  border: 2px solid transparent;
+  border-radius: 50%;
+  box-shadow: inset 0 0 0 1px #00000033;
+  cursor: pointer;
+}
+.folio-paper-dot.is-active {
+  border-color: #ffffff;
+}
+
+/* ===== The book ===== */
+.folio-stage {
+  position: absolute;
+  inset: 0;
+  z-index: 1;
+  display: flex;
+  padding: 66px 24px 78px;
+  overflow: auto;
+}
+.folio-mount {
+  position: relative;
+  flex: none;
+  box-sizing: border-box;
+  margin: auto;
+}
+.folio-book {
+  position: relative;
+  width: 812px;
+  height: 600px;
+  cursor: pointer;
+  filter: brightness(var(--folio-book-brightness, 1));
+  transform-origin: 0 0;
+  user-select: none;
+}
+
+/* Brown hardcover board, a little larger than the paper block. */
+.folio-board {
+  position: absolute;
+  inset: -14px;
+  z-index: 0;
+  border-radius: 16px;
+  background: linear-gradient(180deg, #83563d 0%, #774e36 10%, #744b34 55%, #66402c 100%);
+  box-shadow:
+    0 14px 30px rgba(80, 52, 28, 0.32),
+    0 2px 6px rgba(80, 52, 28, 0.25),
+    inset 0 1px 0 rgba(255, 232, 205, 0.32),
+    inset 0 -1px 0 rgba(40, 22, 10, 0.28);
+}
+/* Thin cream pastedown between the board and the pages. */
+.folio-board::after {
+  content: '';
+  position: absolute;
+  inset: 3px;
+  border-radius: 13px;
+  box-shadow: inset 0 0 0 2px #efe9dc;
+  pointer-events: none;
+}
+
+.folio-paper {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  z-index: 2;
+  width: 390px;
+  background: linear-gradient(180deg, var(--folio-paper-hi), var(--folio-paper-lo));
+  box-shadow: inset 0 0 0 1px rgba(0, 0, 0, 0.03);
+}
+.folio-paper-left {
+  left: 8px;
+  border-radius: 6px 1px 1px 6px;
+  box-shadow:
+    inset -10px 0 14px -12px rgba(90, 68, 40, 0.28),
+    inset 0 0 0 1px rgba(0, 0, 0, 0.03);
+}
+.folio-paper-right {
+  right: 8px;
+  border-radius: 1px 6px 6px 1px;
+  box-shadow:
+    inset 10px 0 14px -12px rgba(90, 68, 40, 0.28),
+    inset 0 0 0 1px rgba(0, 0, 0, 0.03);
+}
+.folio-page-num {
+  position: absolute;
+  right: 0;
+  bottom: 9px;
+  left: 0;
+  font-family: var(--folio-sans);
+  font-size: 9px;
+  letter-spacing: 0.06em;
+  color: var(--folio-ink-soft);
+  text-align: center;
+}
+
+/* Gutter between the pages: a slim paper channel with a fine centre rule;
+   the board peeks through above and below it. */
+.folio-spine {
+  position: absolute;
+  top: 4px;
+  bottom: 4px;
+  left: 50%;
+  z-index: 4;
+  width: 16px;
+  border-radius: 2px;
+  background: linear-gradient(90deg, #e9e6e0 0%, #f6f5f3 30%, #eceae5 50%, #f6f5f3 70%, #e9e6e0 100%);
+  box-shadow: inset 0 0 0 1px rgba(0, 0, 0, 0.03);
+  transform: translateX(-50%);
+}
+.folio-spine::after {
+  content: '';
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: 50%;
+  width: 1px;
+  background: var(--folio-line);
+}
+
+/* Window onto the column flow: two pages of text area plus the spine gap. */
+.folio-flowport {
+  position: absolute;
+  top: 22px;
+  left: 22px;
+  z-index: 3;
+  width: 768px;
+  height: 552px;
+  overflow: hidden;
+}
+
+/* Dense folio-style text: about 36 characters per line, ~35 lines per page. */
+.folio-flow {
+  width: 362px;
+  height: 552px;
+  column-width: 362px;
+  column-gap: 44px;
+  column-fill: auto;
+  color: var(--folio-ink);
+  font-family: var(--folio-sans);
+  font-size: 10px;
+  line-height: 1.55;
+  letter-spacing: 0;
+  cursor: text;
+  user-select: text;
+  transition: transform 0.5s cubic-bezier(0.3, 0.1, 0.2, 1);
+}
+@media (prefers-reduced-motion: reduce) {
+  .folio-flow {
+    transition: none;
+  }
+}
+
+/* ===== Article typography inside the column flow ===== */
+.folio-flow p {
+  margin: 0 0 0.45em;
   white-space: pre-wrap;
   overflow-wrap: anywhere;
+  orphans: 2;
+  widows: 2;
 }
-.article-heading {
-  margin: 1.9em 0 0.75em;
-  line-height: 1.4;
+.folio-flow p:last-child {
+  margin-bottom: 0;
+}
+.folio-flow h2,
+.folio-flow h3,
+.folio-flow h4,
+.folio-flow h5,
+.folio-flow h6 {
+  line-height: 1.35;
   font-weight: 700;
-  color: var(--player-text);
+  color: var(--folio-ink);
+  break-after: avoid;
 }
-.article-body h2 {
-  font-size: 22px;
+.folio-flow h2 {
+  margin: 0.85em 0 0.35em;
+  font-size: 13.5px;
 }
-.article-body h3 {
-  font-size: 19.5px;
+.folio-flow h3 {
+  margin: 0.8em 0 0.3em;
+  font-size: 12px;
 }
-.article-body h4,
-.article-body h5,
-.article-body h6 {
-  font-size: 17px;
+.folio-flow h4,
+.folio-flow h5,
+.folio-flow h6 {
+  margin: 0.75em 0 0.25em;
+  font-size: 10.5px;
 }
-.article-body strong {
+.folio-flow h2:first-child,
+.folio-flow h3:first-child,
+.folio-flow h4:first-child {
+  margin-top: 0;
+}
+.folio-flow strong {
   font-weight: 600;
-  color: var(--player-text);
 }
-.article-body em {
+.folio-flow em {
   font-style: italic;
 }
-.article-body code {
-  padding: 0.1em 0.35em;
-  border-radius: 4px;
-  background: var(--player-hover);
-  font-size: 0.92em;
+.folio-flow code {
+  padding: 0.05em 0.3em;
+  border-radius: 3px;
+  background: rgba(120, 100, 60, 0.1);
+  font-size: 0.94em;
+  overflow-wrap: anywhere;
 }
-.article-body pre {
-  margin: 0 0 1.2em;
-  padding: 14px 16px;
-  border: 1px solid var(--player-line);
-  border-radius: 10px;
-  background: var(--player-hover);
-  overflow-x: auto;
+.folio-flow pre {
+  margin: 0 0 0.6em;
+  padding: 8px 10px;
+  border: 1px solid rgba(120, 100, 60, 0.2);
+  border-radius: 6px;
+  background: rgba(120, 100, 60, 0.06);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  break-inside: avoid;
+  font-size: 0.9em;
+  line-height: 1.55;
 }
-.article-body pre code {
+.folio-flow pre code {
   padding: 0;
   background: none;
+  overflow-wrap: inherit;
 }
-.article-body blockquote {
-  margin: 0 0 1.2em;
-  padding: 0.2em 0 0.2em 1em;
-  border-left: 3px solid #fe2c5580;
-  color: var(--player-muted);
+.folio-flow blockquote {
+  margin: 0 0 0.6em;
+  padding: 0.05em 0 0.05em 0.8em;
+  border-left: 2px solid #c9b79a;
+  color: #6f6754;
+  break-inside: avoid;
 }
-.article-body ul,
-.article-body ol {
-  margin: 0 0 1.2em;
-  padding-left: 1.6em;
+.folio-flow ul,
+.folio-flow ol {
+  margin: 0 0 0.6em;
+  padding-left: 1.4em;
 }
-.article-body li {
-  margin: 0.35em 0;
+.folio-flow li {
+  margin: 0.15em 0;
+  overflow-wrap: anywhere;
 }
-.article-body li::marker {
-  color: var(--player-muted);
+.folio-flow li::marker {
+  color: var(--folio-ink-soft);
 }
-.article-body hr {
-  margin: 2em 0;
+.folio-flow hr {
+  margin: 0.9em 0;
   border: 0;
-  border-top: 1px solid var(--player-line);
+  border-top: 1px solid rgba(120, 100, 60, 0.2);
 }
-.article-image {
-  margin: 0 0 1.4em;
+.folio-flow .article-image {
+  margin: 0 0 0.6em;
+  break-inside: avoid;
 }
-.article-image img,
-.article-inline-image img {
+.folio-flow .article-image img,
+.folio-flow .article-inline-image img {
   display: block;
   width: 100%;
   height: auto;
-  border-radius: 10px;
-  background: var(--player-surface2);
+  max-width: 100%;
+  max-height: 400px;
+  margin: 0 auto;
+  border-radius: 4px;
+  background: #f0ede6;
+  object-fit: contain;
 }
-.article-inline-image {
+.folio-flow .article-inline-image {
   display: block;
-  margin: 0.4em 0 1.2em;
+  margin: 0.25em 0 0.55em;
+  break-inside: avoid;
 }
-.article-image-fallback {
-  margin: 0 0 1.4em;
-  padding: 40px 16px;
-  border: 1px dashed var(--player-line);
-  border-radius: 10px;
-  font-size: 14px;
-  color: var(--player-subtle);
+.folio-flow .article-image-fallback {
+  margin: 0 0 0.6em;
+  padding: 20px 10px;
+  border: 1px dashed #d8d0c0;
+  border-radius: 6px;
+  font-size: 11px;
+  color: var(--folio-ink-soft);
   text-align: center;
+  break-inside: avoid;
 }
-.article-image-fallback.inline {
-  display: block;
-  margin: 0.4em 0 1.2em;
-  padding: 24px 16px;
+.folio-flow .article-image-fallback.inline {
+  padding: 14px 10px;
 }
-.article-link {
-  color: #8ab4ff;
+.folio-flow .article-link {
+  color: #3f5f8f;
   text-decoration: underline dotted;
 }
-.article-empty {
-  color: var(--player-muted);
+.folio-flow .article-empty {
+  color: var(--folio-ink-soft);
 }
+
+/* ===== Single-page fallback for narrow stages ===== */
+.folio-book.is-single {
+  width: 406px;
+}
+.folio-book.is-single .folio-paper-right,
+.folio-book.is-single .folio-spine {
+  display: none;
+}
+.folio-book.is-single .folio-paper-left {
+  border-radius: 6px 8px 8px 6px;
+  box-shadow:
+    inset -10px 0 14px -12px rgba(90, 68, 40, 0.2),
+    inset 0 0 0 1px rgba(0, 0, 0, 0.03);
+}
+.folio-book.is-single .folio-flowport {
+  width: 362px;
+}
+
 @media (max-width: 720px) {
-  .article-view {
-    padding: 28px 12px 80px;
+  .folio-stage {
+    padding: 58px 10px 72px;
   }
-  .article-sheet {
-    padding: 30px 22px 36px;
-    border-radius: 14px;
+  .folio-head {
+    max-width: 86%;
+    padding: 7px 16px;
   }
-  .article-head h1 {
-    font-size: 24px;
+  .folio-head h1 {
+    font-size: 14px;
   }
-  .article-body {
-    font-size: 15.5px;
+  .folio-meta {
+    display: none;
+  }
+  .folio-panel {
+    right: 10px;
+    bottom: 68px;
+    width: min(300px, calc(100vw - 20px));
   }
 }

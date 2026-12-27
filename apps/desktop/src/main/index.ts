@@ -43,6 +43,7 @@ import type {
 } from '../shared/contracts'
 import { Database } from './storage/client'
 import { DouyinEngine } from './douyin/engine'
+import { normaliseArticleCaption, unescapeArticleMarkdown } from './article-export'
 import { safeMediaUrl } from './douyin/parse'
 import { mediaUrlExpired } from '../shared/media-url'
 import { Application } from './application'
@@ -810,21 +811,28 @@ async function bootstrap(): Promise<void> {
       }
     }
 
-    if (!input.caption.trim() && !input.images.length)
+    // 抖音文字作品的换行写成字面量 `<br/>`，markdown 转义（如 `\*`）也原样
+    // 留在 caption 里；导出前把 `<br>` 还原成换行，避免 PDF 里出现标签文字。
+    const caption = normaliseArticleCaption(input.caption)
+    if (!caption.trim() && !input.images.length)
       throw new AppError('MEDIA_DOWNLOAD_FAILED', '文字作品没有可导出的正文或图片。')
-    const markdownImages = [...input.caption.matchAll(/!\[[^\]]*\]\(([^)\s]+)(?:\s+"[^"]*")?\)/g)]
+    const markdownImages = [...caption.matchAll(/!\[[^\]]*\]\(([^)\s]+)(?:\s+"[^"]*")?\)/g)]
       .map((match) => match[1]!)
       .filter((url) => safeMediaUrl(url) !== null)
     if (markdownImages.length > 100)
       throw new AppError('MEDIA_DOWNLOAD_FAILED', '正文图片超过 100 张，无法生成 PDF。')
     const imageUrls = [...new Set([...input.images.map((image) => image.url), ...markdownImages])]
+    // 进度项 = 正文图片 + 加载页面 + 等字体与图片解码 + 打印 + 保存文件，
+    // 每进入下一步都上报一次，进度环跟着真实步骤走。
+    const pdfStages = imageUrls.length + 4
+    emit({ current: 1, total: pdfStages, receivedBytes: 0, totalBytes: null })
     const embeddedImages = new Map<string, { bytes: Buffer; type: string }>()
     let totalImageBytes = 0
     for (const [index, url] of imageUrls.entries()) {
       const image = await getImage(url, (receivedBytes, totalBytes) =>
         emit({
           current: index + 1,
-          total: imageUrls.length,
+          total: pdfStages,
           receivedBytes,
           totalBytes
         })
@@ -839,6 +847,7 @@ async function bootstrap(): Promise<void> {
         /[&<>"']/g,
         (character) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[character]!
       )
+    const renderText = (value: string) => escapeHtml(unescapeArticleMarkdown(value))
     let renderedImageBytes = 0
     const renderLine = (line: string) => {
       const pattern = /!\[([^\]]*)\]\(([^)\s]+)(?:\s+"[^"]*")?\)/g
@@ -846,18 +855,18 @@ async function bootstrap(): Promise<void> {
         offset = 0
       for (const match of line.matchAll(pattern)) {
         const index = match.index!
-        result += escapeHtml(line.slice(offset, index))
+        result += renderText(line.slice(offset, index))
         const url = match[2]!,
           image = embeddedImages.get(url)
         if (image && renderedImageBytes + image.bytes.length <= 40_000_000) {
           renderedImageBytes += image.bytes.length
-          result += `<img alt="${escapeHtml(match[1] ?? '')}" src="data:${image.type};base64,${image.bytes.toString('base64')}">`
-        } else result += escapeHtml(match[1] ?? '')
+          result += `<img alt="${renderText(match[1] ?? '')}" src="data:${image.type};base64,${image.bytes.toString('base64')}">`
+        } else result += renderText(match[1] ?? '')
         offset = index + match[0].length
       }
-      return result + escapeHtml(line.slice(offset))
+      return result + renderText(line.slice(offset))
     }
-    const body = input.caption
+    const body = caption
       .split('\n')
       .map((line) => {
         if (!line.trim()) return ''
@@ -890,6 +899,7 @@ async function bootstrap(): Promise<void> {
       <div class="meta">${escapeHtml(input.author)}${input.author && date ? ' · ' : ''}${escapeHtml(date)}</div>
       ${body}${extraImages}</body></html>`
     const temporaryDirectory = await mkdtemp(join(tmpdir(), 'mylike-article-pdf-'))
+    emit({ current: imageUrls.length + 1, total: pdfStages, receivedBytes: 0, totalBytes: null })
     const htmlFile = join(temporaryDirectory, 'article.html')
     let pdfWindow: BrowserWindow | null = null
     let pdf: Buffer
@@ -902,9 +912,11 @@ async function bootstrap(): Promise<void> {
       })
       await writeFile(htmlFile, html)
       await pdfWindow.loadURL(pathToFileURL(htmlFile).toString())
+      emit({ current: imageUrls.length + 2, total: pdfStages, receivedBytes: 0, totalBytes: null })
       await pdfWindow.webContents.executeJavaScript(
         'Promise.all([document.fonts.ready, ...Array.from(document.images, image => image.decode().catch(() => undefined))])'
       )
+      emit({ current: imageUrls.length + 3, total: pdfStages, receivedBytes: 0, totalBytes: null })
       pdf = await pdfWindow.webContents.printToPDF({
         pageSize: 'A4',
         printBackground: true,
@@ -915,6 +927,7 @@ async function bootstrap(): Promise<void> {
       await rm(temporaryDirectory, { recursive: true, force: true })
     }
     if (control?.controller.signal.aborted) throw downloadCancelled()
+    emit({ current: imageUrls.length + 4, total: pdfStages, receivedBytes: 0, totalBytes: null })
     for (let suffix = 0; suffix < 10_000; suffix++) {
       const fileName = `${stem}${suffix ? ` (${suffix})` : ''}.pdf`
       const file = join(directory, fileName)
@@ -928,6 +941,7 @@ async function bootstrap(): Promise<void> {
       try {
         await handle.writeFile(pdf)
         await handle.close()
+        emit({ current: pdfStages, total: pdfStages, receivedBytes: 1, totalBytes: 1 })
         return { fileNames: [fileName] }
       } catch (error) {
         await handle.close().catch(() => {})

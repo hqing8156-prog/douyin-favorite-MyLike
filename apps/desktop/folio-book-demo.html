@@ -46,17 +46,17 @@ body {
   -webkit-font-smoothing: antialiased;
   transition: background 0.2s;
 }
-.demo-shell { max-width: 1240px; margin: 0 auto; padding: 34px 24px 70px; }
+.demo-shell { max-width: 1240px; margin: 0 auto; padding: 22px 24px 60px; }
 .demo-head {
   display: flex;
   align-items: flex-end;
   justify-content: space-between;
   gap: 16px;
-  margin-bottom: 20px;
+  margin-bottom: 14px;
   flex-wrap: wrap;
 }
-.demo-head h1 { margin: 0 0 6px; font-size: 22px; font-weight: 700; }
-.demo-head p { margin: 0; max-width: 760px; font-size: 13.5px; line-height: 1.7; color: var(--muted); }
+.demo-head h1 { margin: 0 0 4px; font-size: 20px; font-weight: 700; }
+.demo-head p { margin: 0; max-width: 860px; font-size: 12.5px; line-height: 1.6; color: var(--muted); }
 .demo-actions { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
 .demo-tag { font-size: 12px; color: var(--muted); letter-spacing: 0.14em; text-transform: uppercase; margin: 0 0 12px; }
 .demo-btn {
@@ -100,7 +100,7 @@ body {
 }
 .player-top .title { color: var(--player-text); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 /* The app view fills the stage; in this page it sits inside the demo player card. */
-.player .article-view.folio-view { position: relative; inset: auto; height: clamp(620px, 90vh, 980px); }
+.player .article-view.folio-view { position: relative; inset: auto; height: clamp(680px, 86vh, 920px); }
 .player-bottom {
   display: flex;
   align-items: center;
@@ -1246,6 +1246,7 @@ function fit() {
   fitScale = Math.min(width / (single ? SINGLE_OUTER_W : OUTER_W), height / OUTER_H);
   applyLayout();
   render();
+  measure();
 }
 function changeZoom(next) {
   zoom = Math.min(ZOOM_MAX, Math.max(ZOOM_MIN, Math.round(next * 100) / 100));
@@ -1269,9 +1270,12 @@ function loadWork(text, title, author, date) {
   spread = 0;
   pageCount = 1;
   render();
+  measure();
+  fit();
   requestAnimationFrame(() => {
     measure();
     fit();
+    requestAnimationFrame(measure);
   });
 }
 document.getElementById('importFile').addEventListener('change', async (event) => {
@@ -1383,10 +1387,14 @@ document.getElementById('themeToggle').addEventListener('click', (event) => {
 
 flow.innerHTML = textToHtml(FULL_TEXT);
 applyLighting();
+measure();
 fit();
 new ResizeObserver(fit).observe(stage);
-measure();
-requestAnimationFrame(measure);
+requestAnimationFrame(() => {
+  measure();
+  fit();
+  requestAnimationFrame(measure);
+});
 if (document.fonts) document.fonts.ready.then(() => requestAnimationFrame(measure));
 </script>
 </body>

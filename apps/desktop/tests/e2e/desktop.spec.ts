@@ -3739,10 +3739,10 @@ test('opens text works as a double-page book without playback chrome', async ({}
       columnBottoms: [...columnBottoms.values()]
     }
   })
-  expect(columns.columnWidth).toBe(316)
+  expect(columns.columnWidth).toBe(362)
   expect(columns.columnFill).toBe('auto')
-  expect(columns.gap).toBe(96)
-  expect(Math.abs(columns.height - 520)).toBeLessThan(1)
+  expect(columns.gap).toBe(44)
+  expect(Math.abs(columns.height - 552)).toBeLessThan(1)
   // Every full text page is filled to the bottom instead of being cut at a
   // character count.
   expect(columns.columnBottoms.filter((bottom) => bottom > columns.height - 90).length).toBeGreaterThan(1)
@@ -3759,7 +3759,7 @@ test('opens text works as a double-page book without playback chrome', async ({}
         .locator('.folio-flow')
         .evaluate((node) => Math.round(new DOMMatrixReadOnly(getComputedStyle(node).transform).m41))
     )
-    .toBe(-824)
+    .toBe(-812)
   // Arrow keys turn pages instead of seeking the player, and never change the
   // queue work.
   await page.keyboard.press('ArrowRight')
@@ -3788,6 +3788,40 @@ test('opens text works as a double-page book without playback chrome', async ({}
   await expect
     .poll(async () => (await article.locator('.folio-book').boundingBox())!.width)
     .toBeCloseTo(beforeZoom, 0)
+  // 灯光面板：切换场景后桌面与胶囊 chrome 变暗，恢复默认回到日光。
+  await article.getByRole('button', { name: '灯光', exact: true }).click()
+  const lightPanel = article.getByRole('dialog', { name: '灯光设置' })
+  await expect(lightPanel).toBeVisible()
+  const desk = article.locator('.folio-desk')
+  const chromeBg = () =>
+    desk.evaluate((node) => getComputedStyle(node).getPropertyValue('--folio-chrome-bg').trim())
+  await expect(lightPanel.getByRole('button', { name: '日光', exact: true })).toHaveAttribute(
+    'aria-pressed',
+    'true'
+  )
+  await expect.poll(chromeBg).toBe('#ffffff')
+  await lightPanel.getByRole('button', { name: '烛光', exact: true }).click()
+  await expect(lightPanel.getByRole('button', { name: '烛光', exact: true })).toHaveAttribute(
+    'aria-pressed',
+    'true'
+  )
+  await expect.poll(chromeBg).toBe('rgba(24, 22, 20, 0.62)')
+  await expect
+    .poll(() =>
+      desk.evaluate((node) => getComputedStyle(node).getPropertyValue('--folio-glow-opacity').trim())
+    )
+    .toBe('0.6')
+  await lightPanel.getByLabel('米纸').click()
+  await expect(lightPanel.getByLabel('米纸')).toHaveAttribute('aria-pressed', 'true')
+  await lightPanel.getByRole('button', { name: '恢复默认', exact: true }).click()
+  await expect(lightPanel.getByRole('button', { name: '日光', exact: true })).toHaveAttribute(
+    'aria-pressed',
+    'true'
+  )
+  await expect(lightPanel.getByLabel('白纸')).toHaveAttribute('aria-pressed', 'true')
+  await expect.poll(chromeBg).toBe('#ffffff')
+  await article.getByRole('button', { name: '灯光', exact: true }).click()
+  await expect(lightPanel).toHaveCount(0)
   await screenshot(info.outputPath('article-view.png'))
   // Narrow windows fall back to one page at a time.
   await app.evaluate(({ BrowserWindow }) => {
@@ -3808,7 +3842,7 @@ test('opens text works as a double-page book without playback chrome', async ({}
         .locator('.folio-flow')
         .evaluate((node) => Math.round(new DOMMatrixReadOnly(getComputedStyle(node).transform).m41))
     )
-    .toBe(-412)
+    .toBe(-406)
   await screenshot(info.outputPath('article-view-single.png'))
 })
 

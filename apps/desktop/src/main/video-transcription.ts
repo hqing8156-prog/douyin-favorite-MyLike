@@ -4,6 +4,8 @@ import { cpus, tmpdir } from 'node:os'
 import { dirname, join, sep } from 'node:path'
 import { Readable } from 'node:stream'
 import { promisify } from 'node:util'
+import v8 from 'node:v8'
+import vm from 'node:vm'
 import type { OfflineRecognizer } from 'sherpa-onnx-node'
 import type Tesseract from 'tesseract.js'
 import { mediaUrlExpired, safeMediaUrl } from '../shared/media-url'
@@ -35,6 +37,26 @@ import { subtitleOcrModelOptions, type SubtitleOcrReading } from './subtitle-ocr
 
 const TRANSCRIPTION_TIMEOUT_MS = 30 * 60_000
 const TRANSCRIPTION_CACHE_VERSION = 'subtitle-ocr-sensevoice-v13'
+/** After the last transcription the models stay loaded this long, then their memory is freed. */
+const MODEL_IDLE_RELEASE_MS = 60_000
+/** Runs V8's collector on demand so native model sessions (freed only when their JS wrapper is collected) go back to the OS now. */
+let gcRunner: (() => void) | null | undefined
+function collectGarbage(): void {
+  if (gcRunner === undefined) {
+    try {
+      v8.setFlagsFromString('--expose_gc')
+      const gc = vm.runInNewContext('gc') as unknown
+      gcRunner = typeof gc === 'function' ? (gc as () => void) : null
+    } catch {
+      gcRunner = null
+    }
+  }
+  try {
+    gcRunner?.()
+  } catch {
+    // (collecting is best effort)
+  }
+}
 // Transcription libraries are only needed when a transcription starts; loading
 // them lazily keeps them out of the main-process startup path.
 type SharpFactory = typeof import('sharp')
@@ -149,11 +171,52 @@ export class VideoTranscriber {
   // resumes after the last completed chunk instead of transcribing from zero.
   private readonly partials = new Map<string, TranscriptionCheckpoint>()
   private readonly inflight = new Map<string, Promise<TranscriptionResult>>()
+  /** Idle timer: when it fires with nothing running, the OCR/SenseVoice models are released. */
+  private releaseTimer: ReturnType<typeof setTimeout> | null = null
 
   constructor(
     private readonly onProgress: (progress: TranscriptionProgress) => void = () => {},
     private readonly onDiagnostic: (message: string) => void = () => {}
   ) {}
+
+  /**
+   * Frees the transcription models (SenseVoice, PaddleOCR worker threads,
+   * Tesseract, the PaddleOCR fallback) from memory. Everything is loaded again
+   * on demand by the next transcription. Called once the transcriber has been
+   * idle for {@link MODEL_IDLE_RELEASE_MS}.
+   */
+  releaseModels(): void {
+    if (this.releaseTimer) clearTimeout(this.releaseTimer)
+    this.releaseTimer = null
+    const pool = this.subtitleOcrPool
+    this.subtitleOcrPool = null
+    pool?.dispose()
+    const tesseract = this.subtitleOcr
+    this.subtitleOcr = null
+    if (tesseract) void tesseract.then((worker) => worker.terminate()).catch(() => undefined)
+    // These hold native sessions that V8 only frees when their wrapper is
+    // collected: dropping the references and collecting right away returns the
+    // memory to the system instead of waiting for heap pressure.
+    this.gutenOcr = null
+    this.recognizer = null
+    collectGarbage()
+  }
+
+  private cancelRelease(): void {
+    if (this.releaseTimer) clearTimeout(this.releaseTimer)
+    this.releaseTimer = null
+  }
+
+  /** Starts the idle countdown once nothing is running or queued. */
+  private scheduleReleaseIfIdle(): void {
+    if (this.releaseTimer || this.inflight.size || this.attempts.size) return
+    this.releaseTimer = setTimeout(() => {
+      this.releaseTimer = null
+      if (this.inflight.size || this.attempts.size) return
+      this.releaseModels()
+    }, MODEL_IDLE_RELEASE_MS)
+    this.releaseTimer.unref?.()
+  }
 
   transcribe(
     accountId: string,
@@ -175,6 +238,8 @@ export class VideoTranscriber {
     const active = this.inflight.get(key)
     if (active) return active
 
+    // A new request needs the models again: stop a pending idle release.
+    this.cancelRelease()
     for (const attempt of this.attempts) attempt.abort()
     const controller = new AbortController()
     this.attempts.add(controller)
@@ -236,16 +301,13 @@ export class VideoTranscriber {
       totalChunks: 0,
       text: resume?.text ?? ''
     })
-    void task.then(
-      () => {
-        this.attempts.delete(controller)
-        if (this.inflight.get(key) === task) this.inflight.delete(key)
-      },
-      () => {
-        this.attempts.delete(controller)
-        if (this.inflight.get(key) === task) this.inflight.delete(key)
-      }
-    )
+    const settle = () => {
+      this.attempts.delete(controller)
+      if (this.inflight.get(key) === task) this.inflight.delete(key)
+      // Nothing is running any more: free the models once the idle window passes.
+      this.scheduleReleaseIfIdle()
+    }
+    void task.then(settle, settle)
     return task
   }
 

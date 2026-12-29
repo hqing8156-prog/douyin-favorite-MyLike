@@ -1360,6 +1360,9 @@ test('organizes favorite folders into cabinets with drawers, folder links and me
   await expect(drawerCard).toContainText('0 个收藏夹 · 共 1 条')
   await drawerCard.click()
   await expect(page.getByRole('heading', { name: '核心', exact: true })).toBeVisible()
+  // A drawer holding only videos does not offer the 图集 / 文字 filters.
+  await expect(page.getByRole('button', { name: '图集', exact: true })).toHaveCount(0)
+  await expect(page.getByRole('button', { name: '文字', exact: true })).toHaveCount(0)
   expect(
     await page.evaluate(() => {
       const header = document.querySelector('.page-header')!

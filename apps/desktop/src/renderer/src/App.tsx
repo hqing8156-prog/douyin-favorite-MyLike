@@ -192,7 +192,8 @@ export function App() {
     revision,
     setError,
     undefined,
-    libraryMode
+    libraryMode,
+    'likes'
   )
   const favoritesLibrary = useLibrary(
     accountId,
@@ -200,7 +201,8 @@ export function App() {
     revision,
     setError,
     { source: 'favorites', folderId },
-    libraryMode
+    libraryMode,
+    'favorites'
   )
   const favoriteFolders = useFavoriteFolders(accountId, revision, setError)
   useEffect(

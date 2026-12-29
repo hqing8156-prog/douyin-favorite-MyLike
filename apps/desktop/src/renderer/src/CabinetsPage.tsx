@@ -1256,7 +1256,50 @@ function DrawerWorkGrid({
   /** Pressing the selected “文字” filter again opens Folio's shelf with this drawer's works. */
   onOpenShelf?: (workIds?: string[], canAdd?: boolean) => void
 }) {
-  const library = useLibrary(accountId, true, revision, onError, origin)
+  const library = useLibrary(accountId, true, revision, onError, origin, undefined, `drawer:${drawerId}`)
+  // A drawer only offers the “图集” / “文字” filters when it actually holds such works.
+  const originNow = useRef(origin)
+  originNow.current = origin
+  const originKey = JSON.stringify(origin)
+  const [kinds, setKinds] = useState<{ gallery: boolean; text: boolean } | null>(null)
+  useEffect(() => {
+    if (!accountId) return
+    let current = true
+    const exists = (mediaType: 'gallery' | 'text') =>
+      call(
+        window.mylike.invoke('query', {
+          accountId,
+          search: '',
+          mediaType,
+          durationGreaterThanMs: null,
+          year: null,
+          month: null,
+          sort: 'published',
+          direction: 'desc',
+          ...originNow.current,
+          limit: 1,
+          offset: 0
+        })
+      ).then((page) => page.total > 0)
+    void Promise.all([exists('gallery'), exists('text')]).then(
+      ([gallery, text]) => {
+        if (current) setKinds({ gallery, text })
+      },
+      () => {
+        // If the check fails, keep offering every filter rather than hiding one that works.
+        if (current) setKinds({ gallery: true, text: true })
+      }
+    )
+    return () => {
+      current = false
+    }
+  }, [accountId, revision, originKey])
+  useEffect(() => {
+    if (!kinds) return
+    if ((library.type === 'gallery' || library.type === 'text') && !kinds[library.type]) {
+      library.setType('all')
+    }
+  }, [kinds, library.type, library.setType])
   const setLibrarySearch = library.setSearch
   useEffect(() => {
     setLibrarySearch(search)
@@ -1310,7 +1353,11 @@ function DrawerWorkGrid({
       )}
       <div className="filter-bar cabinet-filter-bar">
         <div className="segmented">
-          {(['all', 'video', 'gallery', 'text'] as const).map((value) => {
+          {(['all', 'video', 'gallery', 'text'] as const)
+            .filter((value) =>
+              value === 'gallery' || value === 'text' ? !kinds || kinds[value] : true
+            )
+            .map((value) => {
             const selected = library.type === value
             return (
               <button

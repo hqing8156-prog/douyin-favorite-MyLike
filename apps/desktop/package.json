@@ -10,9 +10,9 @@
     "node": ">=24.12.0"
   },
   "scripts": {
-    "dev": "electron-vite dev",
+    "dev": "node tools/dev-electron.mjs dev",
     "icons": "node tools/build-icons.mjs",
-    "start": "electron-vite preview",
+    "start": "node tools/dev-electron.mjs preview",
     "typecheck": "tsc --noEmit",
     "format": "prettier --write src tests tools *.ts *.json *.yml",
     "format:check": "prettier --check src tests tools *.ts *.json *.yml",
@@ -48,6 +48,7 @@
     "electron-builder": "26.15.3",
     "electron-vite": "6.0.0",
     "prettier": "3.9.10",
+    "resedit": "1.7.0",
     "typescript": "7.0.2",
     "vite": "8.3.5",
     "vitest": "5.0.5"

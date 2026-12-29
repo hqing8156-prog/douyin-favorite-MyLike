@@ -39,6 +39,7 @@ import { call, type Perform } from './api'
 import { AuthorName } from './AuthorName'
 import { ConfirmDialog } from './ConfirmDialog'
 import { CoverImage } from './CoverImage'
+import { TextBookCover } from './TextBookCover'
 import { FavoriteFolderRow, FavoriteFolderSearchField } from './FavoriteFolderPicker'
 import { matchesFavoriteFolderSearch } from './favorite-folder-search'
 import { LibrarySearch } from './LibrarySearch'
@@ -130,7 +131,8 @@ export function CabinetsPage({
   drawerImport,
   cancelDrawerImport,
   retryDrawerImport,
-  dismissDrawerImport
+  dismissDrawerImport,
+  onOpenShelf
 }: {
   accountId: string | null
   folders: FavoriteFolder[]
@@ -166,6 +168,8 @@ export function CabinetsPage({
   retryDrawerImport?: (mixIds: string[]) => void
   /** Dismiss a finished batch import notice that is waiting for the user. */
   dismissDrawerImport?: () => void
+  /** Pressing the selected “文字” filter again opens Folio's 3D shelf, standing only this drawer's works. */
+  onOpenShelf?: (workIds?: string[], canAdd?: boolean) => void
 }) {
   const [drawers, setDrawers] = useState<FavoriteDrawer[]>([])
   const [loaded, setLoaded] = useState(false)
@@ -348,6 +352,7 @@ export function CabinetsPage({
           dismissPlayback={dismissPlayback}
           copyAuthor={copyAuthor}
           openAuthor={openAuthor}
+          onOpenShelf={onOpenShelf}
           onError={onError}
           drawerImport={drawerImport}
           onUpdateCollection={updateCollection}
@@ -421,7 +426,16 @@ export function CabinetsPage({
                           <CoverImage
                             url={drawer.coverUrl}
                             size={36}
-                            fallback={<Archive size={40} strokeWidth={1.25} />}
+                            fallback={
+                              drawer.textCover ? (
+                                <TextBookCover
+                                  title={drawer.textCover.title}
+                                  author={drawer.textCover.author}
+                                />
+                              ) : (
+                                <Archive size={40} strokeWidth={1.25} />
+                              )
+                            }
                           />
                         </span>
                         <h3>{drawer.title}</h3>
@@ -656,7 +670,8 @@ function DrawerDetail({
   onError,
   drawerImport,
   onUpdateCollection,
-  onUpdateLocal
+  onUpdateLocal,
+  onOpenShelf
 }: {
   accountId: string
   drawer: FavoriteDrawer
@@ -688,6 +703,7 @@ function DrawerDetail({
   drawerImport?: DrawerImportProgress | null
   onUpdateCollection: (drawer: FavoriteDrawer) => void | Promise<void>
   onUpdateLocal: (drawer: FavoriteDrawer) => void | Promise<void>
+  onOpenShelf?: (workIds?: string[], canAdd?: boolean) => void
 }) {
   const [view, setView] = useState<DrawerView>('own')
   const [picked, setPicked] = useState<string[]>([])
@@ -711,6 +727,7 @@ function DrawerDetail({
               title: drawer.title,
               localCount: ownLocalCount,
               coverUrl: drawer.ownCoverUrl ?? ownFolder?.coverUrl ?? null,
+              textCover: drawer.textCover ?? null,
               own: true
             }
           ]
@@ -720,6 +737,7 @@ function DrawerDetail({
         title: child.title,
         localCount: child.localCount,
         coverUrl: child.coverUrl ?? null,
+        textCover: child.textCover ?? null,
         own: false
       }))
     ]
@@ -993,7 +1011,13 @@ function DrawerDetail({
                 <CoverImage
                   url={child.coverUrl}
                   size={36}
-                  fallback={<Folder size={36} className="drawer-folder-icon" aria-hidden="true" />}
+                  fallback={
+                    child.textCover ? (
+                      <TextBookCover title={child.textCover.title} author={child.textCover.author} />
+                    ) : (
+                      <Folder size={36} className="drawer-folder-icon" aria-hidden="true" />
+                    )
+                  }
                 />
               </span>
               <span className="drawer-folder-name">{child.title}</span>
@@ -1018,7 +1042,13 @@ function DrawerDetail({
                   <CoverImage
                     url={member.coverUrl}
                     size={36}
-                    fallback={<Folder size={36} className="drawer-folder-icon" aria-hidden="true" />}
+                    fallback={
+                      member.textCover ? (
+                        <TextBookCover title={member.textCover.title} author={member.textCover.author} />
+                      ) : (
+                        <Folder size={36} className="drawer-folder-icon" aria-hidden="true" />
+                      )
+                    }
                   />
                 </span>
                 <span className="drawer-folder-name">{member.title}</span>
@@ -1068,6 +1098,7 @@ function DrawerDetail({
           onDownloadFilter={undefined}
           copyAuthor={copyAuthor}
           openAuthor={openAuthor}
+          onOpenShelf={onOpenShelf}
         />
       ) : (view === 'intersect' || view === 'union') && !readyIntersect ? (
         <>
@@ -1139,6 +1170,7 @@ function DrawerDetail({
           downloadDisabled={downloadDisabled}
           copyAuthor={copyAuthor}
           openAuthor={openAuthor}
+          onOpenShelf={onOpenShelf}
         />
       )}
     </div>
@@ -1174,7 +1206,8 @@ function DrawerWorkGrid({
   copyAuthor,
   openAuthor,
   emptyTitle,
-  emptyText
+  emptyText,
+  onOpenShelf
 }: {
   accountId: string
   revision: number
@@ -1220,8 +1253,53 @@ function DrawerWorkGrid({
   openAuthor: OpenAuthor
   emptyTitle: string
   emptyText: string
+  /** Pressing the selected “文字” filter again opens Folio's shelf with this drawer's works. */
+  onOpenShelf?: (workIds?: string[], canAdd?: boolean) => void
 }) {
-  const library = useLibrary(accountId, true, revision, onError, origin)
+  const library = useLibrary(accountId, true, revision, onError, origin, undefined, `drawer:${drawerId}`)
+  // A drawer only offers the “图集” / “文字” filters when it actually holds such works.
+  const originNow = useRef(origin)
+  originNow.current = origin
+  const originKey = JSON.stringify(origin)
+  const [kinds, setKinds] = useState<{ gallery: boolean; text: boolean } | null>(null)
+  useEffect(() => {
+    if (!accountId) return
+    let current = true
+    const exists = (mediaType: 'gallery' | 'text') =>
+      call(
+        window.mylike.invoke('query', {
+          accountId,
+          search: '',
+          mediaType,
+          durationGreaterThanMs: null,
+          year: null,
+          month: null,
+          sort: 'published',
+          direction: 'desc',
+          ...originNow.current,
+          limit: 1,
+          offset: 0
+        })
+      ).then((page) => page.total > 0)
+    void Promise.all([exists('gallery'), exists('text')]).then(
+      ([gallery, text]) => {
+        if (current) setKinds({ gallery, text })
+      },
+      () => {
+        // If the check fails, keep offering every filter rather than hiding one that works.
+        if (current) setKinds({ gallery: true, text: true })
+      }
+    )
+    return () => {
+      current = false
+    }
+  }, [accountId, revision, originKey])
+  useEffect(() => {
+    if (!kinds) return
+    if ((library.type === 'gallery' || library.type === 'text') && !kinds[library.type]) {
+      library.setType('all')
+    }
+  }, [kinds, library.type, library.setType])
   const setLibrarySearch = library.setSearch
   useEffect(() => {
     setLibrarySearch(search)
@@ -1275,17 +1353,32 @@ function DrawerWorkGrid({
       )}
       <div className="filter-bar cabinet-filter-bar">
         <div className="segmented">
-          {(localMedia
-            ? (['all', 'video', 'gallery'] as const)
-            : (['all', 'video', 'gallery', 'text'] as const)
-          ).map((value) => {
+          {(['all', 'video', 'gallery', 'text'] as const)
+            .filter((value) =>
+              value === 'gallery' || value === 'text' ? !kinds || kinds[value] : true
+            )
+            .map((value) => {
             const selected = library.type === value
             return (
               <button
                 key={value}
                 aria-pressed={selected}
                 className={selected ? 'selected' : ''}
-                onClick={() => library.setType(value)}
+                title={value === 'text' && selected && onOpenShelf ? '再点一次展开书架' : undefined}
+                onClick={() => {
+                  if (value === 'text' && selected && onOpenShelf) {
+                    // The shelf stands only the works of this drawer (the list's current scope).
+                    const open = onOpenShelf
+                    void call(
+                      window.mylike.invoke('matchingIds', { ...library.filter, mediaType: 'text' })
+                    ).then(
+                      // A local-media drawer (“本地视频夹”) keeps Folio's own Add-books button.
+                      (ids) => open(ids, localMedia),
+                      (error) =>
+                        onError(error instanceof Error ? error.message : '无法展开文字书架。')
+                    )
+                  } else library.setType(value)
+                }}
               >
                 {value === 'all'
                   ? '全部内容'
@@ -1506,7 +1599,15 @@ function DrawerWorkGrid({
                           title={work.title}
                         >
                           <div className="cover">
-                            <CoverImage url={work.coverUrl} size={36} fallback={null} />
+                            <CoverImage
+                              url={work.coverUrl}
+                              size={36}
+                              fallback={
+                                work.mediaType === 'text' ? (
+                                  <TextBookCover title={work.title} author={work.author} />
+                                ) : null
+                              }
+                            />
                             <span className="type-badge">
                               {work.mediaType === 'text' ? (
                                 <FileText size={12} />
@@ -1760,7 +1861,7 @@ function DrawerCreateDialog({
     if (!succeeded || started.cancelled) return
     notice(
       started.drawers.length
-        ? `已导入 ${started.drawers.length} 个本地视频夹${started.drawers[0] ? `：${started.drawers[0].title}` : ''}，视频和图片正在后台导入。`
+        ? `已导入 ${started.drawers.length} 个本地视频夹${started.drawers[0] ? `：${started.drawers[0].title}` : ''}，视频、图片和文字作品正在后台导入。`
         : '所选文件夹里没有可导入的内容。'
     )
     close()
@@ -2146,7 +2247,7 @@ function DrawerCreateDialog({
               </button>
             </div>
             <p className="drawer-dialog-note">
-              点击右侧文件夹图标选择本地视频夹（可多选）：每个文件夹生成一个抽屉，二级文件夹作为子收藏夹，图片按图集分组，视频直接在本机播放。填写名称时用于第一个文件夹，其余使用原文件夹名称。
+              点击右侧文件夹图标选择本地视频夹（可多选）：每个文件夹生成一个抽屉，二级文件夹作为子收藏夹，图片按图集分组，视频直接在本机播放；PDF、EPUB、TXT、Markdown、XML 等文件会导入为文字作品，用双页书阅读。填写名称时用于第一个文件夹，其余使用原文件夹名称。
             </p>
           </>
         ) : (
@@ -2341,7 +2442,15 @@ function DrawerManageDialog({
             {drawer.children.map((child) => (
               <div className="favorite-folder-row local-folder-row" key={child.id}>
                 <span className="favorite-folder-cover">
-                  <CoverImage url={child.coverUrl} size={20} />
+                  <CoverImage
+                    url={child.coverUrl}
+                    size={20}
+                    fallback={
+                      child.textCover ? (
+                        <TextBookCover title={child.textCover.title} author={child.textCover.author} />
+                      ) : undefined
+                    }
+                  />
                 </span>
                 <span className="favorite-folder-name" title={child.title}>
                   <span>{child.title}</span>

@@ -48,6 +48,8 @@ export const playbackPreferencesSchema = z
     volume: z.number().min(0).max(1).default(0.7),
     musicVolume: z.number().min(0).max(1).default(0.7),
     captionExpansionMode: z.enum(['overlay', 'side']).default('overlay'),
+    /** Text works: single = one scrolling article sheet, double = the Folio two-page book. */
+    textDisplay: z.enum(['single', 'double']).default('single'),
     /** Width of the expanded caption overlay, dragged from the 收起 column. */
     captionOverlayWidth: z.number().min(320).max(2000).default(900),
     /** Text height of the expanded caption overlay. 0 keeps the automatic height. */
@@ -176,6 +178,8 @@ export const appPreferencesSchema = z.object({
   deepseekApiKey: z.string().max(300).default(''),
   siliconFlowApiKey: z.string().max(300).default(''),
   senseVoiceModelPath: z.string().trim().max(500).default(''),
+  /** Folio reader resources: empty means <userData>/folio. */
+  folioPath: z.string().trim().max(500).default(''),
   /**
    * Frame recognition during AI classification. Each video costs an extra Douyin detail
    * request and a partial video download, so it can be disabled to reduce platform load.
@@ -222,6 +226,7 @@ export const appPreferencesPatchSchema = z.object({
   deepseekApiKey: appPreferencesSchema.shape.deepseekApiKey.removeDefault().optional(),
   siliconFlowApiKey: appPreferencesSchema.shape.siliconFlowApiKey.removeDefault().optional(),
   senseVoiceModelPath: appPreferencesSchema.shape.senseVoiceModelPath.removeDefault().optional(),
+  folioPath: appPreferencesSchema.shape.folioPath.removeDefault().optional(),
   aiVideoInspection: appPreferencesSchema.shape.aiVideoInspection.removeDefault().optional(),
   syncFavoritesToCloud: appPreferencesSchema.shape.syncFavoritesToCloud.removeDefault().optional(),
   autoContinueWriteback: appPreferencesSchema.shape.autoContinueWriteback.removeDefault().optional(),

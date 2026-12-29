@@ -68,17 +68,24 @@ function storedWorkFiles(
   kind: string,
   videoPath: string | null,
   videoPaths: string | null,
-  imagePaths: string | null
+  imagePaths: string | null,
+  textPath: string | null
 ): string[] {
   if (kind === 'video') {
     const paths = parseStoredPaths(videoPaths)
     return paths.length ? paths : videoPath ? [videoPath] : []
   }
+  if (kind === 'text') return textPath ? [textPath] : []
   return parseStoredPaths(imagePaths)
 }
 function scannedWorkFiles(work: ScannedLocalWork): string[] {
   if (work.kind === 'video') return work.videoPaths ?? (work.videoPath ? [work.videoPath] : [])
+  if (work.kind === 'text') return work.textPath ? [work.textPath] : []
   return work.imagePaths ?? []
+}
+/** A local text work has no picture of its own; Folio stamps a book cover for it. */
+function scannedWorkCoverUrl(kind: ScannedLocalWork['kind'], workId: string): string | null {
+  return kind === 'text' ? null : `mylike://local/cover/${workId}`
 }
 export class FavoritesStore {
   private readonly state: FavoriteState
@@ -508,7 +515,13 @@ export class FavoritesStore {
         (SELECT count(*) FROM saved_members s WHERE s.accountId=m.accountId AND s.folderId=m.folderId) AS localCount,
         (SELECT k.coverUrl FROM saved_members s JOIN works k ON k.id=s.workId
           WHERE s.accountId=m.accountId AND s.folderId=m.folderId AND nullif(trim(k.coverUrl),'') IS NOT NULL
-          ORDER BY s.rowid DESC LIMIT 1) AS coverUrl
+          ORDER BY s.rowid DESC LIMIT 1) AS coverUrl,
+        (SELECT w.title FROM saved_members s JOIN works w ON w.id=s.workId
+          WHERE s.accountId=m.accountId AND s.folderId=m.folderId AND w.mediaType='text'
+          ORDER BY s.rowid DESC LIMIT 1) AS textTitle,
+        (SELECT w.author FROM saved_members s JOIN works w ON w.id=s.workId
+          WHERE s.accountId=m.accountId AND s.folderId=m.folderId AND w.mediaType='text'
+          ORDER BY s.rowid DESC LIMIT 1) AS textAuthor
         FROM favorite_drawer_members m
         JOIN saved_folders f ON f.accountId=m.accountId AND f.id=m.folderId
         LEFT JOIN favorite_folder_links l ON l.accountId=f.accountId AND l.localId=f.id
@@ -521,13 +534,16 @@ export class FavoritesStore {
       localOnly: number | null
       localCount: number
       coverUrl: string | null
+      textTitle: string | null
+      textAuthor: string | null
     }[]
     return rows.map((row) => ({
       id: row.id,
       title: row.title,
       localCount: row.localCount,
       localOnly: !!row.localOnly,
-      coverUrl: row.coverUrl ?? null
+      coverUrl: row.coverUrl ?? null,
+      textCover: row.textTitle ? { title: row.textTitle, author: row.textAuthor ?? '' } : null
     }))
   }
   drawers(accountId: string): FavoriteDrawer[] {
@@ -535,7 +551,13 @@ export class FavoritesStore {
       .prepare(
         `SELECT d.folderId AS id, coalesce(l.localTitle,f.title) AS title,
         d.localMedia AS localMedia,
-        s.kind AS sourceKind, s.sourceId AS sourceId
+        s.kind AS sourceKind, s.sourceId AS sourceId,
+        (SELECT w.title FROM saved_members m JOIN works w ON w.id=m.workId
+          WHERE m.accountId=d.accountId AND m.folderId=d.folderId AND w.mediaType='text'
+          ORDER BY m.rowid DESC LIMIT 1) AS textTitle,
+        (SELECT w.author FROM saved_members m JOIN works w ON w.id=m.workId
+          WHERE m.accountId=d.accountId AND m.folderId=d.folderId AND w.mediaType='text'
+          ORDER BY m.rowid DESC LIMIT 1) AS textAuthor
         FROM favorite_drawers d
         JOIN saved_folders f ON f.accountId=d.accountId AND f.id=d.folderId
         LEFT JOIN favorite_folder_links l ON l.accountId=f.accountId AND l.localId=f.id
@@ -549,6 +571,8 @@ export class FavoritesStore {
       localMedia: number | null
       sourceKind: string | null
       sourceId: string | null
+      textTitle: string | null
+      textAuthor: string | null
     }[]
     return rows.map((row) => {
       const children = this.drawerChildren(accountId, row.id)
@@ -615,6 +639,7 @@ export class FavoritesStore {
         source: row.sourceKind && row.sourceId ? { kind: row.sourceKind as 'mix', id: row.sourceId } : null,
         importedContent,
         localMedia: !!row.localMedia,
+        textCover: row.textTitle ? { title: row.textTitle, author: row.textAuthor ?? '' } : null,
         children
       }
     })
@@ -950,23 +975,25 @@ export class FavoritesStore {
         this.db
           .prepare(
             `SELECT s.folderId AS folderId, lw.workId AS workId, lw.mediaKind AS mediaKind,
-            lw.videoPath AS videoPath, lw.videoPaths AS videoPaths, lw.imagePaths AS imagePaths
+            lw.videoPath AS videoPath, lw.videoPaths AS videoPaths, lw.imagePaths AS imagePaths,
+            lw.textPath AS textPath
             FROM saved_members s JOIN local_works lw ON lw.workId=s.workId
             WHERE s.accountId=? AND s.folderId IN (${keepFolderIds.map(() => '?').join(',')})`
           )
           .all(accountId, ...keepFolderIds) as {
           folderId: string
           workId: string
-          mediaKind: 'video' | 'gallery'
+          mediaKind: 'video' | 'gallery' | 'text'
           videoPath: string | null
           videoPaths: string | null
           imagePaths: string | null
+          textPath: string | null
         }[]
       ).map((row) => ({
         folderId: row.folderId,
         workId: row.workId,
         kind: row.mediaKind,
-        files: storedWorkFiles(row.mediaKind, row.videoPath, row.videoPaths, row.imagePaths)
+        files: storedWorkFiles(row.mediaKind, row.videoPath, row.videoPaths, row.imagePaths, row.textPath)
       }))
       const existingByFolder = new Map<string, typeof existingRows>()
       for (const row of existingRows) {
@@ -981,7 +1008,7 @@ export class FavoritesStore {
         authorId: scanned.authorId,
         authorUrl: null,
         publishedAt: scanned.publishedAt,
-        coverUrl: `mylike://local/cover/${id}`,
+        coverUrl: scannedWorkCoverUrl(scanned.kind, id),
         mediaType: scanned.kind,
         isLive: false,
         durationMs: 0,
@@ -1009,18 +1036,20 @@ export class FavoritesStore {
           }
           const videoPaths = scanned.kind === 'video' ? scanFiles : []
           const imagePaths = scanned.kind === 'gallery' ? scanFiles : []
+          const textPath = scanned.kind === 'text' ? (scanned.textPath ?? null) : null
           if (best) {
             matched.add(best.workId)
             this.writeWork(accountId, workFromScan(best.workId, scanned), 'local-import')
             this.db
               .prepare(
-                `UPDATE local_works SET mediaKind=?,videoPath=?,videoPaths=?,imagePaths=?,folderPath=?,scannedAt=? WHERE workId=?`
+                `UPDATE local_works SET mediaKind=?,videoPath=?,videoPaths=?,imagePaths=?,textPath=?,folderPath=?,scannedAt=? WHERE workId=?`
               )
               .run(
                 scanned.kind,
                 scanned.videoPath ?? videoPaths[0] ?? null,
                 JSON.stringify(videoPaths),
                 JSON.stringify(imagePaths),
+                textPath,
                 folderPath,
                 Date.now(),
                 best.workId
@@ -1039,8 +1068,8 @@ export class FavoritesStore {
             .run(accountId, folderId, workId, run)
           this.db
             .prepare(
-              `INSERT INTO local_works(workId,mediaKind,videoPath,videoPaths,imagePaths,coverPath,folderPath,scannedAt)
-              VALUES(?,?,?,?,?,NULL,?,?)`
+              `INSERT INTO local_works(workId,mediaKind,videoPath,videoPaths,imagePaths,textPath,coverPath,folderPath,scannedAt)
+              VALUES(?,?,?,?,?,?,NULL,?,?)`
             )
             .run(
               workId,
@@ -1048,6 +1077,7 @@ export class FavoritesStore {
               scanned.videoPath ?? videoPaths[0] ?? null,
               JSON.stringify(videoPaths),
               JSON.stringify(imagePaths),
+              textPath,
               folderPath,
               Date.now()
             )
@@ -1166,11 +1196,11 @@ export class FavoritesStore {
     const videoPaths = entry.videoPaths ?? (entry.videoPath ? [entry.videoPath] : [])
     this.db
       .prepare(
-        `INSERT INTO local_works(workId,mediaKind,videoPath,videoPaths,imagePaths,coverPath,folderPath,scannedAt)
-        VALUES(?,?,?,?,?,?,?,?)
+        `INSERT INTO local_works(workId,mediaKind,videoPath,videoPaths,imagePaths,textPath,coverPath,folderPath,scannedAt)
+        VALUES(?,?,?,?,?,?,?,?,?)
         ON CONFLICT(workId) DO UPDATE SET mediaKind=excluded.mediaKind,videoPath=excluded.videoPath,
-          videoPaths=excluded.videoPaths,imagePaths=excluded.imagePaths,coverPath=excluded.coverPath,
-          folderPath=excluded.folderPath,scannedAt=excluded.scannedAt`
+          videoPaths=excluded.videoPaths,imagePaths=excluded.imagePaths,textPath=excluded.textPath,
+          coverPath=excluded.coverPath,folderPath=excluded.folderPath,scannedAt=excluded.scannedAt`
       )
       .run(
         entry.work.id,
@@ -1178,6 +1208,7 @@ export class FavoritesStore {
         entry.videoPath ?? videoPaths[0] ?? null,
         JSON.stringify(videoPaths),
         JSON.stringify(entry.imagePaths),
+        entry.textPath ?? null,
         entry.coverPath ?? null,
         entry.folderPath,
         Date.now()

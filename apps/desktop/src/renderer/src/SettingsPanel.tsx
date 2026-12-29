@@ -18,6 +18,7 @@ import {
   playbackPreferencesSchema,
   type Account,
   type Diagnostics,
+  type FolioDownloadProgress,
   type SenseVoiceDownloadProgress,
   type Snapshot,
   type UpdateDownloadProgress,
@@ -44,6 +45,7 @@ import { ConfirmDialog } from './ConfirmDialog'
 import { BrandMark, GitHubMark } from './BrandMark'
 import { UpdateProgressView } from './UpdateProgress'
 import { SenseVoiceModelCard } from './SenseVoiceModel'
+import { FolioResourcesCard } from './FolioResources'
 import './settings.css'
 
 type Props = {
@@ -59,6 +61,7 @@ type Props = {
   updateProgress: UpdateDownloadProgress | null
   downloadUpdate: () => void
   senseVoiceProgress: SenseVoiceDownloadProgress | null
+  folioProgress: FolioDownloadProgress | null
   search: string
   setSearch: Dispatch<SetStateAction<string>>
 }
@@ -68,7 +71,7 @@ const groups = [
     title: '通用',
     icon: Settings2,
     keywords:
-      '通用 外观 主题 白天 黑夜 启动 默认 页面 界面 缩放 字体 窗口 记忆 位置 尺寸 动画 列表 浏览 分页 无限 滚动 视频 转写 语音 SenseVoice Whisper 本地模型 模型目录 路径 FFmpeg 不可见 过滤 封面 隐藏'
+      '通用 外观 主题 白天 黑夜 启动 默认 页面 界面 缩放 字体 窗口 记忆 位置 尺寸 动画 列表 浏览 分页 无限 滚动 视频 转写 语音 SenseVoice Whisper 本地模型 模型目录 路径 FFmpeg 不可见 过滤 封面 隐藏 Folio 阅读器 文字作品 书架 资源 下载'
   },
   {
     id: 'ai',
@@ -87,7 +90,7 @@ const groups = [
     title: '播放',
     icon: Play,
     keywords:
-      '播放 自动 连播 音量 倍速 失焦 暂停 滚轮 快进 后退 图集 实况 评论 收藏夹 面板 保持 切换 作品 文案 长文 展开 覆盖 侧栏'
+      '播放 自动 连播 音量 倍速 失焦 暂停 滚轮 快进 后退 图集 实况 评论 收藏夹 面板 保持 切换 作品 文案 长文 展开 覆盖 侧栏 文字 单页 双页 Folio 阅读'
   },
   {
     id: 'shortcuts',
@@ -175,6 +178,7 @@ export function SettingsPanel({
   updateProgress,
   downloadUpdate,
   senseVoiceProgress,
+  folioProgress,
   search,
   setSearch
 }: Props) {
@@ -478,6 +482,22 @@ export function SettingsPanel({
                   notice={notice}
                 />
               </div>
+              <div className="setting-row setting-row-wide folio-section">
+                <span>
+                  Folio 阅读器资源
+                  <small>
+                    文字作品与 3D 书架由 Folio 原版阅读器呈现（proclus381/folio，GPL-3.0，适配版
+                    mylike-folio）。阅读资源不随安装包附带，首次使用可点击“下载资源”自动获取，或选择已包含
+                    index.html 等文件的目录（例如手动下载并解压 folio 仓库得到的目录）。
+                  </small>
+                </span>
+                <FolioResourcesCard
+                  customPath={application.folioPath}
+                  progress={folioProgress}
+                  perform={perform}
+                  notice={notice}
+                />
+              </div>
             </div>
           </section>
           <section id="settings-ai" className="panel settings-section" hidden={!visible('ai')}>
@@ -654,6 +674,22 @@ export function SettingsPanel({
                   label="刷视频时保持收藏夹栏"
                   value={preferences.keepFavoritePanel}
                   change={(keepFavoritePanel) => updatePreferences({ keepFavoritePanel })}
+                />
+              </Row>
+              <Row
+                label="文字作品显示"
+                description="单页：一长条滚动阅读页；双页：Folio 立体书（原版双页翻页）"
+              >
+                <Select
+                  label="文字作品显示"
+                  value={preferences.textDisplay}
+                  onChange={(value) =>
+                    updatePreferences({ textDisplay: value === 'double' ? 'double' : 'single' })
+                  }
+                  options={[
+                    { value: 'single', label: '单页' },
+                    { value: 'double', label: '双页' }
+                  ]}
                 />
               </Row>
               <Row

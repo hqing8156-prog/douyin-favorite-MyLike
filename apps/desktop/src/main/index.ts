@@ -27,6 +27,7 @@ import {
   BEFORE_QUIT,
   DOWNLOAD_PROGRESS,
   DRAWER_IMPORT_PROGRESS,
+  FOLIO_PROGRESS,
   QUIT_READY,
   SENSE_VOICE_PROGRESS,
   TOP_CONTROLS_VISIBILITY,
@@ -38,11 +39,13 @@ import type { DownloadProgress } from '../shared/download'
 import type { TranscriptionProgress } from '../shared/transcription'
 import type {
   DrawerImportProgress,
+  FolioDownloadProgress,
   SenseVoiceDownloadProgress,
   UpdateDownloadProgress
 } from '../shared/contracts'
 import { Database } from './storage/client'
 import { DouyinEngine } from './douyin/engine'
+import { normaliseArticleCaption, unescapeArticleMarkdown } from './article-export'
 import { safeMediaUrl } from './douyin/parse'
 import { mediaUrlExpired } from '../shared/media-url'
 import { Application } from './application'
@@ -56,12 +59,19 @@ import {
   resolveCoverCacheDir
 } from './cover-cache'
 import { MIN_WINDOW_HEIGHT, MIN_WINDOW_WIDTH, restoreWindowState } from './window-state'
+import { inspectFolioResources, resolveFolioDirectory } from './folio-resources'
 import { cleanupOldPortableExecutables } from './update-install'
 import { MediaCache, serveFileRange } from './media-cache'
 import { version } from '../../package.json'
 
+// corsEnabled: the Folio iframe (mylike://ui/folio) reads app://cover pictures
+// (the article cover and body pictures, sent with Access-Control-Allow-Origin)
+// through fetch / a CORS image, to typeset them into the book.
 protocol.registerSchemesAsPrivileged([
-  { scheme: 'mylike', privileges: { standard: true, secure: true, supportFetchAPI: true, stream: true } }
+  {
+    scheme: 'mylike',
+    privileges: { standard: true, secure: true, supportFetchAPI: true, corsEnabled: true, stream: true }
+  }
 ])
 // DComp can retain a stale video presentation rectangle after clean-mode
 // relayout on Windows; resizing the native window clears it. Use Chromium's
@@ -193,6 +203,22 @@ async function bootstrap(): Promise<void> {
     const current = await db.call('appPreferences', {})
     coverDirectoryCache = resolveCoverCacheDir(current.coverCachePath, app.getPath('userData'))
     return coverDirectoryCache
+  }
+  // Folio reader files: the downloaded copy in the configured (or userData)
+  // directory wins; development builds and tests fall back to the copy shipped
+  // in out/renderer, which packaged builds leave out.
+  let folioServeRoot: string | null | undefined
+  const folioRoot = async (): Promise<string | null> => {
+    if (folioServeRoot !== undefined) return folioServeRoot
+    const current = await db.call('appPreferences', {})
+    const directory = resolveFolioDirectory(current.folioPath, app.getPath('userData'))
+    const { installed } = await inspectFolioResources(directory)
+    if (installed) folioServeRoot = directory
+    else {
+      const bundled = resolve(root, 'folio')
+      folioServeRoot = existsSync(join(bundled, 'index.html')) ? bundled : null
+    }
+    return folioServeRoot
   }
   /** The refresh task skips works whose image is already on disk. */
   const cachedCover = async (remote: string): Promise<boolean> => {
@@ -810,25 +836,40 @@ async function bootstrap(): Promise<void> {
       }
     }
 
-    if (!input.caption.trim() && !input.images.length)
+    // 抖音文字作品的换行写成字面量 `<br/>`，markdown 转义（如 `\*`）也原样
+    // 留在 caption 里；导出前把 `<br>` 还原成换行，避免 PDF 里出现标签文字。
+    const caption = normaliseArticleCaption(input.caption)
+    if (!caption.trim() && !input.images.length)
       throw new AppError('MEDIA_DOWNLOAD_FAILED', '文字作品没有可导出的正文或图片。')
-    const markdownImages = [...input.caption.matchAll(/!\[[^\]]*\]\(([^)\s]+)(?:\s+"[^"]*")?\)/g)]
+    const markdownImages = [...caption.matchAll(/!\[[^\]]*\]\(([^)\s]+)(?:\s+"[^"]*")?\)/g)]
       .map((match) => match[1]!)
       .filter((url) => safeMediaUrl(url) !== null)
     if (markdownImages.length > 100)
       throw new AppError('MEDIA_DOWNLOAD_FAILED', '正文图片超过 100 张，无法生成 PDF。')
     const imageUrls = [...new Set([...input.images.map((image) => image.url), ...markdownImages])]
+    // PDF 导出只有正文图片的字节可测；加载页面、解码、打印没有中间数据。
+    // 给每段分配进度区间：图片按字节走完占一半，打印阶段按经过时间缓动、
+    // 渐近逼近满圈，每一步真实完成后才进入下一段，写盘成功才到 100%。
+    const imageShare = imageUrls.length ? 0.5 : 0
+    const tail = 1 - imageShare
+    const loadDone = imageShare + tail * 0.2
+    const decodeDone = imageShare + tail * 0.3
+    const reportStage = (fraction: number) =>
+      emit({ current: 1, total: 1, receivedBytes: 0, totalBytes: null, fraction })
+    reportStage(0)
     const embeddedImages = new Map<string, { bytes: Buffer; type: string }>()
     let totalImageBytes = 0
     for (const [index, url] of imageUrls.entries()) {
-      const image = await getImage(url, (receivedBytes, totalBytes) =>
+      const image = await getImage(url, (receivedBytes, totalBytes) => {
+        const item = totalBytes && totalBytes > 0 ? Math.min(1, receivedBytes / totalBytes) : 0
         emit({
           current: index + 1,
           total: imageUrls.length,
           receivedBytes,
-          totalBytes
+          totalBytes,
+          fraction: ((index + item) / imageUrls.length) * imageShare
         })
-      )
+      })
       totalImageBytes += image.bytes.length
       if (totalImageBytes > 40_000_000)
         throw new AppError('MEDIA_DOWNLOAD_FAILED', '正文图片总量超过 40 MB，无法生成 PDF。')
@@ -839,6 +880,7 @@ async function bootstrap(): Promise<void> {
         /[&<>"']/g,
         (character) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[character]!
       )
+    const renderText = (value: string) => escapeHtml(unescapeArticleMarkdown(value))
     let renderedImageBytes = 0
     const renderLine = (line: string) => {
       const pattern = /!\[([^\]]*)\]\(([^)\s]+)(?:\s+"[^"]*")?\)/g
@@ -846,18 +888,18 @@ async function bootstrap(): Promise<void> {
         offset = 0
       for (const match of line.matchAll(pattern)) {
         const index = match.index!
-        result += escapeHtml(line.slice(offset, index))
+        result += renderText(line.slice(offset, index))
         const url = match[2]!,
           image = embeddedImages.get(url)
         if (image && renderedImageBytes + image.bytes.length <= 40_000_000) {
           renderedImageBytes += image.bytes.length
-          result += `<img alt="${escapeHtml(match[1] ?? '')}" src="data:${image.type};base64,${image.bytes.toString('base64')}">`
-        } else result += escapeHtml(match[1] ?? '')
+          result += `<img alt="${renderText(match[1] ?? '')}" src="data:${image.type};base64,${image.bytes.toString('base64')}">`
+        } else result += renderText(match[1] ?? '')
         offset = index + match[0].length
       }
-      return result + escapeHtml(line.slice(offset))
+      return result + renderText(line.slice(offset))
     }
-    const body = input.caption
+    const body = caption
       .split('\n')
       .map((line) => {
         if (!line.trim()) return ''
@@ -890,6 +932,7 @@ async function bootstrap(): Promise<void> {
       <div class="meta">${escapeHtml(input.author)}${input.author && date ? ' · ' : ''}${escapeHtml(date)}</div>
       ${body}${extraImages}</body></html>`
     const temporaryDirectory = await mkdtemp(join(tmpdir(), 'mylike-article-pdf-'))
+    reportStage(imageShare)
     const htmlFile = join(temporaryDirectory, 'article.html')
     let pdfWindow: BrowserWindow | null = null
     let pdf: Buffer
@@ -902,14 +945,27 @@ async function bootstrap(): Promise<void> {
       })
       await writeFile(htmlFile, html)
       await pdfWindow.loadURL(pathToFileURL(htmlFile).toString())
+      reportStage(loadDone)
       await pdfWindow.webContents.executeJavaScript(
         'Promise.all([document.fonts.ready, ...Array.from(document.images, image => image.decode().catch(() => undefined))])'
       )
-      pdf = await pdfWindow.webContents.printToPDF({
-        pageSize: 'A4',
-        printBackground: true,
-        margins: { top: 0.7, bottom: 0.7, left: 0.63, right: 0.63 }
-      })
+      reportStage(decodeDone)
+      // printToPDF 没有细分进度可拿：在打印期间按经过时间缓动，渐近逼近满圈，
+      // 打印真正结束、写盘成功才上报 100%。
+      const printStartedAt = Date.now()
+      const printTimer = setInterval(() => {
+        const elapsed = Date.now() - printStartedAt
+        reportStage(decodeDone + (1 - decodeDone) * (1 - Math.exp(-elapsed / 900)))
+      }, 120)
+      try {
+        pdf = await pdfWindow.webContents.printToPDF({
+          pageSize: 'A4',
+          printBackground: true,
+          margins: { top: 0.7, bottom: 0.7, left: 0.63, right: 0.63 }
+        })
+      } finally {
+        clearInterval(printTimer)
+      }
     } finally {
       if (pdfWindow && !pdfWindow.isDestroyed()) pdfWindow.close()
       await rm(temporaryDirectory, { recursive: true, force: true })
@@ -928,6 +984,7 @@ async function bootstrap(): Promise<void> {
       try {
         await handle.writeFile(pdf)
         await handle.close()
+        emit({ current: 1, total: 1, receivedBytes: 1, totalBytes: 1, fraction: 1 })
         return { fileNames: [fileName] }
       } catch (error) {
         await handle.close().catch(() => {})
@@ -979,6 +1036,9 @@ async function bootstrap(): Promise<void> {
     return new Response(new Uint8Array(bytes), {
       headers: {
         'Content-Type': type,
+        // The Folio iframe (mylike://ui/folio) prints the cover onto the book's
+        // boards, which needs the pixels on a canvas: allow that cross-origin read.
+        'Access-Control-Allow-Origin': '*',
         'Cache-Control': 'private, max-age=31536000, immutable'
       }
     })
@@ -1002,6 +1062,14 @@ async function bootstrap(): Promise<void> {
     if (lower.endsWith('.avif')) return 'image/avif'
     if (lower.endsWith('.heic') || lower.endsWith('.heif')) return 'image/heic'
     if (lower.endsWith('.tif') || lower.endsWith('.tiff')) return 'image/tiff'
+    // Text works read by Folio (PDF books, EPUB, plain text, markdown, TEI XML, reading files).
+    if (lower.endsWith('.pdf')) return 'application/pdf'
+    if (lower.endsWith('.epub')) return 'application/epub+zip'
+    if (lower.endsWith('.md') || lower.endsWith('.markdown')) return 'text/markdown; charset=utf-8'
+    if (lower.endsWith('.txt') || lower.endsWith('.text')) return 'text/plain; charset=utf-8'
+    if (lower.endsWith('.xml') || lower.endsWith('.tei')) return 'text/xml; charset=utf-8'
+    if (lower.endsWith('.json') || lower.endsWith('.json.gz')) return 'application/json'
+    if (lower.endsWith('.gz')) return 'application/gzip'
     return 'image/jpeg'
   }
   /** Serves only the files recorded for local works, so the protocol never exposes arbitrary paths. */
@@ -1038,10 +1106,17 @@ async function bootstrap(): Promise<void> {
     } else if (kind === 'image') {
       const index = Number(indexRaw)
       if (Number.isInteger(index) && index >= 0) file = media.imagePaths[index] ?? null
+    } else if (kind === 'book') {
+      // The source file of a local-folder text work: the Folio iframe reads it
+      // to set the book (EPUB, text, markdown, XML...).
+      if (media.kind === 'text') file = media.textPath
     }
     if (!file) return new Response('Not found', { status: 404 })
     const response = await serveFileRange(file, localFileContentType(file), headers)
-    return response ?? new Response('Not found', { status: 404 })
+    if (!response) return new Response('Not found', { status: 404 })
+    // mylike://ui/folio is another origin than mylike://local: allow the fetch.
+    response.headers.set('Access-Control-Allow-Origin', '*')
+    return response
   }
   uiSession.protocol.handle('mylike', async (request) => {
     try {
@@ -1074,10 +1149,17 @@ async function bootstrap(): Promise<void> {
         return await localMediaResponse(url, request.headers)
       }
       if (url.hostname !== 'ui') return new Response('Not found', { status: 404 })
-      const file = resolve(
-        root,
-        '.' + decodeURIComponent(url.pathname === '/' ? '/index.html' : url.pathname)
-      )
+      const pathname = decodeURIComponent(url.pathname === '/' ? '/index.html' : url.pathname)
+      if (pathname === '/folio' || pathname.startsWith('/folio/')) {
+        const base = await folioRoot()
+        if (!base) return new Response('Not found', { status: 404 })
+        const relative = pathname.slice('/folio'.length) || '/'
+        const file = resolve(base, '.' + (relative === '/' ? '/index.html' : relative))
+        if (!file.startsWith(base + sep)) return new Response('Forbidden', { status: 403 })
+        if (!existsSync(file)) return new Response('Not found', { status: 404 })
+        return net.fetch(pathToFileURL(file).toString())
+      }
+      const file = resolve(root, '.' + pathname)
       if (!file.startsWith(root + sep)) return new Response('Forbidden', { status: 403 })
       return net.fetch(pathToFileURL(file).toString())
     } catch {
@@ -1206,7 +1288,17 @@ async function bootstrap(): Promise<void> {
     mediaCache,
     (progress: DrawerImportProgress) => {
       if (!quitting && !win.isDestroyed()) win.webContents.send(DRAWER_IMPORT_PROGRESS, progress)
-    }
+    },
+    (progress: FolioDownloadProgress) => {
+      if (progress.state === 'done' || progress.state === 'failed') folioServeRoot = undefined
+      if (!quitting && !win.isDestroyed()) win.webContents.send(FOLIO_PROGRESS, progress)
+    },
+    // Development with the Vite server serves public/folio directly; built and
+    // unpackaged e2e runs serve the copy electron-vite copied to out/renderer.
+    // Packaged installers ship no reader files and download them on demand.
+    () =>
+      (!app.isPackaged && !!process.env.ELECTRON_RENDERER_URL) ||
+      existsSync(join(root, 'folio', 'index.html'))
   )
   const sendDownloadProgress = (progress: DownloadProgress) => {
     if (!quitting && !win.isDestroyed()) win.webContents.send(DOWNLOAD_PROGRESS, progress)
@@ -1279,9 +1371,12 @@ async function bootstrap(): Promise<void> {
         return { ok: true, data: null }
       }
       const result = await service!.execute(command as Command, parsed.data)
-      // Saving preferences may move the cover cache; drop the cached path so the
-      // next cover request resolves the new directory.
-      if (command === 'appPreferences') coverDirectoryCache = null
+      // Saving preferences may move the cover cache or the Folio resources; drop
+      // the cached paths so the next request resolves the new directories.
+      if (command === 'appPreferences') {
+        coverDirectoryCache = null
+        folioServeRoot = undefined
+      }
       return { ok: true, data: result }
     } catch (error) {
       return { ok: false, error: publicError(error) }

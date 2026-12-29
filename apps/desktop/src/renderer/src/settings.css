@@ -82,12 +82,14 @@
   background: transparent;
 }
 .settings-content .sense-voice-card button:not(.icon-button),
+.settings-content .folio-card button:not(.icon-button),
 .settings-content .diagnostics ~ .panel-actions > button:not(.icon-button),
 .settings-content .cache-detail-head > button:not(.icon-button),
 .settings-content .cache-details .setting-value > button:not(.icon-button) {
   background: var(--surface2);
 }
 .settings-content .sense-voice-card button:not(.icon-button):hover:not(:disabled),
+.settings-content .folio-card button:not(.icon-button):hover:not(:disabled),
 .settings-content .diagnostics ~ .panel-actions > button:not(.icon-button):hover:not(:disabled),
 .settings-content .cache-detail-head > button:not(.icon-button):hover:not(:disabled),
 .settings-content .cache-details .setting-value > button:not(.icon-button):hover:not(:disabled) {
@@ -151,11 +153,13 @@
   color: var(--muted);
   font-size: 11px;
 }
-.settings-content .setting-row.sense-voice-section {
+.settings-content .setting-row.sense-voice-section,
+.settings-content .setting-row.folio-section {
   grid-template-columns: minmax(0, 1fr);
   gap: 12px;
 }
-.sense-voice-card {
+.sense-voice-card,
+.folio-card {
   display: grid;
   gap: 12px;
   padding: 16px;
@@ -163,24 +167,28 @@
   border-radius: 12px;
   background: var(--surface2);
 }
-.sense-voice-head {
+.sense-voice-head,
+.folio-head {
   display: flex;
   align-items: center;
   flex-wrap: wrap;
   gap: 10px;
 }
-.sense-voice-title {
+.sense-voice-title,
+.folio-title {
   font-size: 13px;
   font-weight: 600;
 }
-.sense-voice-size {
+.sense-voice-size,
+.folio-size {
   font-size: 11px;
   color: var(--muted);
   padding: 2px 8px;
   border-radius: 6px;
   background: color-mix(in srgb, var(--text) 8%, transparent);
 }
-.sense-voice-badge {
+.sense-voice-badge,
+.folio-badge {
   display: inline-flex;
   align-items: center;
   gap: 4px;
@@ -190,21 +198,25 @@
   color: var(--muted);
   background: color-mix(in srgb, var(--muted) 15%, transparent);
 }
-.sense-voice-badge.is-installed {
+.sense-voice-badge.is-installed,
+.folio-badge.is-installed {
   color: #2fbe7a;
   background: #2fbe7a1f;
 }
-.sense-voice-badge.is-downloading {
+.sense-voice-badge.is-downloading,
+.folio-badge.is-downloading {
   color: var(--accent);
   background: var(--soft);
 }
-.sense-voice-controls {
+.sense-voice-controls,
+.folio-controls {
   display: flex;
   align-items: center;
   flex-wrap: wrap;
   gap: 8px;
 }
-.sense-voice-path {
+.sense-voice-path,
+.folio-path {
   flex: 1 1 220px;
   min-width: 0;
   height: 34px;
@@ -217,17 +229,20 @@
   text-overflow: ellipsis;
   outline: none;
 }
-.sense-voice-controls > button {
+.sense-voice-controls > button,
+.folio-controls > button {
   height: 34px;
   padding: 0 12px;
   font-size: 11px;
 }
-.sense-voice-progress {
+.sense-voice-progress,
+.folio-progress {
   display: flex;
   align-items: center;
   gap: 10px;
 }
-.sense-voice-message {
+.sense-voice-message,
+.folio-message {
   margin: 0;
   color: var(--muted);
   font-size: 11px;

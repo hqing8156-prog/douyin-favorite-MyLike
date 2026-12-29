@@ -30,12 +30,26 @@ const IMAGE_EXTENSIONS = new Set([
   '.tif',
   '.tiff'
 ])
+/**
+ * Extensions Folio reads as books, imported as text works opened in the Folio
+ * reader: the text formats of js/textbook.js `isText` (EPUB, plain text,
+ * markdown, TEI XML and The Greek Library's reading files) plus PDF, which
+ * Folio keeps as a PDF book (`isPdf` in js/library.js).
+ */
+const BOOK_EXTENSIONS = new Set(['.pdf', '.epub', '.txt', '.text', '.md', '.markdown', '.xml', '.tei', '.json'])
 /** Files Windows or macOS leave in folders that should never become works. */
 const IGNORED_FILES = new Set(['thumbs.db', 'desktop.ini', '.ds_store'])
 
+/** Whether a file name is one of the book formats Folio can open. */
+export function isLocalTextFileName(name: string): boolean {
+  const lower = name.toLowerCase()
+  if (lower.endsWith('.json.gz')) return true
+  return BOOK_EXTENSIONS.has(extname(lower))
+}
+
 /** A work discovered in a local folder. */
 export interface ScannedLocalWork {
-  kind: 'video' | 'gallery'
+  kind: 'video' | 'gallery' | 'text'
   title: string
   author: string
   authorId: string | null
@@ -45,6 +59,8 @@ export interface ScannedLocalWork {
   /** Same-named video files grouped into one work, played in order. */
   videoPaths?: string[]
   imagePaths?: string[]
+  /** A text or EPUB file read by the Folio reader. */
+  textPath?: string
 }
 
 export interface ScannedLocalFolder {
@@ -275,7 +291,12 @@ async function listFiles(directory: string): Promise<{ files: DirFile[]; directo
     }
     if (!entry.isFile()) continue
     const extension = extname(entry.name).toLowerCase()
-    if (!VIDEO_EXTENSIONS.has(extension) && !IMAGE_EXTENSIONS.has(extension)) continue
+    if (
+      !VIDEO_EXTENSIONS.has(extension) &&
+      !IMAGE_EXTENSIONS.has(extension) &&
+      !isLocalTextFileName(entry.name)
+    )
+      continue
     try {
       const info = await stat(full)
       files.push({ name: entry.name, path: full, stats: info })
@@ -473,6 +494,36 @@ function scanVideoWorks(files: DirFile[], options: LocalWorkNameOptions): Scanne
   return works
 }
 
+/** File name without the text extension; `.json.gz` counts as one extension. */
+function textStem(name: string): string {
+  const lower = name.toLowerCase()
+  if (lower.endsWith('.json.gz')) return name.slice(0, -'.json.gz'.length)
+  return basename(name, extname(name))
+}
+
+/**
+ * Each text file is one text work of its own (no name grouping: two books in a
+ * folder never form a series or gallery), named the same way as videos:
+ * `作者(ID)-标题` or the bare title.
+ */
+function scanTextWorks(files: DirFile[], options: LocalWorkNameOptions): ScannedLocalWork[] {
+  const works: ScannedLocalWork[] = []
+  for (const file of files) {
+    if (!isLocalTextFileName(file.name)) continue
+    const stem = textStem(file.name)
+    const parsed = parseLocalWorkName(stem, options)
+    works.push({
+      kind: 'text',
+      title: workTitle(parsed.title || (parsed.author ? '' : stem)),
+      author: parsed.author,
+      authorId: parsed.authorId,
+      publishedAt: parseLocalDateFromName(file.name) ?? filePublishedAt(file),
+      textPath: file.path
+    })
+  }
+  return works
+}
+
 function scanGalleryWorks(groups: Iterable<NameGroup>, options: LocalWorkNameOptions): ScannedLocalWork[] {
   const works: ScannedLocalWork[] = []
   for (const group of mergeSeriesGroups([...groups], options)) {
@@ -541,7 +592,8 @@ export async function scanLocalFolder(directory: string): Promise<ScannedLocalFo
     }
     return [
       ...scanVideoWorks(levels[levelIndex]!, options),
-      ...scanGalleryWorks(imageGroups[levelIndex]!.values(), options)
+      ...scanGalleryWorks(imageGroups[levelIndex]!.values(), options),
+      ...scanTextWorks(levels[levelIndex]!, options)
     ].sort(compareWorks)
   }
   const works = worksForLevel(0)

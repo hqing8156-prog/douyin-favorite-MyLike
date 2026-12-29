@@ -271,28 +271,31 @@ export function usePlayback(
     const seq = ++intent.current
     reader.current?.suspend()
     warmup.current!.clear()
-    await flush()
-    if (queue)
-      try {
-        await call(
+    // 保存进度和取消取链都在主进程的独占队列里排队；主进程正忙（比如抖音页面
+    // 正在重连）时它们可能要等很久，不能让这挡住返回：先把界面关掉，命令在后台
+    // 收尾。
+    const saving = flush()
+    const cancelling = queue
+      ? call(
           window.mylike.invoke('cancelMedia', {
             accountId: queue.accountId,
             queueId: queue.queueId,
             revision: queue.revision
           })
-        )
-      } catch (error) {
-        if (!(
-          error instanceof CommandError &&
-          ['QUEUE_CHANGED', 'ACCOUNT_CHANGED', 'CLOSING'].includes(error.code)
-        ))
-          onError(error instanceof Error ? error.message : '旧取链未能取消。')
-      }
+        ).catch((error) => {
+          if (!(
+            error instanceof CommandError &&
+            ['QUEUE_CHANGED', 'ACCOUNT_CHANGED', 'CLOSING'].includes(error.code)
+          ))
+            onError(error instanceof Error ? error.message : '旧取链未能取消。')
+        })
+      : Promise.resolve()
     if (seq === intent.current) {
       set(null)
       reader.current = null
       onExited()
     }
+    void Promise.allSettled([saving, cancelling])
   }
   const report = (scope: string, value: PlaybackPosition) => {
     if (!current.current || key(current.current.queue) !== scope || activeIntent.current !== intent.current)

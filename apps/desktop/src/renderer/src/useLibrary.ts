@@ -2,6 +2,11 @@ import { useEffect, useRef, useState } from 'react'
 import type { Filter, LibraryPage } from '../../shared/contracts'
 import type { AppPreferences } from '../../shared/preferences'
 import { call } from './api'
+import {
+  defaultLibrarySortPreference,
+  updateLibrarySortPreference,
+  useLibrarySortPreference
+} from './library-sort-preference'
 
 const PAGE_SIZE = 60
 const emptyPage: LibraryPage = { items: [], total: 0, years: [] }
@@ -21,7 +26,9 @@ export function useLibrary(
     intersectFolderIds?: string[]
     searchIncludesExcludedFolders?: boolean
   },
-  mode: AppPreferences['libraryMode'] = 'scroll'
+  mode: AppPreferences['libraryMode'] = 'scroll',
+  /** Names the list whose sort choice is remembered; each list persists its own. */
+  sortScope = 'library'
 ) {
   const [search, setSearch] = useState('')
   const [type, setType] = useState<Filter['mediaType']>('all')
@@ -29,15 +36,7 @@ export function useLibrary(
   const [durationThresholdMinutes, setDurationThresholdMinutes] = useState(1)
   const [year, setYear] = useState<number | null>(null)
   const [month, setMonthState] = useState<number | null>(null)
-  const [sort, setSortState] = useState<Filter['sort']>('published')
-  const [directions, setDirections] = useState<Record<Filter['sort'], Filter['direction']>>({
-    published: 'desc',
-    collected: 'desc',
-    liked: 'desc',
-    digg: 'desc',
-    duration: 'desc',
-    name: 'desc'
-  })
+  const { sort, directions } = useLibrarySortPreference(sortScope)
   const direction = directions[sort]
   const [result, setResult] = useState<Result | null>(null)
   const [querying, setQuerying] = useState(false)
@@ -81,11 +80,14 @@ export function useLibrary(
     ...origin
   }
   const flipDirection = (target: Filter['sort'] = sort) =>
-    setDirections((old) => ({ ...old, [target]: old[target] === 'desc' ? 'asc' : 'desc' }))
+    updateLibrarySortPreference(sortScope, (old) => ({
+      ...old,
+      directions: { ...old.directions, [target]: old.directions[target] === 'desc' ? 'asc' : 'desc' }
+    }))
   /** Every sort starts descending the first time it is picked. */
   const setSort = (next: Filter['sort']) => {
     if (next === sort) flipDirection(next)
-    else setSortState(next)
+    else updateLibrarySortPreference(sortScope, (old) => ({ ...old, sort: next }))
   }
   /**
    * The arrow next to a sort option only flips that option's direction. For the
@@ -98,7 +100,10 @@ export function useLibrary(
     if (next === month) flipDirection()
     else {
       setMonthState(next)
-      setDirections((old) => ({ ...old, [sort]: 'desc' }))
+      updateLibrarySortPreference(sortScope, (old) => ({
+        ...old,
+        directions: { ...old.directions, [old.sort]: 'desc' }
+      }))
     }
   }
   // Sorting by publish time never paginates: the page bar is hidden for it, so
@@ -432,8 +437,7 @@ export function useLibrary(
       setDurationFilterEnabled(false)
       setYear(null)
       setMonthState(null)
-      setSortState('published')
-      setDirections({ published: 'desc', collected: 'desc', liked: 'desc', digg: 'desc', duration: 'desc', name: 'desc' })
+      updateLibrarySortPreference(sortScope, () => defaultLibrarySortPreference())
     },
     filter,
     jumpPending,

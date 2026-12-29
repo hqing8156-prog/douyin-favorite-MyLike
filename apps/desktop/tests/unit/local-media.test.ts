@@ -64,7 +64,7 @@ afterEach(() => {
   }
 })
 
-it('parses the author（authorId）-title file name form', () => {
+it('parses the author and id from the common file name forms', () => {
   expect(parseLocalWorkName('示例作者（example_user）-随手拍')).toEqual({
     title: '随手拍',
     author: '示例作者',
@@ -75,8 +75,140 @@ it('parses the author（authorId）-title file name form', () => {
     author: '示例作者',
     authorId: 'example_user'
   })
+  // 括号后没有 `-` 分隔符：标题紧跟括号。
+  expect(parseLocalWorkName('示例作者(example_user)随手拍')).toEqual({
+    title: '随手拍',
+    author: '示例作者',
+    authorId: 'example_user'
+  })
+  // 只有作者和 ID，没有标题（标题由扫描回退为原文件名）。
+  expect(parseLocalWorkName('示例作者(example_user)')).toEqual({
+    title: '',
+    author: '示例作者',
+    authorId: 'example_user'
+  })
+  // 全角冒号 + `(@ID)` 形式。
+  expect(parseLocalWorkName('示例作者：（@example_user）随手拍')).toEqual({
+    title: '随手拍',
+    author: '示例作者',
+    authorId: 'example_user'
+  })
+  // `@ID 标题` 前缀，没有单独的昵称，用 ID 作为作者名。
+  expect(parseLocalWorkName('@example_user 随手拍')).toEqual({
+    title: '随手拍',
+    author: 'example_user',
+    authorId: 'example_user'
+  })
+  // 括号里是数字或中文等非 ID 内容时整串按标题处理。
+  expect(parseLocalWorkName('X(5)')).toEqual({ title: 'X(5)', author: '', authorId: null })
+  expect(parseLocalWorkName('X(10)')).toEqual({ title: 'X(10)', author: '', authorId: null })
+  expect(parseLocalWorkName('只有（5）没有作者')).toEqual({
+    title: '只有（5）没有作者',
+    author: '',
+    authorId: null
+  })
+  // 没有 `(id)` 时按 `作者-标题` 解析，作者 ID 为空。
+  expect(parseLocalWorkName('大志 -Taishi（中文版）多体位打桩')).toEqual({
+    title: 'Taishi（中文版）多体位打桩',
+    author: '大志',
+    authorId: null
+  })
+  expect(parseLocalWorkName('ranezz-19岁女大学生正是做爱的最好的状态')).toEqual({
+    title: '19岁女大学生正是做爱的最好的状态',
+    author: 'ranezz',
+    authorId: null
+  })
+  expect(parseLocalWorkName('WangLL96-20261031-好屁股，嘿嘿～')).toEqual({
+    title: '20261031-好屁股，嘿嘿～',
+    author: 'WangLL96',
+    authorId: null
+  })
+  expect(parseLocalWorkName('小罗的异想世界－上岸上岸，何处是岸')).toEqual({
+    title: '上岸上岸，何处是岸',
+    author: '小罗的异想世界',
+    authorId: null
+  })
+  // 连字符前是日期或为空时不算作者。
+  expect(parseLocalWorkName('20240502-随手拍')).toEqual({
+    title: '20240502-随手拍',
+    author: '',
+    authorId: null
+  })
+  expect(parseLocalWorkName('-激情四射-标题')).toEqual({
+    title: '-激情四射-标题',
+    author: '',
+    authorId: null
+  })
   expect(parseLocalWorkName('普通名字')).toEqual({ title: '普通名字', author: '', authorId: null })
-  expect(parseLocalWorkName('只有（id）没有作者')).toMatchObject({ author: '', authorId: null })
+  // 实际样本。
+  expect(parseLocalWorkName('不知道你说啥(_sasaahh)')).toEqual({
+    title: '',
+    author: '不知道你说啥',
+    authorId: '_sasaahh'
+  })
+  expect(parseLocalWorkName('emmyy(sweeet_emmyy)favorite angle 👀🤭')).toEqual({
+    title: 'favorite angle 👀🤭',
+    author: 'emmyy',
+    authorId: 'sweeet_emmyy'
+  })
+  expect(parseLocalWorkName('vkrjwjxu：（@jfbbesoxosl77）如果可以和喜欢的人做爱就好了')).toEqual({
+    title: '如果可以和喜欢的人做爱就好了',
+    author: 'vkrjwjxu',
+    authorId: 'jfbbesoxosl77'
+  })
+  expect(parseLocalWorkName('@1cd0DYmqhr2833 夜里被掐着腰猛干')).toEqual({
+    title: '夜里被掐着腰猛干',
+    author: '1cd0DYmqhr2833',
+    authorId: '1cd0DYmqhr2833'
+  })
+})
+
+it('reads download-folder names in the title-first order', () => {
+  expect(parseLocalWorkName('（原创）标题_-_示例站点', { titleFirst: true })).toEqual({
+    title: '（原创）标题',
+    author: '',
+    authorId: null
+  })
+  expect(parseLocalWorkName('[原创] 标题 - 示例站 Tv', { titleFirst: true })).toEqual({
+    title: '[原创] 标题',
+    author: '',
+    authorId: null
+  })
+  expect(parseLocalWorkName('标题-示例视频站', { titleFirst: true })).toEqual({
+    title: '标题',
+    author: '',
+    authorId: null
+  })
+  expect(parseLocalWorkName('普通名字', { titleFirst: true })).toEqual({
+    title: '普通名字',
+    author: '',
+    authorId: null
+  })
+  // Outside download folders the usual `作者-标题` order still applies.
+  expect(parseLocalWorkName('作者-标题')).toEqual({
+    title: '标题',
+    author: '作者',
+    authorId: null
+  })
+})
+
+it('applies the title-first rule only inside download folders', async () => {
+  const root = tempRoot('mylike-scan-test-')
+  const download = join(root, 'vivo_browser')
+  const normal = join(root, '普通目录')
+  mkdirSync(download)
+  mkdirSync(normal)
+  touch(join(download, '（原创）标题_-_站点名.mp4'))
+  touch(join(normal, '作者-标题.mp4'))
+  const scanned = await scanLocalFolder(root)
+  expect(scanned.works).toEqual([])
+  const byTitle = new Map(scanned.children.map((child) => [child.title, child.works]))
+  expect(byTitle.get('vivo_browser')?.map((work) => [work.title, work.author])).toEqual([
+    ['（原创）标题', '']
+  ])
+  expect(byTitle.get('普通目录')?.map((work) => [work.title, work.author])).toEqual([['标题', '作者']])
+  const direct = await scanLocalFolder(download)
+  expect(direct.works.map((work) => [work.title, work.author])).toEqual([['（原创）标题', '']])
 })
 
 it('reads the date written in a local file name in several common formats', () => {
@@ -102,6 +234,19 @@ it('does not read an id suffix as the time part of a date', () => {
   )
   expect(parseLocalDateFromName('20240501_123456')).toBe(
     Math.floor(new Date(2024, 4, 1, 12, 34, 56).getTime() / 1000)
+  )
+})
+
+it('ignores numbers inside the author id when reading a local date', () => {
+  expect(parseLocalDateFromName('Luofei(Luofei19971010)-20260923 .mp4')).toBe(
+    Math.floor(new Date(2026, 8, 23).getTime() / 1000)
+  )
+  expect(parseLocalDateFromName('Luofei(Luofei19971010)-20220923-一起重温')).toBe(
+    Math.floor(new Date(2022, 8, 23).getTime() / 1000)
+  )
+  expect(parseLocalDateFromName('@user20240501 随手拍')).toBeNull()
+  expect(stripLocalDateFromName('Luofei(Luofei19971010)-20220923-一起重温')).toBe(
+    'Luofei(Luofei19971010)-一起重温'
   )
 })
 
@@ -147,6 +292,7 @@ it('scans a folder into root works, direct subfolders and grouped galleries', as
     [
       'gallery:随手拍',
       'gallery:另一张',
+      'text:说明',
       'video:1000000000000000001',
       'video:未命名作品',
       'video:随手拍'
@@ -166,6 +312,38 @@ it('scans a folder into root works, direct subfolders and grouped galleries', as
   expect(scanned.children[0]).toMatchObject({
     title: '二级文件夹',
     works: [{ kind: 'video', title: '子文件夹视频' }]
+  })
+})
+
+it('fills author and id when names lack the dash separator or use an @ id', async () => {
+  const root = tempRoot('mylike-scan-author-forms-test-')
+  touch(join(root, '不知道你说啥(_sasaahh).jpg'))
+  touch(join(root, 'emmyy(sweeet_emmyy)favorite angle 👀🤭.mp4'))
+  touch(join(root, 'vkrjwjxu：（@jfbbesoxosl77）如果可以和喜欢的人做爱就好了.jpg'))
+  touch(join(root, '@chouthur.mp4'))
+  touch(join(root, 'X(5).mp4'))
+  touch(join(root, 'ranezz-19岁女大学生正是做爱的最好的状态.mp4'))
+  const scanned = await scanLocalFolder(root)
+  const byTitle = (title: string) => scanned.works.find((work) => work.title === title)!
+  const byAuthor = (author: string) => scanned.works.find((work) => work.author === author)!
+  // 没有正文时标题回退为「未命名作品」，不再保留原来的 `作者(ID)`。
+  expect(byAuthor('不知道你说啥')).toMatchObject({
+    title: '未命名作品',
+    authorId: '_sasaahh'
+  })
+  expect(byTitle('favorite angle 👀🤭')).toMatchObject({
+    author: 'emmyy',
+    authorId: 'sweeet_emmyy'
+  })
+  expect(byTitle('如果可以和喜欢的人做爱就好了')).toMatchObject({
+    author: 'vkrjwjxu',
+    authorId: 'jfbbesoxosl77'
+  })
+  expect(byAuthor('chouthur')).toMatchObject({ title: '未命名作品', authorId: 'chouthur' })
+  expect(byTitle('X(5)')).toMatchObject({ author: '', authorId: null })
+  expect(byTitle('19岁女大学生正是做爱的最好的状态')).toMatchObject({
+    author: 'ranezz',
+    authorId: null
   })
 })
 
@@ -203,6 +381,93 @@ it('groups same-name videos whose part number has no underscore', async () => {
   ])
   expect(scanned.works.map((work) => `${work.kind}:${work.title}`).sort()).toEqual(
     ['video:示例无下划线分段', 'video:只有一段2', 'video:未命名作品'].sort()
+  )
+})
+
+it('merges gallery images whose file names differ only by whitespace', async () => {
+  const root = tempRoot('mylike-scan-gallery-space-test-')
+  touch(join(root, '示例作者(example_user)-图集标题  _1.jpg'))
+  touch(join(root, '示例作者(example_user)-图集标题  _2.jpg'))
+  touch(join(root, '示例作者(example_user)-图集标题_3.jpg'))
+  const scanned = await scanLocalFolder(root)
+  expect(scanned.works).toHaveLength(1)
+  const gallery = scanned.works[0]!
+  expect(gallery.kind).toBe('gallery')
+  expect(gallery.title).toBe('图集标题')
+  expect(gallery.author).toBe('示例作者')
+  expect(gallery.authorId).toBe('example_user')
+  expect(gallery.imagePaths?.map((path) => basename(path))).toEqual([
+    '示例作者(example_user)-图集标题  _1.jpg',
+    '示例作者(example_user)-图集标题  _2.jpg',
+    '示例作者(example_user)-图集标题_3.jpg'
+  ])
+})
+
+it('merges same-name gallery images split across direct subfolders into the scanned folder', async () => {
+  const root = tempRoot('mylike-scan-cross-folder-gallery-test-')
+  const first = join(root, '子文件夹1')
+  const second = join(root, '子文件夹2')
+  mkdirSync(first)
+  mkdirSync(second)
+  touch(join(first, '示例作者(example_user)-名字-名称_1.jpg'))
+  touch(join(second, '示例作者(example_user)-名字-名称_2.jpg'))
+  touch(join(first, '单独图.jpg'))
+  touch(join(second, '另一个_1.jpg'))
+  const scanned = await scanLocalFolder(root)
+  expect(scanned.works).toHaveLength(1)
+  const merged = scanned.works[0]!
+  expect(merged.kind).toBe('gallery')
+  expect(merged.title).toBe('名字-名称')
+  expect(merged.author).toBe('示例作者')
+  expect(merged.authorId).toBe('example_user')
+  expect(merged.imagePaths?.map((path) => basename(path))).toEqual([
+    '示例作者(example_user)-名字-名称_1.jpg',
+    '示例作者(example_user)-名字-名称_2.jpg'
+  ])
+  // Merged images leave no duplicate work behind in either subfolder.
+  expect(scanned.children.map((child) => child.title)).toEqual(['子文件夹1', '子文件夹2'])
+  expect(scanned.children[0]!.works.map((work) => work.title)).toEqual(['单独图'])
+  expect(scanned.children[1]!.works.map((work) => work.title)).toEqual(['另一个'])
+})
+
+it('merges videos and galleries from the same series by author, id, date and prefix', async () => {
+  const root = tempRoot('mylike-scan-series-test-')
+  // 同作者 + 同作者 ID + 同日期 + 同标题前缀：合并成一个多段作品。
+  touch(join(root, '示例作者(example_user)-系列名-上_20261111_1.mp4'))
+  touch(join(root, '示例作者(example_user)-系列名-中_20261111_2.mp4'))
+  touch(join(root, '示例作者(example_user)-系列名-下_20261111_3.mp4'))
+  touch(join(root, '示例作者(example_user)-图集系列-上_20261111_1.jpg'))
+  touch(join(root, '示例作者(example_user)-图集系列-下_20261111_2.jpg'))
+  // 作者不同、日期不同、前缀不同、前缀只有一个字符：都不合并。
+  touch(join(root, '另一作者(other_user)-系列名-丙_20261111_1.mp4'))
+  touch(join(root, '示例作者(example_user)-系列名-番外_20261112_1.mp4'))
+  touch(join(root, '示例作者(example_user)-另一系列-甲_20261111_1.mp4'))
+  touch(join(root, '示例作者(example_user)-X-甲_20261111_1.mp4'))
+  touch(join(root, '示例作者(example_user)-X-乙_20261111_2.mp4'))
+  const scanned = await scanLocalFolder(root)
+  const video = scanned.works.find((work) => work.kind === 'video' && work.title === '系列名')!
+  expect(video.videoPaths?.map((path) => basename(path))).toEqual([
+    '示例作者(example_user)-系列名-上_20261111_1.mp4',
+    '示例作者(example_user)-系列名-中_20261111_2.mp4',
+    '示例作者(example_user)-系列名-下_20261111_3.mp4'
+  ])
+  expect(video.author).toBe('示例作者')
+  expect(video.authorId).toBe('example_user')
+  const gallery = scanned.works.find((work) => work.kind === 'gallery' && work.title === '图集系列')!
+  expect(gallery.imagePaths?.map((path) => basename(path))).toEqual([
+    '示例作者(example_user)-图集系列-上_20261111_1.jpg',
+    '示例作者(example_user)-图集系列-下_20261111_2.jpg'
+  ])
+  expect(scanned.works.map((work) => `${work.kind}:${work.title}`).sort()).toEqual(
+    [
+      'video:系列名',
+      'gallery:图集系列',
+      'video:系列名-丙',
+      'video:系列名-番外',
+      'video:另一系列-甲',
+      'video:X-甲',
+      'video:X-乙'
+    ].sort()
   )
 })
 
@@ -275,6 +540,7 @@ it('imports local folders as drawers with local subfolders and plays freely with
     videoPath: 'C:\\Videos\\a.mp4',
     videoPaths: ['C:\\Videos\\a.mp4'],
     imagePaths: [],
+    textPath: null,
     coverPath: null
   })
   // Folder-scoped queries return the imported works with the requested sort.
@@ -540,6 +806,130 @@ it('stores ordered video segments for a same-name video group', () => {
     videoPath: 'C:\\v\\a.mp4',
     videoPaths: ['C:\\v\\a.mp4', 'C:\\v\\a_1.mp4'],
     imagePaths: [],
+    textPath: null,
     coverPath: null
+  })
+})
+
+it('finds a merged local work by any of its source file names', () => {
+  const { store } = setup()
+  const id = localId('12')
+  store.call('favoriteLocalFolderImport', {
+    accountId: 'a',
+    remoteId: 'remote-a',
+    folders: [
+      {
+        title: '系列视频',
+        folderPath: 'C:\\v',
+        works: [
+          {
+            work: localWork(id, { title: '系列', author: '示例作者', authorId: 'example_user' }),
+            kind: 'video',
+            videoPath: 'C:\\v\\示例作者(example_user)-系列-上 好美 好神圣_1.mp4',
+            videoPaths: [
+              'C:\\v\\示例作者(example_user)-系列-上 好美 好神圣_1.mp4',
+              'C:\\v\\示例作者(example_user)-系列-下 好美 好神圣_2.mp4'
+            ],
+            imagePaths: [],
+            folderPath: 'C:\\v'
+          }
+        ],
+        children: []
+      }
+    ]
+  })
+  const drawerId = store.call('favoriteDrawers', { accountId: 'a' })[0]!.id
+  const query = {
+    accountId: 'a',
+    source: 'favorites' as const,
+    mediaType: 'all' as const,
+    year: null,
+    month: null,
+    sort: 'duration' as const,
+    direction: 'desc' as const,
+    offset: 0,
+    limit: 60,
+    folderIds: [drawerId]
+  }
+  // 合并后标题是公共前缀，搜索结果仍应能命中任意一段的原始文件名。
+  expect(store.call('query', { ...query, search: '好美 好神圣' }).items.map((w) => w.id)).toEqual([id])
+  expect(store.call('query', { ...query, search: '系列-下' }).total).toBe(1)
+  expect(store.call('query', { ...query, search: '不存在的关键字' }).total).toBe(0)
+})
+
+it('scans Folio text formats as local text works and keeps their file path', async () => {
+  const root = tempRoot('mylike-scan-text-test-')
+  touch(join(root, '示例作者（example_user）-长夜.epub'))
+  touch(join(root, '读书笔记.md'))
+  touch(join(root, '2024-05-02-旧书籍.txt'))
+  touch(join(root, '诗集.json.gz'))
+  touch(join(root, '手册.pdf'))
+  touch(join(root, '封面.jpg'))
+  const scanned = await scanLocalFolder(root)
+  const texts = scanned.works.filter((work) => work.kind === 'text')
+  expect(
+    texts
+      .map(
+        (work) =>
+          `${work.title}|${work.author}|${work.authorId ?? ''}|${basename(work.textPath ?? '')}`
+      )
+      .sort()
+  ).toEqual(
+    [
+      '长夜|示例作者|example_user|示例作者（example_user）-长夜.epub',
+      '读书笔记|||读书笔记.md',
+      '旧书籍|||2024-05-02-旧书籍.txt',
+      '诗集|||诗集.json.gz',
+      '手册|||手册.pdf'
+    ].sort()
+  )
+  // A text file and a picture of the same name stay two separate works.
+  expect(scanned.works.some((work) => work.kind === 'gallery')).toBe(true)
+})
+
+it('stores a local text work with its file path and syncs it by that path', async () => {
+  const { store } = setup()
+  const root = tempRoot('mylike-local-text-store-test-')
+  const bookPath = join(root, '示例作者（example_user）-长夜.epub')
+  touch(bookPath)
+  const scanned = await scanLocalFolder(root)
+  const id = localId('12')
+  const created = store.call('favoriteLocalFolderImport', {
+    accountId: 'a',
+    remoteId: 'remote-a',
+    folders: [
+      {
+        title: '书夹',
+        folderPath: root,
+        works: [
+          {
+            work: localWork(id, { mediaType: 'text', title: '长夜', author: '示例作者', coverUrl: null }),
+            kind: 'text',
+            textPath: bookPath,
+            imagePaths: [],
+            folderPath: root
+          }
+        ],
+        children: []
+      }
+    ]
+  })
+  const drawerId = created.drawers[0]!.id
+  expect(store.call('localWorkMedia', { workId: id })).toMatchObject({
+    kind: 'text',
+    textPath: bookPath
+  })
+  // The sync matches the text work by its file path, so it keeps its id.
+  const sync = store.call('localFolderSync', {
+    accountId: 'a',
+    drawerId,
+    rootPath: root,
+    works: scanned.works,
+    children: []
+  })
+  expect(sync).toMatchObject({ added: 0, updated: 1, removed: 0 })
+  expect(store.call('localWorkMedia', { workId: id })).toMatchObject({
+    kind: 'text',
+    textPath: bookPath
   })
 })

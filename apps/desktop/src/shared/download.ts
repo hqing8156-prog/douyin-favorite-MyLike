@@ -9,6 +9,11 @@ export interface DownloadProgress {
   receivedBytes: number
   /** Size of the current item when the CDN reports a content length. */
   totalBytes: number | null
+  /**
+   * Overall completion in 0..1 when the exporter reports it directly. Used by
+   * exports whose work is not measured in bytes (PDF stages and printing).
+   */
+  fraction?: number
 }
 
 /**
@@ -17,6 +22,8 @@ export interface DownloadProgress {
  * indeterminate indicator instead of a fake percentage.
  */
 export function downloadProgressFraction(progress: DownloadProgress): number | null {
+  if (typeof progress.fraction === 'number' && Number.isFinite(progress.fraction))
+    return Math.min(1, Math.max(0, progress.fraction))
   const item =
     progress.totalBytes && progress.totalBytes > 0
       ? Math.min(1, progress.receivedBytes / progress.totalBytes)

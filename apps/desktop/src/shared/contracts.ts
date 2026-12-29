@@ -443,6 +443,9 @@ export const commands = {
   pickSenseVoiceModelDirectory: z.object({}),
   senseVoiceModelStatus: z.object({}),
   downloadSenseVoiceModel: z.object({}),
+  pickFolioDirectory: z.object({}),
+  folioResourcesStatus: z.object({}),
+  downloadFolioResources: z.object({}),
   downloadVideo: z.object({
     accountId: idSchema,
     workId: workIdSchema,
@@ -608,9 +611,20 @@ export interface MediaLocal {
   images?: ({ url?: string | null; liveUrl?: string | null } | null)[]
   music?: string | null
 }
+/** A text/EPUB file from a local folder, read by the Folio reader. */
+export interface MediaTextBook {
+  /** App protocol address serving the file's bytes (mylike://local/book/<workId>). */
+  url: string
+  /** Original file name with extension; Folio picks its reader by extension. */
+  name: string
+  /** Opaque version of the file (size + modification time); a change re-sets the book. */
+  fingerprint: string
+}
 export interface Media {
   work: Work
   caption?: string
+  /** Present for a local-folder text work: the source file Folio imports as a book. */
+  textBook?: MediaTextBook
   videos: string[]
   /** Same-name local video segments that belong to one video work, played in order. */
   videoParts?: string[]
@@ -915,6 +929,23 @@ export interface SenseVoiceDownloadProgress {
   totalBytes: number
   message: string | null
 }
+export interface FolioResourcesStatus {
+  /** Effective resource directory: the custom path when set, otherwise the managed default. */
+  directory: string
+  installed: boolean
+  missing: string[]
+  /** Download size of the resource archive in bytes. */
+  sizeBytes: number
+  /** True when the app itself ships the reader files (development builds and end-to-end tests). */
+  bundled: boolean
+}
+export type FolioDownloadState = 'downloading' | 'done' | 'failed'
+export interface FolioDownloadProgress {
+  state: FolioDownloadState
+  receivedBytes: number
+  totalBytes: number
+  message: string | null
+}
 export interface Snapshot {
   update?: AppUpdateInfo | null
   aiClassification: AiClassificationProgress | null
@@ -1028,11 +1059,13 @@ export interface FavoriteFolder {
 /** A work scanned from a local folder, ready to be stored by the database worker. */
 export interface LocalMediaWorkEntry {
   work: Work
-  kind: 'video' | 'gallery'
+  kind: 'video' | 'gallery' | 'text'
   videoPath?: string | null
   /** All video files of a same-name video group, in playback order. */
   videoPaths?: string[]
   imagePaths: string[]
+  /** The EPUB/text/markdown file of a text work. */
+  textPath?: string | null
   coverPath?: string | null
   folderPath: string
 }
@@ -1042,12 +1075,19 @@ export interface LocalMediaFolderEntry {
   works: LocalMediaWorkEntry[]
   children: { title: string; works: LocalMediaWorkEntry[] }[]
 }
+/** A text work standing for its folder: its title and author draw a Folio-style book cover. */
+export interface FolderTextCover {
+  title: string
+  author: string
+}
 export interface FavoriteDrawerChild {
   id: string
   title: string
   localCount: number
   localOnly?: boolean
   coverUrl?: string | null
+  /** First text work in the child folder, when it has no picture cover to show instead. */
+  textCover?: FolderTextCover | null
 }
 /** Progress of a background import of a Douyin collection into a drawer. */
 export interface DrawerImportProgress {
@@ -1129,6 +1169,8 @@ export interface FavoriteDrawer {
   importedContent?: boolean
   /** Drawer created from local folders; hides cloud-only actions such as downloads. */
   localMedia?: boolean
+  /** First text work of the drawer folder itself, when it has no picture cover. */
+  textCover?: FolderTextCover | null
   children: FavoriteDrawerChild[]
 }
 export interface PendingFavoriteWrite {
@@ -1394,6 +1436,9 @@ export interface Outputs {
   pickSenseVoiceModelDirectory: string | null
   senseVoiceModelStatus: SenseVoiceModelStatus
   downloadSenseVoiceModel: null
+  pickFolioDirectory: string | null
+  folioResourcesStatus: FolioResourcesStatus
+  downloadFolioResources: null
   downloadVideo: { fileName: string }
   downloadWork: { fileNames: string[] }
   setDownloadTaskPaused: null
@@ -1425,5 +1470,6 @@ export interface DesktopAPI {
   onDrawerImportProgress(callback: (progress: DrawerImportProgress) => void): () => void
   onUpdateProgress(callback: (progress: UpdateDownloadProgress) => void): () => void
   onSenseVoiceProgress(callback: (progress: SenseVoiceDownloadProgress) => void): () => void
+  onFolioProgress(callback: (progress: FolioDownloadProgress) => void): () => void
   onBeforeQuit(callback: () => Promise<void>): () => void
 }

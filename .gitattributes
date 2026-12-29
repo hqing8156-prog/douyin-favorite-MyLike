@@ -9,6 +9,7 @@ legacy/.gitignore text eol=lf
 
 # Binary application assets and media fixtures
 *.png binary
+*.webp binary
 *.ico binary
 *.mp4 binary
 *.webm binary

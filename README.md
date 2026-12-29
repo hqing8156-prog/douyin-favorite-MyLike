@@ -27,25 +27,56 @@
 
 > 截图为示例数据，不包含真实账号、作品或收藏夹信息。
 
-### 喜欢的内容
-
-![喜欢的内容](assets/readme/likes-preview.png)
-
-### 仪表盘
-
-![仪表盘](assets/readme/dashboard-preview.png)
-
-### AI 自动分类
-
-![AI 自动分类](assets/readme/ai-classify-preview.png)
-
-### 本地收藏夹管理
-
-![本地收藏夹管理](assets/readme/local-folders-preview.png)
-
-### 写回云端
-
-![选择写回范围](assets/readme/writeback-preview.png)
+<table width="100%">
+  <tr>
+    <td width="50%" align="center" valign="top">
+      <img src="assets/readme/likes-preview.webp" alt="喜欢的内容" width="100%" />
+      <br />
+      <sub><b>喜欢的内容</b> · 按类型、时长与年月筛选，支持多种排序</sub>
+    </td>
+    <td width="50%" align="center" valign="top">
+      <img src="assets/readme/dashboard-preview.webp" alt="仪表盘" width="100%" />
+      <br />
+      <sub><b>仪表盘</b> · 收录统计、收录足迹与喜欢的作者</sub>
+    </td>
+  </tr>
+  <tr>
+    <td width="50%" align="center" valign="top">
+      <img src="assets/readme/ai-classify-preview.webp" alt="AI 自动分类" width="100%" />
+      <br />
+      <sub><b>AI 自动分类</b> · 勾选目标收藏夹，AI 自动归类，可同时归入多个</sub>
+    </td>
+    <td width="50%" align="center" valign="top">
+      <img src="assets/readme/local-folders-preview.webp" alt="本地收藏夹管理" width="100%" />
+      <br />
+      <sub><b>本地收藏夹管理</b> · 在收藏夹列表里新建、改名或删除</sub>
+    </td>
+  </tr>
+  <tr>
+    <td width="50%" align="center" valign="top">
+      <img src="assets/readme/writeback-preview.webp" alt="写回云端" width="100%" />
+      <br />
+      <sub><b>写回云端</b> · 选择范围，把本机新增的收藏夹和作品补写到抖音</sub>
+    </td>
+    <td width="50%" align="center" valign="top">
+      <img src="assets/readme/cabinets-preview.webp" alt="收藏柜与抽屉" width="100%" />
+      <br />
+      <sub><b>收藏柜与抽屉</b> · 把相关收藏夹收进抽屉，合并浏览、搜索与播放</sub>
+    </td>
+  </tr>
+  <tr>
+    <td width="50%" align="center" valign="top">
+      <img src="assets/readme/bookshelf-preview.webp" alt="文字作品书架" width="100%" />
+      <br />
+      <sub><b>文字作品书架</b> · 打开过的文字作品摆上 Folio 的 3D 书架</sub>
+    </td>
+    <td width="50%" align="center" valign="top">
+      <img src="assets/readme/book-reader-preview.webp" alt="双页阅读" width="100%" />
+      <br />
+      <sub><b>双页阅读</b> · 文字作品以 Folio 的双页书籍排版阅读</sub>
+    </td>
+  </tr>
+</table>
 
 ## 下载
 

@@ -6,7 +6,7 @@ import {
   type Locator,
   type Page
 } from '@playwright/test'
-import { mkdtempSync, writeFileSync, rmSync, readdirSync, existsSync, readFileSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, writeFileSync, rmSync, readdirSync, existsSync, readFileSync } from 'node:fs'
 import { basename, dirname, join, resolve } from 'node:path'
 import { tmpdir } from 'node:os'
 import type { Command, QueueState } from '../../src/shared/contracts'
@@ -286,7 +286,22 @@ async function installPlatform(accountId: string, slow?: 'identity' | 'page') {
                 aweme_id: id,
                 desc: (globalThis as any).__mylikeLongCaption || `队列作品 ${i + 1}`,
                 create_time: 1700000000 + i,
-                author: { nickname: '测试作者' }
+                author: { nickname: '测试作者' },
+                ...((globalThis as any).__mylikeArticle
+                  ? {
+                      video: { cover: { url_list: ['https://fixture.douyinpic.com/cover.svg'] } },
+                      article_info: JSON.stringify({
+                        article_title: '测试长文',
+                        article_content: JSON.stringify({
+                          markdown:
+                            '![](https://fixture.douyinpic.com/1.svg)\n\n' +
+                            '# 一 · 时代背景\n\n' +
+                            '所有政权的长期统治，<br/>都离不开稳定的经济基础。<br/>\n\n' +
+                            '长文测试段落。\n\n'.repeat(150)
+                        })
+                      })
+                    }
+                  : {})
               })),
               max_cursor: '0',
               has_more: 0
@@ -509,13 +524,17 @@ async function installPlatform(accountId: string, slow?: 'identity' | 'page') {
               },
               ...((globalThis as any).__mylikeArticle
                 ? {
+                    video: {
+                      play_addr_h264: { url_list: [`https://fixture.douyinvod.com/video-${detailId}.mp4`] },
+                      cover: { url_list: ['https://fixture.douyinpic.com/cover.svg'] }
+                    },
                     article_info: JSON.stringify({
                       article_title: '测试长文',
                       article_content: JSON.stringify({
                         markdown:
                           '![](https://fixture.douyinpic.com/1.svg)\n\n' +
                           '# 一 · 时代背景\n\n' +
-                          '所有政权的长期统治，都离不开稳定的经济基础。\n\n' +
+                          '所有政权的长期统治，<br/>都离不开稳定的经济基础。<br/>\n\n' +
                           '长文测试段落。\n\n'.repeat(150)
                       })
                     })
@@ -704,6 +723,14 @@ async function prepareQueue(count = 3, gallery = false, portrait = false, captio
   expect((await invoke('collectPage', { accountId, continue: false })).ok).toBe(true)
   await expect(page.locator('.list-caption')).toContainText(`${count} 条内容`)
   return { accountId, ids }
+}
+/** 文字作品默认是单页（一长条滚动）；Folio 原版阅读器的测试先在偏好里切到双页。 */
+async function useDoublePageText() {
+  const preferences = (await invoke('snapshot')).data.playbackPreferences
+  await invoke('playbackPreferences', { preferences: { ...preferences, textDisplay: 'double' } })
+  await expect
+    .poll(async () => (await invoke('snapshot')).data.playbackPreferences.textDisplay)
+    .toBe('double')
 }
 test('downloads selected liked videos to the configured directory', async () => {
   test.setTimeout(testTimeout(90_000))
@@ -3663,48 +3690,517 @@ test('opens long captions in a resizable side reader when selected', async () =>
   await expect(reader).toHaveCount(0)
 })
 
-test('opens text works as a scrollable reading view without playback chrome', async ({}, info) => {
-  test.setTimeout(testTimeout(60000))
+test('opens text works in the original Folio 3D reader without playback chrome', async ({}, info) => {
+  test.setTimeout(testTimeout(360000))
   await prepareQueue(2)
   await app.evaluate(() => {
     ;(globalThis as any).__mylikeArticle = true
   })
+  await useDoublePageText()
   await page.getByRole('button', { name: '顺序播放', exact: true }).click()
-  const article = page.locator('.article-view')
+  const article = page.locator('.article-view.folio-view')
   await expect(article).toBeVisible()
+  const frameElement = article.locator('iframe.folio-frame')
+  await expect(frameElement).toBeVisible()
+  await expect(frameElement).toHaveAttribute('src', /folio\/index\.html$/)
   const title = (await invoke('snapshot')).data.playback.work.title
-  await expect(article.locator('h1')).toHaveText(title)
-  await expect(article.getByRole('heading', { name: '一 · 时代背景', exact: true })).toBeVisible()
-  await expect(article).toContainText('所有政权的长期统治，都离不开稳定的经济基础。')
-  const image = article.locator('.article-image img')
-  await expect(image).toHaveAttribute('src', /^mylike:\/\/cover\/\?url=.+&account=/)
+  const folioFrame = () =>
+    page.frames().find((candidate) => /\/folio\/index\.html/.test(candidate.url()))
+  // The embedded original Folio library boots its three.js shelf, then the MyLike
+  // bridge typesets the markdown with Folio's own textbook.js / compose.js and opens it.
   await expect
-    .poll(() =>
-      image.evaluate((node) => {
-        const pixel = node as HTMLImageElement
-        return pixel.complete ? pixel.naturalWidth : 0
-      })
+    .poll(
+      async () => {
+        const frame = folioFrame()
+        if (!frame) return false
+        return frame
+          .evaluate((wanted) => {
+            const reader = (window as any).folio?.reader
+            return Boolean(
+              reader &&
+              reader.isOpen &&
+              reader.phase === 'reading' &&
+              reader.meta?.title === wanted &&
+              // the work's title page opens first (4 pages), while the body is
+              // on its way; the full typeset book that replaces it has more
+              reader.meta?.pages > 4
+            )
+          }, title)
+          .catch(() => false)
+      },
+      { timeout: 90000, intervals: [250, 500, 1000] }
     )
-    .toBe(640)
-  // The body uses the whole reading column instead of being clamped to two lines.
-  const widths = await page.evaluate(() => {
-    const sheet = document.querySelector('.article-sheet')!.getBoundingClientRect(),
-      body = document.querySelector('.article-body')!.getBoundingClientRect(),
-      paragraph = document.querySelector('.article-paragraph')!.getBoundingClientRect()
-    return { sheet: sheet.width, body: body.width, paragraph: paragraph.width }
+    .toBe(true)
+  const frame = folioFrame()!
+  await expect.poll(() => frame.evaluate(() => document.body.dataset.mode)).toBe('reading')
+  const meta = await frame.evaluate(() => {
+    const reader = (window as any).folio.reader
+    return {
+      title: reader.meta.title,
+      pages: reader.meta.pages,
+      text: Boolean(reader.meta.text),
+      style: reader.meta.text?.style,
+      choice: reader.meta.text?.choice
+    }
   })
-  expect(Math.abs(widths.body - widths.paragraph)).toBeLessThan(1)
-  expect(widths.sheet).toBeGreaterThan(widths.body)
+  expect(meta.title).toBe(title)
+  expect(meta.text).toBe(true)
+  expect(meta.pages).toBeGreaterThan(3)
+  // The app sets text works the way the original Folio page looks: the Modern
+  // style at its smallest face and tightest leading over the broadest measure,
+  // and no running title over the pages.
+  expect(meta.style).toBe('modern')
+  expect(meta.choice).toMatchObject({ style: 'modern', size: 0, lead: 0, wide: 0, head: false, front: 'title' })
+  // Douyin writes line breaks inside a paragraph as literal `<br/>`: the bridge
+  // joins them back into lines before typesetting, so Folio sets one block of
+  // text per paragraph instead of a hard break on every source line. The
+  // article's title and author head the title page, and its pictures travel
+  // with the book into the typesetter.
+  const source = await frame.evaluate(async () => {
+    const storePath = './js/store.js'
+    const store = await import(storePath)
+    const meta = (window as any).folio.reader.meta
+    const made = (await store.getMade(meta.id)) as { src?: Blob; pictures?: { url: string }[] } | null
+    return {
+      text: made?.src ? await made.src.text() : '',
+      pictures: (made?.pictures || []).map((p) => p.url)
+    }
+  })
+  expect(source.text).not.toMatch(/<br/i)
+  expect(source.text).toContain('所有政权的长期统治，都离不开稳定的经济基础。')
+  expect(source.text).toContain(`title: ${title}`)
+  expect(source.text).toContain('author: 测试作者')
+  expect(source.pictures).toContain('https://fixture.douyinpic.com/1.svg')
+  // The article's cover is printed under the title on the title page (and on the book's boards).
+  expect(source.pictures).toContain('mylike:cover')
+  // Original Folio reader chrome: the page tray over the 3D WebGL stage.
+  await expect(frame.locator('#tray')).toBeVisible()
+  // The interface is in Chinese (js/zh.js).
+  await expect(frame.locator('#tray')).toHaveAttribute('aria-label', '页面与工具')
+  await expect(frame.locator('#rb-close')).toHaveAttribute('aria-label', '返回')
+  await expect(frame.locator('#rb-next')).toHaveAttribute('aria-label', '下一页')
+  await expect(frame.locator('#rb-prev')).toHaveAttribute('aria-label', '上一页')
+  await expect(frame.locator('#light-btn')).toHaveAttribute('aria-label', '灯光与房间')
+  const stage = await frame.evaluate(() => {
+    const canvas = document.getElementById('stage') as HTMLCanvasElement
+    const rect = canvas.getBoundingClientRect()
+    return {
+      width: canvas.width,
+      height: canvas.height,
+      cssWidth: rect.width,
+      cssHeight: rect.height
+    }
+  })
+  expect(stage.cssWidth).toBeGreaterThan(300)
+  expect(stage.cssHeight).toBeGreaterThan(300)
+  // The tray shows the current spread; the next/previous buttons turn leaves.
+  const spread = () =>
+    frame.evaluate(() => ({
+      left: document.getElementById('rb-left')?.textContent ?? '',
+      right: document.getElementById('rb-right')?.textContent ?? '',
+      s: (window as any).folio.reader.s
+    }))
+  const first = await spread()
+  expect(first.left).not.toBe('')
+  // The leaf-turn animation runs on the WebGL frame clock, which is slow on
+  // software-rendered CI, so give each turn plenty of time to land.
+  const turnTimeout = 90_000
+  await frame.locator('#rb-next').click()
+  await expect
+    .poll(async () => (await spread()).s, { timeout: turnTimeout })
+    .toBeGreaterThan(first.s)
+  await expect(frame.locator('#rb-prev')).toBeEnabled()
+  await frame.locator('#rb-prev').click()
+  await expect.poll(async () => (await spread()).s, { timeout: turnTimeout }).toBe(first.s)
+  // Arrow keys turn the Folio pages and never change the MyLike queue work.
+  await frame.locator('#rb-pages').focus()
+  await page.keyboard.press('ArrowRight')
+  await expect
+    .poll(async () => (await spread()).s, { timeout: turnTimeout })
+    .toBeGreaterThan(first.s)
+  await page.keyboard.press('ArrowLeft')
+  await expect.poll(async () => (await spread()).s, { timeout: turnTimeout }).toBe(first.s)
+  expect((await invoke('snapshot')).data.playback.index).toBe(0)
   // 文字作品共用播放页：底部的播放/暂停按钮保留（用来控制背景音乐），
   // 但不会有视频进度条或图集分段进度条。
   await expect(page.getByRole('button', { name: /^(暂停播放|开始播放)$/ })).toHaveCount(1)
   await expect(page.locator('.seek-bar')).toHaveCount(0)
   await expect(page.locator('.gallery-progress')).toHaveCount(0)
-  await article.locator('.article-head').hover()
-  await page.mouse.wheel(0, 600)
-  await expect.poll(() => article.evaluate((node) => node.scrollTop)).toBeGreaterThan(0)
-  expect((await invoke('snapshot')).data.playback.index).toBe(0)
+  // Original light and room panel, now in Chinese.
+  await frame.locator('#light-btn').click()
+  await expect(frame.locator('#light-pop')).toBeVisible()
+  await expect(frame.locator('#light-pop')).toHaveAttribute('aria-label', '灯光与房间')
+  await expect(frame.locator('#lp-dark')).toHaveAttribute('aria-label', '暗色纸张')
+  await frame.locator('#light-btn').click()
+  await expect(frame.locator('#light-pop')).toBeHidden()
+  // Folio's own Aa panel is translated as well, and its size and leading
+  // sliders are the one place type size and leading are changed.
+  await frame.locator('#type-btn').click()
+  await expect(frame.locator('#panel-name')).toHaveText('版式')
+  await expect(frame.locator('#ty-steps input[data-k="size"]')).toHaveAttribute('aria-label', '字号')
+  await expect(frame.locator('#ty-steps input[data-k="lead"]')).toHaveAttribute('aria-label', '行距')
+  await expect(frame.locator('#ty-steps input[data-k="wide"]')).toHaveAttribute('aria-label', '版心')
+  await expect(frame.locator('#panel-body')).toContainText('段间留空')
+  await expect(frame.locator('#panel-body')).toContainText('每页显示标题')
+  const choiceOf = () =>
+    frame.evaluate(() => {
+      const reader = (window as any).folio.reader
+      return reader.isOpen && reader.phase === 'reading' ? (reader.meta.text?.choice ?? null) : null
+    })
+  const setStep = (key: 'size' | 'lead', value: number) =>
+    frame.locator(`#ty-steps input[data-k="${key}"]`).evaluate((el: HTMLInputElement, v: number) => {
+      el.value = String(v)
+      el.dispatchEvent(new Event('input', { bubbles: true }))
+      el.dispatchEvent(new Event('change', { bubbles: true }))
+    }, value)
+  // A move of the sliders re-sets the book through Folio's own reset. (A step
+  // equal to the style's own — leading 1 — is left out of the tidy choice, so
+  // it reads as the style's default.)
+  await setStep('size', 1)
+  await expect
+    .poll(async () => (await choiceOf())?.size ?? null, { timeout: 120_000, intervals: [250, 500, 1000] })
+    .toBe(1)
+  await setStep('lead', 1)
+  await expect
+    .poll(async () => (await choiceOf())?.lead ?? 1, { timeout: 120_000, intervals: [250, 500, 1000] })
+    .toBe(1)
+  // Back to the original page's setting for the rest of the run.
+  await setStep('size', 0)
+  await expect
+    .poll(async () => (await choiceOf())?.size ?? null, { timeout: 120_000, intervals: [250, 500, 1000] })
+    .toBe(0)
+  await setStep('lead', 0)
+  await expect
+    .poll(async () => (await choiceOf())?.lead ?? null, { timeout: 120_000, intervals: [250, 500, 1000] })
+    .toBe(0)
+  await frame.locator('#panel-close').click()
+  await expect(frame.locator('#panel')).toBeHidden()
   await screenshot(info.outputPath('article-view.png'))
+  // A spread of body text: the small, tight page the app sets, without a
+  // running title over it.
+  await frame.locator('#rb-next').click()
+  await expect
+    .poll(async () => (await spread()).s, { timeout: turnTimeout })
+    .toBeGreaterThan(first.s)
+  // The front matter (half-title, title page…) has roman numerals; the body
+  // begins at the first arabic page.
+  for (let i = 0; i < 5; i++) {
+    const label = ((await frame.locator('#rb-left').textContent()) || '').trim()
+    if (/^\d+$/.test(label)) break
+    const before = (await spread()).s
+    await frame.locator('#rb-next').click()
+    await expect.poll(async () => (await spread()).s, { timeout: turnTimeout }).toBeGreaterThan(before)
+  }
+  const body = await frame.evaluate(() => {
+    const reader = (window as any).folio.reader
+    return { head: reader.meta.text?.choice?.head, style: reader.meta.text?.style }
+  })
+  expect(body).toEqual({ head: false, style: 'modern' })
+  await screenshot(info.outputPath('article-view-body.png'))
+  for (let i = 0; i < 6; i++) {
+    const s = (await spread()).s
+    if (s <= first.s) break
+    await frame.locator('#rb-prev').click()
+    await expect.poll(async () => (await spread()).s, { timeout: turnTimeout }).toBeLessThan(s)
+  }
+  await expect.poll(async () => (await spread()).s, { timeout: turnTimeout }).toBe(first.s)
+  // Moving the type size on a body spread whose facing page is the title page
+  // keeps that spread; it never falls back to the cover.
+  await frame.locator('#rb-next').click()
+  await expect
+    .poll(async () => (await spread()).s, { timeout: turnTimeout })
+    .toBeGreaterThan(first.s)
+  const titleSpread = (await spread()).s
+  await frame.locator('#type-btn').click()
+  await expect(frame.locator('#panel-name')).toHaveText('版式')
+  await setStep('size', 1)
+  await expect
+    .poll(async () => (await choiceOf())?.size ?? null, { timeout: 120_000, intervals: [250, 500, 1000] })
+    .toBe(1)
+  expect((await spread()).s).toBe(titleSpread)
+  await setStep('size', 0)
+  await expect
+    .poll(async () => (await choiceOf())?.size ?? null, { timeout: 120_000, intervals: [250, 500, 1000] })
+    .toBe(0)
+  expect((await spread()).s).toBe(titleSpread)
+  await frame.locator('#panel-close').click()
+  await frame.locator('#rb-prev').click()
+  await expect.poll(async () => (await spread()).s, { timeout: turnTimeout }).toBe(first.s)
+  // The author on the title page: a right click copies the name, a left click
+  // opens the author's profile (as MyLike's own text reader did).
+  let authorAt: [number, number] = [0, 0]
+  await expect
+    .poll(
+      async () => {
+        const point = await frame.evaluate(async () => {
+          const textPath = './js/text.js'
+          const { boxes } = await import(textPath)
+          const reader = (window as any).folio.reader
+          const t = reader?.isOpen ? reader.text?.words(1) : null
+          if (!t) return null
+          const k = t.str.indexOf('测试作者')
+          if (k < 0) return null
+          const b = boxes(t, k, k + 4)[0]
+          if (!b) return null
+          return reader.pagePx(1, (b.x0 + b.x1) / 2, (b.y0 + b.y1) / 2)
+        })
+        if (point) authorAt = point as [number, number]
+        return point !== null
+      },
+      { timeout: 60000, intervals: [250, 500, 1000] }
+    )
+    .toBe(true)
+  const frameBox = (await frameElement.boundingBox())!
+  const authorX = frameBox.x + authorAt[0]
+  const authorY = frameBox.y + authorAt[1]
+  const notices = () =>
+    page.locator('.notice[role="status"], .notice[role="alert"]').allTextContents()
+  await page.mouse.click(authorX, authorY, { button: 'right' })
+  await expect
+    .poll(notices, { timeout: 15000 })
+    .toEqual(expect.arrayContaining([expect.stringContaining('作者“测试作者”已复制。')]))
+  await page.mouse.click(authorX, authorY)
+  await expect
+    .poll(notices, { timeout: 20000 })
+    .toEqual(
+      expect.arrayContaining([expect.stringMatching(/(?:正在读取|无法读取|已打开)作者“测试作者”/)])
+    )
+  expect((await spread()).s).toBe(first.s)
+  // Folio's Back button hands control back to MyLike instead of the Folio shelf.
+  await frame.locator('#rb-close').click()
+  await expect(article).toHaveCount(0)
+  await expect(page.getByRole('button', { name: '顺序播放', exact: true })).toBeVisible()
+})
+
+test('keeps the reader past the title page when the article body arrives late', async () => {
+  test.setTimeout(testTimeout(480000))
+  await app.evaluate(() => {
+    ;(globalThis as any).__mylikeArticle = true
+  })
+  await useDoublePageText()
+  await prepareQueue(1)
+  await page.getByRole('button', { name: '顺序播放', exact: true }).click()
+  const article = page.locator('.article-view.folio-view')
+  await expect(article).toBeVisible()
+  const folioFrame = () =>
+    page.frames().find((candidate) => /\/folio\/index\.html/.test(candidate.url()))
+  // Wait for the reader to be reading the opened work: the frame stays warm
+  // for the works sent to it afterwards.
+  await expect
+    .poll(
+      async () => {
+        const current = folioFrame()
+        if (!current) return false
+        return current
+          .evaluate(() => {
+            const reader = (window as any).folio?.reader
+            return Boolean(reader && reader.isOpen && reader.phase === 'reading')
+          })
+          .catch(() => false)
+      },
+      { timeout: 120000, intervals: [250, 500, 1000] }
+    )
+    .toBe(true)
+  const frame = folioFrame()!
+  // A text work whose body the platform has not returned yet: the reader
+  // stands it up on its waiting title page (title + author, front matter only).
+  const lateId = '9000000000000000001'
+  const send = (book: {
+    id: string
+    title: string
+    author: string
+    markdown: string
+    cover: string
+    date: string
+  }) =>
+    page.evaluate((payload) => {
+      const el = document.querySelector('iframe.folio-frame') as HTMLIFrameElement | null
+      el?.contentWindow?.postMessage({ type: 'mylike:open', book: payload }, '*')
+    }, book)
+  const coverUrl = `mylike://cover/?url=${encodeURIComponent('https://fixture.douyinpic.com/cover.svg')}`
+  await send({
+    id: lateId,
+    title: '迟到的正文',
+    author: '测试作者',
+    markdown: '',
+    cover: coverUrl,
+    date: ''
+  })
+  const isWaiting = () =>
+    frame
+      .evaluate(() => {
+        const reader = (window as any).folio?.reader
+        return Boolean(
+          reader &&
+            reader.isOpen &&
+            reader.phase === 'reading' &&
+            reader.meta?.mylikePending === true &&
+            reader.meta?.pages <= 4
+        )
+      })
+      .catch(() => false)
+  await expect.poll(isWaiting, { timeout: 120000, intervals: [250, 500, 1000] }).toBe(true)
+  // While the body is still on its way the cover is already imported: the
+  // article's cover prints on the waiting title page, and the book's outer
+  // cover is Folio's own stamped cloth binding in colours close to that cover.
+  const waitingCover = await frame.evaluate(async () => {
+    const reader = (window as any).folio.reader
+    const storePath = './js/store.js'
+    const store = await import(storePath)
+    const made = await store.getMade(reader.meta.id)
+    return {
+      coverMode: reader.meta.look?.coverMode,
+      cloth: reader.meta.look?.cloth,
+      cover: reader.meta.mylikeCover,
+      pictures: ((made?.pictures || []) as { url: string }[]).map((p) => p.url)
+    }
+  })
+  expect(waitingCover.coverMode).toBe('cloth')
+  expect(waitingCover.cloth).toMatch(/^#[0-9a-f]{6}$/i)
+  expect(waitingCover.cover).toBe(coverUrl)
+  expect(waitingCover.pictures).toContain('mylike:cover')
+  const spreadNow = () => frame.evaluate(() => Math.round((window as any).folio.reader.s))
+  const turnTimeout = 90_000
+  // Turn past the title page while the body is still on its way (the same
+  // turn as a click on the page's right half while the chrome is hidden).
+  await frame.evaluate(() => (window as any).folio.reader.next())
+  await expect.poll(spreadNow, { timeout: turnTimeout }).toBeGreaterThan(0)
+  // The body arrives: the full article is set into the same book, and the
+  // reader keeps its leaf past the title page instead of being sent back.
+  const body = '所有政权的长期统治，都离不开稳定的经济基础。\n\n' + '长文测试段落。\n\n'.repeat(80)
+  await send({
+    id: lateId,
+    title: '迟到的正文',
+    author: '测试作者',
+    markdown: body,
+    cover: coverUrl,
+    date: ''
+  })
+  const isFull = () =>
+    frame
+      .evaluate(() => {
+        const reader = (window as any).folio?.reader
+        return Boolean(
+          reader &&
+            reader.isOpen &&
+            reader.phase === 'reading' &&
+            !reader.meta?.mylikePending &&
+            reader.meta?.pages > 4
+        )
+      })
+      .catch(() => false)
+  await expect.poll(isFull, { timeout: 180000, intervals: [250, 500, 1000] }).toBe(true)
+  const state = await frame.evaluate(async () => {
+    const reader = (window as any).folio.reader
+    const storePath = './js/store.js'
+    const store = await import(storePath)
+    const made = await store.getMade(reader.meta.id)
+    return {
+      title: reader.meta.title,
+      pages: reader.meta.pages,
+      front: Number(reader.meta.text?.front) || 0,
+      coverMode: reader.meta.look?.coverMode,
+      pictures: ((made?.pictures || []) as { url: string }[]).map((p) => p.url)
+    }
+  })
+  expect(state.title).toBe('迟到的正文')
+  expect(state.pages).toBeGreaterThan(4)
+  // The cover imported for the waiting copy stays on the full book.
+  expect(state.coverMode).toBe('cloth')
+  expect(state.pictures).toContain('mylike:cover')
+  // The turned leaf is kept: the reader opens on the body's first spread
+  // instead of jumping back to the title page.
+  const bodySpread = Math.max(1, Math.floor((state.front + 1) / 2))
+  await expect.poll(spreadNow, { timeout: turnTimeout }).toBe(bodySpread)
+})
+
+test('imports a text work from a link and reads it as a local book', async ({}, info) => {
+  test.setTimeout(testTimeout(120000))
+  const { accountId } = await prepareQueue(1)
+  await app.evaluate(() => {
+    ;(globalThis as any).__mylikeArticle = true
+  })
+  await useDoublePageText()
+  await page.getByRole('button', { name: '收藏柜', exact: true }).click()
+  await expect(page.getByRole('heading', { name: '收藏柜', exact: true })).toBeVisible()
+  await page.getByRole('button', { name: '新建抽屉', exact: true }).click()
+  await page.getByRole('radio', { name: '导入文字作品', exact: true }).click()
+  await page
+    .getByRole('textbox', { name: '抖音文字作品链接' })
+    .fill('https://www.douyin.com/article/7381234567890123456')
+  await page.getByRole('button', { name: '导入文字作品', exact: true }).click()
+  await expect(page.locator('.notice[role="status"]')).toContainText(
+    '已导入文字作品《队列作品 1》，保存在抽屉“文字作品”'
+  )
+  const drawers = await invoke('favoriteDrawers', { accountId })
+  expect(drawers.data).toMatchObject([
+    { title: '文字作品', localMedia: true, localBooks: true, totalCount: 1 }
+  ])
+  const drawerCard = page.getByRole('button', { name: '打开抽屉 文字作品' })
+  await expect(drawerCard).toContainText('共 1 条')
+  await drawerCard.click()
+  await expect(page.getByRole('heading', { name: '文字作品', exact: true })).toBeVisible()
+  await expect(page.getByRole('button', { name: '更新本地文件夹', exact: true })).toHaveCount(0)
+  await expect(page.getByRole('button', { name: '文字', exact: true })).toBeVisible()
+  await expect(page.locator('.work-card')).toHaveCount(1)
+  await page.getByRole('button', { name: '顺序播放', exact: true }).click()
+  const article = page.locator('.article-view.folio-view')
+  await expect(article).toBeVisible()
+  const folioFrame = () =>
+    page.frames().find((candidate) => /\/folio\/index\.html/.test(candidate.url()))
+  await expect
+    .poll(
+      async () => {
+        const frame = folioFrame()
+        if (!frame) return false
+        return frame
+          .evaluate(() => {
+            const reader = (window as any).folio?.reader
+            return Boolean(
+              reader &&
+              reader.isOpen &&
+              reader.phase === 'reading' &&
+              reader.meta?.title === '队列作品 1' &&
+              // the work's title page opens first (4 pages), while the body is
+              // on its way; the full typeset book that replaces it has more
+              reader.meta?.pages > 4
+            )
+          })
+          .catch(() => false)
+      },
+      { timeout: 90000, intervals: [250, 500, 1000] }
+    )
+    .toBe(true)
+  const frame = folioFrame()!
+  const meta = await frame.evaluate(() => {
+    const reader = (window as any).folio.reader
+    return {
+      title: reader.meta.title,
+      pages: reader.meta.pages,
+      style: reader.meta.text?.style,
+      choice: reader.meta.text?.choice
+    }
+  })
+  expect(meta.title).toBe('队列作品 1')
+  expect(meta.pages).toBeGreaterThan(3)
+  expect(meta.style).toBe('modern')
+  expect(meta.choice).toMatchObject({ style: 'modern', size: 0, lead: 0, wide: 0, head: false, front: 'title' })
+  const book = (await invoke('snapshot')).data.playback.work
+  expect(book).toMatchObject({ title: '队列作品 1', mediaType: 'text' })
+  expect(book.id).toMatch(/^local-/)
+  // The stored body answers the media command directly, without a platform detail request.
+  const media = await invoke('media', { accountId, workId: book.id })
+  expect(media.ok).toBe(true)
+  expect(media.data.work.mediaType).toBe('text')
+  expect(media.data.caption).toContain('所有政权的长期统治')
+  // Importing again refreshes the body instead of adding a second book.
+  const again = await invoke('importTextWork', {
+    accountId,
+    link: 'https://www.douyin.com/article/7381234567890123456'
+  })
+  expect(again.ok).toBe(true)
+  expect(again.data).toMatchObject({ added: false, work: { id: book.id } })
+  await screenshot(info.outputPath('article-view-local-book.png'))
 })
 
 test('confirms a single unlike from playback, pauses media and retains the fixed queue metadata', async () => {
@@ -8837,4 +9333,524 @@ test('unified health keeps bare payload uncertain and does not count a blocked r
   expect((await invoke('query', { accountId })).data.total).toBe(2)
   await page.getByRole('button', { name: '连接与任务', exact: true }).click()
   await expect(page.locator('.connection-avatar')).toHaveClass(/health-uncertain/)
+})
+
+
+
+
+test('tmp: waiting book pages and turning', async () => {
+  test.setTimeout(testTimeout(240000))
+  const folioFrame = () => page.frames().find((c) => /\/folio\/index\.html/.test(c.url()))
+  await expect.poll(() => page.locator('iframe.folio-frame').count(), { timeout: 30000 }).toBe(1)
+  await expect
+    .poll(
+      async () =>
+        (await folioFrame()?.evaluate(() => Boolean((window as any).folioReady)).catch(() => false)) ??
+        false,
+      { timeout: 90000, intervals: [250, 500, 1000] }
+    )
+    .toBe(true)
+  const send = (book: Record<string, unknown>) =>
+    page.evaluate(async (input) => {
+      const iframe = document.querySelector('iframe.folio-frame') as HTMLIFrameElement
+      const started = performance.now()
+      return await new Promise<any>((resolve) => {
+        const onMsg = (e: MessageEvent) => {
+          if (e.source !== iframe.contentWindow) return
+          const d = e.data
+          if (!d || typeof d !== 'object') return
+          if (d.type === 'mylike:opened' || d.type === 'mylike:error') {
+            window.removeEventListener('message', onMsg)
+            resolve({ ...d, ms: Math.round(performance.now() - started) })
+          }
+        }
+        window.addEventListener('message', onMsg)
+        setTimeout(() => resolve({ type: 'timeout' }), 90000)
+        iframe.contentWindow!.postMessage({ type: 'mylike:open', book: input }, '*')
+      })
+    }, book)
+  const cover = 'https://fixture.douyinpic.com/cover.svg'
+  const waiting = await send({ id: '7381234567890123456', title: '渲染测试', author: '测试作者', markdown: '', cover })
+  console.log('TMP waiting', JSON.stringify(waiting))
+  const frame = folioFrame()!
+  const snap = () =>
+    frame.evaluate(() => {
+      const r = (window as any).folio.reader
+      return {
+        phase: r.phase,
+        s: r.s,
+        sTarget: r.sTarget,
+        leaves: r.d?.leaves,
+        dPages: r.d?.pages,
+        metaPages: r.meta?.pages,
+        hasDoc: !!r.doc,
+        flights: (r.flights || []).length,
+        pages: [...(r.pages || new Map()).entries()].map(([n, rec]: any) => ({ n, tex: !!rec.tex, h: rec.h, pending: rec.pending }))
+      }
+    })
+  for (let i = 0; i < 10; i++) {
+    await page.waitForTimeout(2000)
+    const s = await snap()
+    console.log(`TMP wait t+${(i + 1) * 2}s`, JSON.stringify(s))
+    if (s.pages.some((p: any) => p.n === 1 && p.tex)) break
+  }
+  const body = '# 一 · 开始\n\n' + '这是一段很长的正文，用来占满好几页纸，让读者能够翻页阅读下去。\n\n'.repeat(120)
+  const full = await send({ id: '7381234567890123456', title: '渲染测试', author: '测试作者', markdown: body, cover })
+  console.log('TMP full', JSON.stringify(full))
+  await page.waitForTimeout(8000)
+  console.log('TMP full snap', JSON.stringify(await snap()))
+  await frame.evaluate(() => (window as any).folio.reader.next())
+  for (let i = 0; i < 20; i++) {
+    await page.waitForTimeout(3000)
+    const s = await snap()
+    console.log(`TMP turn t+${(i + 1) * 3}s`, JSON.stringify({ phase: s.phase, s: s.s, sTarget: s.sTarget, flights: s.flights, pages: s.pages }))
+    if (s.s > 0) break
+  }
+})
+
+test('folio pills carry the text work controls', async ({}, info) => {
+  test.setTimeout(testTimeout(360000))
+  await app.evaluate(() => {
+    ;(globalThis as any).__mylikeArticle = true
+  })
+  await prepareQueue(3)
+  await useDoublePageText()
+  await page.getByRole('button', { name: '顺序播放', exact: true }).click()
+  const article = page.locator('.article-view.folio-view')
+  await expect(article).toBeVisible()
+  const folioFrame = () =>
+    page.frames().find((candidate) => /\/folio\/index\.html/.test(candidate.url()))
+  const titleOf = async () => (await invoke('snapshot')).data.playback.work.title
+  const firstTitle = await titleOf()
+  const readerAt = (wanted: string) =>
+    expect
+      .poll(
+        async () => {
+          const frame = folioFrame()
+          if (!frame) return false
+          return frame
+            .evaluate((title) => {
+              const reader = (window as any).folio?.reader
+              return Boolean(
+                reader &&
+                reader.isOpen &&
+                reader.phase === 'reading' &&
+                reader.meta?.title === title &&
+                reader.meta?.pages > 4
+              )
+            }, wanted)
+            .catch(() => false)
+        },
+        { timeout: 120000, intervals: [250, 500, 1000] }
+      )
+      .toBe(true)
+  await readerAt(firstTitle)
+  const frame = folioFrame()!
+  for (const id of ['#rb-pen', '#rb-pencil', '#rb-yellow', '#rb-pink', '#rb-eraser', '#rb-hand', '#rb-mag', '#rb-undo', '#rb-redo'])
+    await expect(frame.locator(id)).toBeHidden()
+  await expect(frame.locator('#rb-prev')).toBeVisible()
+  await expect(frame.locator('#rb-next')).toBeVisible()
+  await expect(frame.locator('#rb-bookmark')).toBeVisible()
+  await expect(frame.locator('#my-count')).toHaveText('1 / 3')
+  await expect(frame.locator('#my-prev')).toBeDisabled()
+  await expect(frame.locator('#my-next')).toBeEnabled()
+  await expect(frame.locator('#my-music')).toBeHidden()
+  await expect(frame.locator('#my-play')).toBeDisabled()
+  // Like: the app's confirmation dialog comes up over the book.
+  await frame.locator('#my-like').click()
+  const unlikeDialog = page.getByRole('dialog', { name: '取消抖音点赞' })
+  await expect(unlikeDialog).toBeVisible()
+  await expect(unlikeDialog).toContainText('1 条作品')
+  await unlikeDialog.getByRole('button', { name: '取消', exact: true }).click()
+  await expect(unlikeDialog).toBeHidden()
+  // Favorite rides on Folio's own bookmark pill: no star pill of its own, and
+  // Folio's page-bookmark toggle no longer runs behind it.
+  await expect(frame.locator('#my-fav')).toHaveCount(0)
+  const bookmark = frame.locator('#rb-bookmark')
+  await expect(bookmark).toBeEnabled()
+  await expect(bookmark).toHaveAttribute('aria-pressed', 'false')
+  await bookmark.click()
+  const favDialog = page.getByRole('dialog', { name: '选择收藏夹', exact: true })
+  await expect(favDialog).toBeVisible()
+  expect(
+    await frame.evaluate(() => {
+      const reader = (window as any).folio.reader
+      return { bookmarks: reader.meta.bookmarks || [], fav: reader.meta.mylikeFav ?? null }
+    })
+  ).toEqual({ bookmarks: [], fav: null })
+  // Saving to the default favorites list marks the work as a favorite: the
+  // pill reads pressed and the book wears a bookmark flag at the spread the
+  // reader is on.
+  const atFav = await frame.evaluate(() => (window as any).folio.reader.s)
+  await favDialog.getByRole('checkbox', { name: '默认收藏列表', exact: true }).check()
+  await favDialog.getByRole('button', { name: '保存', exact: true }).click()
+  await expect(favDialog).toHaveCount(0)
+  await expect(bookmark).toHaveAttribute('aria-pressed', 'true')
+  const favFlag = () =>
+    frame.evaluate(() => {
+      const reader = (window as any).folio.reader
+      return {
+        bookmarks: reader.meta.bookmarks || [],
+        fav: reader.meta.mylikeFav ?? null,
+        spread: reader.s,
+        flags: (reader.flags || []).length
+      }
+    })
+  await expect.poll(async () => (await favFlag()).fav).toBe(atFav)
+  expect(await favFlag()).toEqual({ bookmarks: [atFav], fav: atFav, spread: atFav, flags: 1 })
+  // Leaving the favorites confirms first, then takes the flag away again.
+  await bookmark.click()
+  const unfavDialog = page.getByRole('dialog', { name: '取消抖音收藏', exact: true })
+  await expect(unfavDialog).toBeVisible()
+  await unfavDialog.getByRole('button', { name: '确认取消抖音收藏', exact: true }).click()
+  await expect(bookmark).toHaveAttribute('aria-pressed', 'false')
+  await expect.poll(async () => (await favFlag()).fav).toBe(null)
+  expect(await favFlag()).toEqual({ bookmarks: [], fav: null, spread: atFav, flags: 0 })
+  // Comments: the panel opens as a drawer over the book, not behind it.
+  await frame.locator('#my-comments').click()
+  const comments = page.locator('.comments-panel')
+  await expect(comments).toBeVisible()
+  expect(
+    await page.evaluate(() => {
+      const panel = document.querySelector('.comments-panel')
+      if (!panel) return false
+      const box = panel.getBoundingClientRect()
+      const hit = document.elementFromPoint(box.left + box.width / 2, box.top + box.height / 2)
+      return !!hit && panel.contains(hit)
+    })
+  ).toBe(true)
+  await screenshot(info.outputPath('article-view-chrome.png'))
+  await frame.locator('#my-comments').click()
+  await expect(comments).toHaveCount(0)
+  // Next steps to the next text work and opens it in the same Folio frame.
+  await frame.locator('#my-next').click()
+  await expect.poll(titleOf, { timeout: 30000 }).not.toBe(firstTitle)
+  const secondTitle = await titleOf()
+  await readerAt(secondTitle)
+  await expect(frame.locator('#my-count')).toHaveText('2 / 3')
+  await expect(frame.locator('#my-prev')).toBeEnabled()
+  await expect(frame.locator('#my-next')).toBeEnabled()
+  await expect(page.locator('.comments-panel')).toHaveCount(0)
+  // Up / down arrows step between text works; left / right are still Folio's own page keys.
+  const focusReader = () => frame.locator('#rb-pages').focus()
+  await focusReader()
+  await page.keyboard.press('ArrowDown')
+  await expect.poll(titleOf, { timeout: 30000 }).not.toBe(secondTitle)
+  const thirdTitle = await titleOf()
+  await readerAt(thirdTitle)
+  await expect(frame.locator('#my-count')).toHaveText('3 / 3')
+  await expect(frame.locator('#my-next')).toBeDisabled()
+  await focusReader()
+  await page.keyboard.press('ArrowUp')
+  await expect.poll(titleOf, { timeout: 30000 }).not.toBe(thirdTitle)
+  await readerAt(secondTitle)
+  await expect(frame.locator('#my-count')).toHaveText('2 / 3')
+  // Pick a point on the book and one on the desk around it (frame coordinates).
+  const points = await frame.evaluate(() => {
+    const reader = (window as any).folio.reader
+    const w = window.innerWidth
+    const h = window.innerHeight
+    let inside: [number, number] | null = null
+    let outside: [number, number] | null = null
+    for (let y = 120; y < h - 120 && !(inside && outside); y += 40)
+      for (let x = 60; x < w - 60 && !(inside && outside); x += 40) {
+        if (reader.hitBook(x, y)) {
+          if (!inside) inside = [x, y]
+        } else if (!outside) outside = [x, y]
+      }
+    return { inside, outside }
+  })
+  expect(points.inside).not.toBeNull()
+  expect(points.outside).not.toBeNull()
+  const box = (await article.locator('iframe.folio-frame').boundingBox())!
+  const spreadIndex = () => frame.evaluate(() => (window as any).folio.reader.s)
+  // On the desk around the book the wheel steps to the next text work.
+  await page.mouse.move(box.x + points.outside![0], box.y + points.outside![1])
+  await page.mouse.wheel(0, 120)
+  await expect.poll(titleOf, { timeout: 30000 }).not.toBe(secondTitle)
+  const thirdAgain = await titleOf()
+  await readerAt(thirdAgain)
+  await expect(frame.locator('#my-count')).toHaveText('3 / 3')
+  // Over the book the wheel turns Folio's pages.
+  const beforeTurn = await spreadIndex()
+  await page.mouse.move(box.x + points.inside![0], box.y + points.inside![1])
+  await page.mouse.wheel(0, 120)
+  await expect
+    .poll(spreadIndex, { timeout: 90_000, intervals: [250, 500, 1000] })
+    .toBeGreaterThan(beforeTurn)
+  await screenshot(info.outputPath('article-view-chrome-next.png'))
+})
+
+test('folio book list switches works through the app and reports unavailable ones', async ({}, info) => {
+  test.setTimeout(testTimeout(360000))
+  await app.evaluate(() => {
+    ;(globalThis as any).__mylikeArticle = true
+  })
+  await prepareQueue(2)
+  await useDoublePageText()
+  await page.getByRole('button', { name: '顺序播放', exact: true }).click()
+  const article = page.locator('.article-view.folio-view')
+  await expect(article).toBeVisible()
+  const folioFrame = () =>
+    page.frames().find((candidate) => /\/folio\/index\.html/.test(candidate.url()))
+  const playbackWork = async () => (await invoke('snapshot')).data.playback.work
+  const readerAt = (wanted: string) =>
+    expect
+      .poll(
+        async () => {
+          const frame = folioFrame()
+          if (!frame) return false
+          return frame
+            .evaluate((title) => {
+              const reader = (window as any).folio?.reader
+              return Boolean(
+                reader &&
+                reader.isOpen &&
+                reader.phase === 'reading' &&
+                reader.meta?.title === title &&
+                reader.meta?.pages > 4
+              )
+            }, wanted)
+            .catch(() => false)
+        },
+        { timeout: 120000, intervals: [250, 500, 1000] }
+      )
+      .toBe(true)
+  const first = await playbackWork()
+  await readerAt(first.title)
+  // Both text works have been opened once, so Folio's own book list keeps a copy of each.
+  await folioFrame()!.locator('#my-next').click()
+  await expect.poll(async () => (await playbackWork()).id, { timeout: 30000 }).not.toBe(first.id)
+  const second = await playbackWork()
+  await readerAt(second.title)
+  const frame = folioFrame()!
+  const shelfClick = async (title: string) => {
+    await frame.evaluate(() => (window as any).folio.ui.openIndex())
+    const row = frame.locator('.rows.books button[data-id]').filter({ hasText: title })
+    await expect(row).toHaveCount(1)
+    await row.click()
+  }
+  // Picking a book on Folio's shelf panel goes through the app (queue move), not
+  // Folio's local copy: a work the platform no longer serves reports its error.
+  await shelfClick(first.title)
+  await expect.poll(async () => (await playbackWork()).id, { timeout: 30000 }).toBe(first.id)
+  await readerAt(first.title)
+  await expect(page.locator('.article-view .folio-loading.is-error')).toHaveCount(0)
+  // The renderer keeps a work's media for two minutes after it was fetched; let
+  // that lapse so picking the work on the shelf asks the platform again.
+  await page.waitForTimeout(125000)
+  await app.evaluate((_electron, id) => {
+    ;(globalThis as any).__favoriteUnavailableDetail = id
+  }, second.id)
+  await shelfClick(second.title)
+  await expect.poll(async () => (await playbackWork()).id, { timeout: 30000 }).toBe(second.id)
+  const failure = page.locator('.article-view .folio-loading.is-error')
+  await expect(failure).toBeVisible({ timeout: 60000 })
+  await expect(failure).toContainText('不可访问')
+  await screenshot(info.outputPath('article-view-shelf-unavailable.png'))
+})
+
+test('imports a local folder’s text file as a text work read in the Folio reader', async ({}, info) => {
+  test.setTimeout(testTimeout(240000))
+  const accountId = await addAccount()
+  const folder = join(profile, '本地书夹')
+  mkdirSync(folder, { recursive: true })
+  writeFileSync(
+    join(folder, '示例作者（example_user）-长夜.txt'),
+    '第一段正文，讲的是夜色里的长街。\n\n第二段正文，讲的是清晨的雾。\n',
+    'utf8'
+  )
+  // The folder picker is replaced by the fixture folder.
+  await app.evaluate(({ dialog }, dirs) => {
+    ;(dialog as unknown as { showOpenDialog: unknown }).showOpenDialog = async () => ({
+      canceled: false,
+      filePaths: dirs
+    })
+  }, [folder])
+  const imported = await invoke('favoriteDrawerImportLocal', { accountId, title: null })
+  expect(imported.ok).toBe(true)
+  expect(imported.data.drawers).toMatchObject([{ title: '本地书夹', localMedia: true }])
+  const drawer = imported.data.drawers[0]
+  const drawerPage = async () =>
+    invoke('query', {
+      accountId,
+      folderId: drawer.id,
+      source: 'favorites',
+      mediaType: 'all',
+      sort: 'published',
+      direction: 'desc',
+      limit: 20,
+      offset: 0
+    })
+  // Works stream into the drawer in the background.
+  await expect
+    .poll(async () => {
+      const result = await drawerPage()
+      return result.ok ? result.data.items.map((item: { mediaType: string; title: string }) => `${item.mediaType}:${item.title}`) : []
+    }, { timeout: 30000 })
+    .toEqual(['text:长夜'])
+  const item = (await drawerPage()).data.items[0]
+  expect(item).toMatchObject({
+    title: '长夜',
+    author: '示例作者',
+    authorId: 'example_user',
+    mediaType: 'text'
+  })
+  // The media command hands the reader the local file, never a platform request.
+  const media = await invoke('media', { accountId, workId: item.id })
+  expect(media.ok).toBe(true)
+  expect(media.data.textBook).toMatchObject({ name: '示例作者（example_user）-长夜.txt' })
+  expect(media.data.textBook.url).toBe(`mylike://local/book/${encodeURIComponent(item.id)}`)
+  expect(media.data.textBook.fingerprint).toBeTruthy()
+  await page.getByRole('button', { name: '收藏柜', exact: true }).click()
+  const drawerCard = page.getByRole('button', { name: '打开抽屉 本地书夹', exact: true })
+  await expect(drawerCard).toBeVisible()
+  await drawerCard.click()
+  // The local folder's filter bar offers the text kind too.
+  await page.getByRole('button', { name: '文字', exact: true }).click()
+  await expect(page.locator('.work-card')).toHaveCount(1)
+  await expect(page.getByRole('button', { name: /文字 长夜 @示例作者/ })).toBeVisible()
+  // Even with the single-page preference the local file opens in Folio (double page).
+  const preferences = (await invoke('snapshot')).data.playbackPreferences
+  expect(preferences.textDisplay).toBe('single')
+  await page.getByRole('button', { name: '顺序播放', exact: true }).click()
+  const article = page.locator('.article-view.folio-view')
+  await expect(article).toBeVisible()
+  const folioFrame = () =>
+    page.frames().find((candidate) => /\/folio\/index\.html/.test(candidate.url()))
+  await expect
+    .poll(
+      async () => {
+        const frame = folioFrame()
+        if (!frame) return false
+        return frame
+          .evaluate(() => {
+            const reader = (window as any).folio?.reader
+            return Boolean(
+              reader && reader.isOpen && reader.phase === 'reading' && reader.meta?.title === '长夜'
+            )
+          })
+          .catch(() => false)
+      },
+      { timeout: 120000, intervals: [250, 500, 1000] }
+    )
+    .toBe(true)
+  const frame = folioFrame()!
+  const meta = await frame.evaluate(() => {
+    const reader = (window as any).folio.reader
+    return {
+      title: reader.meta.title,
+      author: reader.meta.author,
+      pages: reader.meta.pages,
+      text: Boolean(reader.meta.text),
+      source: reader.meta.source
+    }
+  })
+  expect(meta).toMatchObject({ title: '长夜', author: '示例作者', text: true })
+  expect(meta.pages).toBeGreaterThan(0)
+  // A file book is keyed by the file's version, not by an article's markdown.
+  expect(meta.source).toMatch(/:f1-/)
+  await screenshot(info.outputPath('article-view-local-file.png'))
+})
+
+/** A one-page PDF (Helvetica, "Hello PDF") with a correct xref table. */
+function minimalPdf(): Buffer {
+  const stream = 'BT /F1 18 Tf 40 300 Td (Hello PDF) Tj ET'
+  const objects = [
+    '<< /Type /Catalog /Pages 2 0 R >>',
+    '<< /Type /Pages /Kids [3 0 R] /Count 1 >>',
+    '<< /Type /Page /Parent 2 0 R /MediaBox [0 0 300 400] /Contents 4 0 R /Resources << /Font << /F1 5 0 R >> >> >>',
+    `<< /Length ${stream.length} >>\nstream\n${stream}\nendstream`,
+    '<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>'
+  ]
+  let pdf = '%PDF-1.4\n'
+  const offsets: number[] = []
+  objects.forEach((body, index) => {
+    offsets.push(pdf.length)
+    pdf += `${index + 1} 0 obj\n${body}\nendobj\n`
+  })
+  const xref = pdf.length
+  pdf += `xref\n0 ${objects.length + 1}\n0000000000 65535 f \n`
+  for (const offset of offsets) pdf += `${String(offset).padStart(10, '0')} 00000 n \n`
+  pdf += `trailer\n<< /Size ${objects.length + 1} /Root 1 0 R >>\nstartxref\n${xref}\n%%EOF\n`
+  return Buffer.from(pdf, 'latin1')
+}
+
+test('opens a local folder’s PDF as a book in the Folio reader', async ({}, info) => {
+  test.setTimeout(testTimeout(240000))
+  const accountId = await addAccount()
+  const folder = join(profile, 'PDF 书夹')
+  mkdirSync(folder, { recursive: true })
+  writeFileSync(join(folder, '手册.pdf'), minimalPdf())
+  await app.evaluate(({ dialog }, dirs) => {
+    ;(dialog as unknown as { showOpenDialog: unknown }).showOpenDialog = async () => ({
+      canceled: false,
+      filePaths: dirs
+    })
+  }, [folder])
+  const imported = await invoke('favoriteDrawerImportLocal', { accountId, title: null })
+  expect(imported.ok).toBe(true)
+  const drawer = imported.data.drawers[0]
+  const drawerPage = async () =>
+    invoke('query', {
+      accountId,
+      folderId: drawer.id,
+      source: 'favorites',
+      mediaType: 'all',
+      sort: 'published',
+      direction: 'desc',
+      limit: 20,
+      offset: 0
+    })
+  await expect
+    .poll(async () => {
+      const result = await drawerPage()
+      return result.ok ? result.data.items.map((item: { title: string }) => item.title) : []
+    }, { timeout: 30000 })
+    .toEqual(['手册'])
+  const item = (await drawerPage()).data.items[0]
+  const media = await invoke('media', { accountId, workId: item.id })
+  expect(media.ok).toBe(true)
+  expect(media.data.textBook).toMatchObject({ name: '手册.pdf' })
+  await page.getByRole('button', { name: '收藏柜', exact: true }).click()
+  const drawerCard = page.getByRole('button', { name: '打开抽屉 PDF 书夹', exact: true })
+  await expect(drawerCard).toBeVisible()
+  await drawerCard.click()
+  await expect(page.locator('.work-card')).toHaveCount(1)
+  await page.getByRole('button', { name: '顺序播放', exact: true }).click()
+  const article = page.locator('.article-view.folio-view')
+  await expect(article).toBeVisible()
+  const folioFrame = () =>
+    page.frames().find((candidate) => /\/folio\/index\.html/.test(candidate.url()))
+  await expect
+    .poll(
+      async () => {
+        const frame = folioFrame()
+        if (!frame) return false
+        return frame
+          .evaluate(() => {
+            const reader = (window as any).folio?.reader
+            return Boolean(
+              reader && reader.isOpen && reader.phase === 'reading' && reader.meta?.title === '手册'
+            )
+          })
+          .catch(() => false)
+      },
+      { timeout: 120000, intervals: [250, 500, 1000] }
+    )
+    .toBe(true)
+  const frame = folioFrame()!
+  const meta = await frame.evaluate(() => {
+    const reader = (window as any).folio.reader
+    return {
+      title: reader.meta.title,
+      pages: reader.meta.pages,
+      typeset: Boolean(reader.meta.text),
+      source: reader.meta.source
+    }
+  })
+  // A PDF book is its own pages: no typeset text, one page from the fixture.
+  expect(meta).toMatchObject({ title: '手册', pages: 1, typeset: false })
+  expect(meta.source).toMatch(/:f1-/)
+  await screenshot(info.outputPath('article-view-local-pdf.png'))
 })

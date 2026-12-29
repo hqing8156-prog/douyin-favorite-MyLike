@@ -128,6 +128,16 @@ export interface Inputs {
   favoriteLocalMediaRemoveWorks: { accountId: string; folderId: string; workIds: string[] }
   localWorkDuration: { workId: string; durationMs: number }
   localWorkMedia: { workId: string }
+  /** Stores a text work's caption locally and files it under the 文字作品 drawer. */
+  importTextBook: {
+    accountId: string
+    remoteId: string
+    work: Work
+    markdown: string
+    sourceUrl: string
+  }
+  /** Returns the stored article markdown of an imported text work. */
+  localBookMedia: { workId: string }
   favoriteDrawerSource: { accountId: string; drawerId: string }
   favoriteFoldersReconcile: { accountId: string; liveRemoteIds: string[] }
   favoriteCloudFolderEdit: { accountId: string; folderId: string; title: string }
@@ -396,12 +406,15 @@ export interface Replies {
   favoriteLocalMediaRemoveWorks: { folderId: string; removed: number }
   localWorkDuration: null
   localWorkMedia: {
-    kind: 'video' | 'gallery'
+    kind: 'video' | 'gallery' | 'text'
     videoPath: string | null
     videoPaths: string[]
     imagePaths: string[]
+    textPath: string | null
     coverPath: string | null
   } | null
+  importTextBook: { drawer: FavoriteDrawer; work: Work; added: boolean }
+  localBookMedia: { markdown: string } | null
   favoriteDrawerSource: { kind: 'mix'; id: string } | null
   favoriteFoldersReconcile: { removed: number; unlinked: number }
   favoriteCloudFolderEdit: FavoriteFolder

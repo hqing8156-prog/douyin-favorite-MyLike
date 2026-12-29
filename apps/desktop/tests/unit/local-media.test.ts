@@ -292,6 +292,7 @@ it('scans a folder into root works, direct subfolders and grouped galleries', as
     [
       'gallery:随手拍',
       'gallery:另一张',
+      'text:说明',
       'video:1000000000000000001',
       'video:未命名作品',
       'video:随手拍'
@@ -539,6 +540,7 @@ it('imports local folders as drawers with local subfolders and plays freely with
     videoPath: 'C:\\Videos\\a.mp4',
     videoPaths: ['C:\\Videos\\a.mp4'],
     imagePaths: [],
+    textPath: null,
     coverPath: null
   })
   // Folder-scoped queries return the imported works with the requested sort.
@@ -804,6 +806,7 @@ it('stores ordered video segments for a same-name video group', () => {
     videoPath: 'C:\\v\\a.mp4',
     videoPaths: ['C:\\v\\a.mp4', 'C:\\v\\a_1.mp4'],
     imagePaths: [],
+    textPath: null,
     coverPath: null
   })
 })
@@ -852,4 +855,81 @@ it('finds a merged local work by any of its source file names', () => {
   expect(store.call('query', { ...query, search: '好美 好神圣' }).items.map((w) => w.id)).toEqual([id])
   expect(store.call('query', { ...query, search: '系列-下' }).total).toBe(1)
   expect(store.call('query', { ...query, search: '不存在的关键字' }).total).toBe(0)
+})
+
+it('scans Folio text formats as local text works and keeps their file path', async () => {
+  const root = tempRoot('mylike-scan-text-test-')
+  touch(join(root, '示例作者（example_user）-长夜.epub'))
+  touch(join(root, '读书笔记.md'))
+  touch(join(root, '2024-05-02-旧书籍.txt'))
+  touch(join(root, '诗集.json.gz'))
+  touch(join(root, '手册.pdf'))
+  touch(join(root, '封面.jpg'))
+  const scanned = await scanLocalFolder(root)
+  const texts = scanned.works.filter((work) => work.kind === 'text')
+  expect(
+    texts
+      .map(
+        (work) =>
+          `${work.title}|${work.author}|${work.authorId ?? ''}|${basename(work.textPath ?? '')}`
+      )
+      .sort()
+  ).toEqual(
+    [
+      '长夜|示例作者|example_user|示例作者（example_user）-长夜.epub',
+      '读书笔记|||读书笔记.md',
+      '旧书籍|||2024-05-02-旧书籍.txt',
+      '诗集|||诗集.json.gz',
+      '手册|||手册.pdf'
+    ].sort()
+  )
+  // A text file and a picture of the same name stay two separate works.
+  expect(scanned.works.some((work) => work.kind === 'gallery')).toBe(true)
+})
+
+it('stores a local text work with its file path and syncs it by that path', async () => {
+  const { store } = setup()
+  const root = tempRoot('mylike-local-text-store-test-')
+  const bookPath = join(root, '示例作者（example_user）-长夜.epub')
+  touch(bookPath)
+  const scanned = await scanLocalFolder(root)
+  const id = localId('12')
+  const created = store.call('favoriteLocalFolderImport', {
+    accountId: 'a',
+    remoteId: 'remote-a',
+    folders: [
+      {
+        title: '书夹',
+        folderPath: root,
+        works: [
+          {
+            work: localWork(id, { mediaType: 'text', title: '长夜', author: '示例作者', coverUrl: null }),
+            kind: 'text',
+            textPath: bookPath,
+            imagePaths: [],
+            folderPath: root
+          }
+        ],
+        children: []
+      }
+    ]
+  })
+  const drawerId = created.drawers[0]!.id
+  expect(store.call('localWorkMedia', { workId: id })).toMatchObject({
+    kind: 'text',
+    textPath: bookPath
+  })
+  // The sync matches the text work by its file path, so it keeps its id.
+  const sync = store.call('localFolderSync', {
+    accountId: 'a',
+    drawerId,
+    rootPath: root,
+    works: scanned.works,
+    children: []
+  })
+  expect(sync).toMatchObject({ added: 0, updated: 1, removed: 0 })
+  expect(store.call('localWorkMedia', { workId: id })).toMatchObject({
+    kind: 'text',
+    textPath: bookPath
+  })
 })

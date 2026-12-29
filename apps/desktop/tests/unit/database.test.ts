@@ -546,7 +546,7 @@ describe('SQLite transactions and account ownership', () => {
 
     expect(upgraded.call('query', query).items[0]).toMatchObject({ id: '1', durationMs: 0 })
     const version = new DatabaseSync(file)
-    expect(version.prepare('PRAGMA user_version').get()?.user_version).toBe(28)
+    expect(version.prepare('PRAGMA user_version').get()?.user_version).toBe(30)
     expect(
       version
         .prepare("SELECT name FROM sqlite_master WHERE type='table' AND name='duration_refresh_tasks'")

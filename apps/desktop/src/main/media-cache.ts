@@ -598,6 +598,28 @@ export class MediaCache {
   }
 
   /**
+   * The stored body of a text work cached earlier, when its picture links are
+   * still valid. Lets a text work open at once on later visits, without
+   * waiting for the platform detail request that would return the same text.
+   */
+  async cachedArticle(workId: string): Promise<{ caption: string } | null> {
+    if (!WORK_ID.test(workId)) return null
+    const root = await this.currentRoot()
+    const directory = join(root, workId)
+    const meta = await readMeta(directory)
+    if (!meta || meta.workId !== workId || meta.mediaType !== 'text' || !meta.hasArticle) return null
+    try {
+      const raw = JSON.parse(await readFile(join(directory, 'article.json'), 'utf8')) as { caption?: unknown }
+      const caption = typeof raw.caption === 'string' ? raw.caption : ''
+      if (!caption.trim()) return null
+      if (articleImageUrls(caption).some((url) => mediaUrlExpired(url))) return null
+      return { caption }
+    } catch {
+      return null
+    }
+  }
+
+  /**
    * Returns local mylike://media addresses for the files of a cached work.
    * Refreshes the work's last-access time so size eviction keeps recently
    * played works.

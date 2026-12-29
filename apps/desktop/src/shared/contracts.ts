@@ -254,6 +254,12 @@ export const commands = {
   }),
   /** Rescans a local-media drawer's original folder and refreshes its works. */
   favoriteDrawerUpdateLocal: z.object({ accountId: idSchema, drawerId: folderIdSchema }),
+  /** Imports a text work's article body from its Douyin link as a local book. */
+  importTextWork: z.object({
+    accountId: idSchema,
+    /** Douyin work link or share text pointing at a text work. */
+    link: z.string().trim().min(1).max(2000)
+  }),
   /** Removes local works from a local-media folder without any cloud request. */
   favoriteLocalMediaRemoveWorks: z.object({
     accountId: idSchema,
@@ -608,9 +614,20 @@ export interface MediaLocal {
   images?: ({ url?: string | null; liveUrl?: string | null } | null)[]
   music?: string | null
 }
+/** A text/EPUB file from a local folder, read by the Folio reader. */
+export interface MediaTextBook {
+  /** App protocol address serving the file's bytes (mylike://local/book/<workId>). */
+  url: string
+  /** Original file name with extension; Folio picks its reader by extension. */
+  name: string
+  /** Opaque version of the file (size + modification time); a change re-sets the book. */
+  fingerprint: string
+}
 export interface Media {
   work: Work
   caption?: string
+  /** Present for a local-folder text work: the source file Folio imports as a book. */
+  textBook?: MediaTextBook
   videos: string[]
   /** Same-name local video segments that belong to one video work, played in order. */
   videoParts?: string[]
@@ -1028,11 +1045,13 @@ export interface FavoriteFolder {
 /** A work scanned from a local folder, ready to be stored by the database worker. */
 export interface LocalMediaWorkEntry {
   work: Work
-  kind: 'video' | 'gallery'
+  kind: 'video' | 'gallery' | 'text'
   videoPath?: string | null
   /** All video files of a same-name video group, in playback order. */
   videoPaths?: string[]
   imagePaths: string[]
+  /** The EPUB/text/markdown file of a text work. */
+  textPath?: string | null
   coverPath?: string | null
   folderPath: string
 }
@@ -1129,6 +1148,8 @@ export interface FavoriteDrawer {
   importedContent?: boolean
   /** Drawer created from local folders; hides cloud-only actions such as downloads. */
   localMedia?: boolean
+  /** Local-media drawer holding text works imported from links. */
+  localBooks?: boolean
   children: FavoriteDrawerChild[]
 }
 export interface PendingFavoriteWrite {
@@ -1259,6 +1280,7 @@ export interface Outputs {
   favoriteDrawerImport: { started: true; id: string }
   favoriteDrawerImportLocal: { drawers: FavoriteDrawer[]; cancelled: boolean }
   favoriteDrawerUpdateLocal: { started: true }
+  importTextWork: { drawer: FavoriteDrawer; work: Work; added: boolean }
   favoriteLocalMediaRemoveWorks: { folderId: string; removed: number }
   localWorkDuration: null
   localWorkMedia: {

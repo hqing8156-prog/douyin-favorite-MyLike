@@ -3,6 +3,7 @@ import { createPortal } from 'react-dom'
 import { useVirtualizer } from '@tanstack/react-virtual'
 import {
   Archive,
+  BookOpen,
   CheckSquare,
   Cloud,
   CloudOff,
@@ -236,6 +237,7 @@ export function CabinetsPage({
     )
   }, [drawers, loaded])
 
+  const localLabel = (drawer: FavoriteDrawer) => (drawer.localBooks ? '文字作品' : '本地视频夹')
   const deleteDrawer = async (drawer: FavoriteDrawer) => {
     if (!accountId || busy) return
     const succeeded = await perform('删除抽屉', async () => {
@@ -246,7 +248,9 @@ export function CabinetsPage({
     if (selectedId === drawer.id) setSelectedId(null)
     notice(
       drawer.localMedia
-        ? `已移除本地视频夹“${drawer.title}”；磁盘上的原始文件保留。`
+        ? drawer.localBooks
+          ? `已移除文字作品抽屉“${drawer.title}”；保存在本地的正文已清除。`
+          : `已移除本地视频夹“${drawer.title}”；磁盘上的原始文件保留。`
         : `已删除抽屉“${drawer.title}”；收藏夹和作品仍保留。`
     )
   }
@@ -498,8 +502,13 @@ export function CabinetsPage({
           <p>
             {deleting.localMedia ? (
               <>
-                将从收藏柜移除本地视频夹“{deleting.title}”及其中记录的 {deleting.totalCount} 条本地内容。
-                <strong>不会删除磁盘上的原始文件。</strong>
+                将从收藏柜移除{localLabel(deleting)}“{deleting.title}”及其中记录的 {deleting.totalCount}{' '}
+                条本地内容。
+                <strong>
+                  {deleting.localBooks
+                    ? '保存在本地的正文会一并清除，抖音上的原作品不受影响。'
+                    : '不会删除磁盘上的原始文件。'}
+                </strong>
               </>
             ) : (
               <>
@@ -802,7 +811,11 @@ function DrawerDetail({
           removed += result.removed
         }
         clear()
-        notice(`已从本地视频夹移出 ${removed} 条作品；磁盘上的原始文件保留。`)
+        notice(
+          drawer.localBooks
+            ? `已移出 ${removed} 条文字作品；保存在本地的正文已清除。`
+            : `已从本地视频夹移出 ${removed} 条作品；磁盘上的原始文件保留。`
+        )
       })
       return
     }
@@ -953,7 +966,7 @@ function DrawerDetail({
                 {updatingDrawer ? '更新中…' : '更新合集'}
               </button>
             )}
-            {view !== 'merged' && drawer.localMedia && (
+            {view !== 'merged' && drawer.localMedia && !drawer.localBooks && (
               <button
                 type="button"
                 disabled={importActive}
@@ -1130,6 +1143,7 @@ function DrawerDetail({
           drawerTitle={drawer.title}
           importedContent={drawer.source?.kind === 'mix' || !!drawer.importedContent}
           localMedia={!!drawer.localMedia}
+          localBooks={!!drawer.localBooks}
           canMoveToFolder={drawer.localMedia ? false : canMoveToFolder}
           onExportSelected={drawer.localMedia ? undefined : onExportSelected}
           onRemoveSelected={removeSelected}
@@ -1162,6 +1176,7 @@ function DrawerWorkGrid({
   drawerTitle,
   importedContent,
   localMedia,
+  localBooks = false,
   canMoveToFolder,
   onExportSelected,
   onRemoveSelected,
@@ -1202,6 +1217,8 @@ function DrawerWorkGrid({
   importedContent?: boolean
   /** Local-media drawers hide cloud-only actions and text filtering. */
   localMedia: boolean
+  /** Local-media drawer holding text works imported from links. */
+  localBooks?: boolean
   canMoveToFolder: boolean
   onExportSelected?: (ids: string[]) => void
   onRemoveSelected: (workIds: string[], clear: () => void) => void
@@ -1275,8 +1292,8 @@ function DrawerWorkGrid({
       )}
       <div className="filter-bar cabinet-filter-bar">
         <div className="segmented">
-          {(localMedia
-            ? (['all', 'video', 'gallery'] as const)
+          {(localMedia && localBooks
+            ? (['all', 'text'] as const)
             : (['all', 'video', 'gallery', 'text'] as const)
           ).map((value) => {
             const selected = library.type === value
@@ -1611,7 +1628,7 @@ function DrawerCreateDialog({
     () => folders.filter((folder) => !drawerIds.has(folder.id) && !childIds.has(folder.id)),
     [folders, drawerIds, childIds]
   )
-  const [mode, setMode] = useState<'existing' | 'local' | 'link' | 'localImport'>(
+  const [mode, setMode] = useState<'existing' | 'local' | 'link' | 'localImport' | 'textImport'>(
     eligible.length ? 'existing' : 'local'
   )
   const [folderId, setFolderId] = useState('')
@@ -1619,6 +1636,7 @@ function DrawerCreateDialog({
   const [searchOpen, setSearchOpen] = useState(false)
   const [title, setTitle] = useState('')
   const [localImportTitle, setLocalImportTitle] = useState('')
+  const [bookLink, setBookLink] = useState('')
   const [link, setLink] = useState('')
   const [linkTitle, setLinkTitle] = useState('')
   // The import run this dialog started; the dialog closes after its first page
@@ -1760,7 +1778,7 @@ function DrawerCreateDialog({
     if (!succeeded || started.cancelled) return
     notice(
       started.drawers.length
-        ? `已导入 ${started.drawers.length} 个本地视频夹${started.drawers[0] ? `：${started.drawers[0].title}` : ''}，视频和图片正在后台导入。`
+        ? `已导入 ${started.drawers.length} 个本地视频夹${started.drawers[0] ? `：${started.drawers[0].title}` : ''}，视频、图片和文字作品正在后台导入。`
         : '所选文件夹里没有可导入的内容。'
     )
     close()
@@ -1780,6 +1798,29 @@ function DrawerCreateDialog({
     if (busy) return
     if (mode === 'localImport') {
       void importLocalFolders()
+      return
+    }
+    if (mode === 'textImport') {
+      const value = bookLink.trim()
+      if (!value) {
+        setLinkError('请粘贴抖音文字作品链接。')
+        return
+      }
+      setLinkError('')
+      const imported = { title: '', drawer: '', added: false }
+      const succeeded = await perform('导入文字作品', async () => {
+        const result = await call(window.mylike.invoke('importTextWork', { accountId, link: value }))
+        imported.title = result.work.title || '未命名作品'
+        imported.drawer = result.drawer.title
+        imported.added = result.added
+      })
+      if (!succeeded) return
+      notice(
+        imported.added
+          ? `已导入文字作品《${imported.title}》，保存在抽屉“${imported.drawer}”。`
+          : `文字作品《${imported.title}》已在抽屉“${imported.drawer}”，已更新正文。`
+      )
+      close()
       return
     }
     if (mode === 'link') {
@@ -1922,6 +1963,18 @@ function DrawerCreateDialog({
           >
             <FolderInput size={13} aria-hidden="true" />
             导入本地视频夹
+          </button>
+          <button
+            type="button"
+            role="radio"
+            className="drawer-source-tab-icon"
+            aria-checked={mode === 'textImport'}
+            aria-pressed={mode === 'textImport'}
+            disabled={busy}
+            onClick={() => setMode('textImport')}
+          >
+            <BookOpen size={13} aria-hidden="true" />
+            导入文字作品
           </button>
         </div>
         {mode === 'link' ? (
@@ -2146,7 +2199,26 @@ function DrawerCreateDialog({
               </button>
             </div>
             <p className="drawer-dialog-note">
-              点击右侧文件夹图标选择本地视频夹（可多选）：每个文件夹生成一个抽屉，二级文件夹作为子收藏夹，图片按图集分组，视频直接在本机播放。填写名称时用于第一个文件夹，其余使用原文件夹名称。
+              点击右侧文件夹图标选择本地视频夹（可多选）：每个文件夹生成一个抽屉，二级文件夹作为子收藏夹，图片按图集分组，视频直接在本机播放；PDF、EPUB、TXT、Markdown、XML 等文件会导入为文字作品，用双页书阅读。填写名称时用于第一个文件夹，其余使用原文件夹名称。
+            </p>
+          </>
+        ) : mode === 'textImport' ? (
+          <>
+            <label className="drawer-field-label" htmlFor="drawer-import-book-link">
+              文字作品链接
+            </label>
+            <input
+              id="drawer-import-book-link"
+              aria-label="抖音文字作品链接"
+              placeholder="粘贴抖音文字作品链接或分享文本"
+              maxLength={2000}
+              value={bookLink}
+              disabled={busy}
+              autoFocus
+              onChange={(event) => setBookLink(event.target.value)}
+            />
+            <p className="drawer-dialog-note">
+              读取链接里文字作品的正文并保存在本地，用双页书视图阅读；导入的作品统一放在“文字作品”抽屉中，保存后不再依赖抖音链接。
             </p>
           </>
         ) : (
@@ -2190,7 +2262,9 @@ function DrawerCreateDialog({
                     (looksLikeDouyinLink(linkValue) && (!pickMatches || mixPick?.status === 'loading'))
                   : mode === 'local'
                     ? !title.trim()
-                    : false)
+                    : mode === 'textImport'
+                      ? !bookLink.trim()
+                      : false)
             }
           >
             {pendingImportId
@@ -2203,7 +2277,9 @@ function DrawerCreateDialog({
                     : '导入合集'
                   : mode === 'localImport'
                     ? '选择本地视频夹'
-                    : '创建抽屉'}
+                    : mode === 'textImport'
+                      ? '导入文字作品'
+                      : '创建抽屉'}
           </button>
         </div>
       </form>

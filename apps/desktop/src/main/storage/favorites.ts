@@ -68,17 +68,24 @@ function storedWorkFiles(
   kind: string,
   videoPath: string | null,
   videoPaths: string | null,
-  imagePaths: string | null
+  imagePaths: string | null,
+  textPath: string | null
 ): string[] {
   if (kind === 'video') {
     const paths = parseStoredPaths(videoPaths)
     return paths.length ? paths : videoPath ? [videoPath] : []
   }
+  if (kind === 'text') return textPath ? [textPath] : []
   return parseStoredPaths(imagePaths)
 }
 function scannedWorkFiles(work: ScannedLocalWork): string[] {
   if (work.kind === 'video') return work.videoPaths ?? (work.videoPath ? [work.videoPath] : [])
+  if (work.kind === 'text') return work.textPath ? [work.textPath] : []
   return work.imagePaths ?? []
+}
+/** A local text work has no picture of its own; Folio stamps a book cover for it. */
+function scannedWorkCoverUrl(kind: ScannedLocalWork['kind'], workId: string): string | null {
+  return kind === 'text' ? null : `mylike://local/cover/${workId}`
 }
 export class FavoritesStore {
   private readonly state: FavoriteState
@@ -534,7 +541,7 @@ export class FavoritesStore {
     const rows = this.db
       .prepare(
         `SELECT d.folderId AS id, coalesce(l.localTitle,f.title) AS title,
-        d.localMedia AS localMedia,
+        d.localMedia AS localMedia, d.localBooks AS localBooks,
         s.kind AS sourceKind, s.sourceId AS sourceId
         FROM favorite_drawers d
         JOIN saved_folders f ON f.accountId=d.accountId AND f.id=d.folderId
@@ -547,6 +554,7 @@ export class FavoritesStore {
       id: string
       title: string
       localMedia: number | null
+      localBooks: number | null
       sourceKind: string | null
       sourceId: string | null
     }[]
@@ -615,6 +623,7 @@ export class FavoritesStore {
         source: row.sourceKind && row.sourceId ? { kind: row.sourceKind as 'mix', id: row.sourceId } : null,
         importedContent,
         localMedia: !!row.localMedia,
+        localBooks: !!row.localBooks,
         children
       }
     })
@@ -950,23 +959,25 @@ export class FavoritesStore {
         this.db
           .prepare(
             `SELECT s.folderId AS folderId, lw.workId AS workId, lw.mediaKind AS mediaKind,
-            lw.videoPath AS videoPath, lw.videoPaths AS videoPaths, lw.imagePaths AS imagePaths
+            lw.videoPath AS videoPath, lw.videoPaths AS videoPaths, lw.imagePaths AS imagePaths,
+            lw.textPath AS textPath
             FROM saved_members s JOIN local_works lw ON lw.workId=s.workId
             WHERE s.accountId=? AND s.folderId IN (${keepFolderIds.map(() => '?').join(',')})`
           )
           .all(accountId, ...keepFolderIds) as {
           folderId: string
           workId: string
-          mediaKind: 'video' | 'gallery'
+          mediaKind: 'video' | 'gallery' | 'text'
           videoPath: string | null
           videoPaths: string | null
           imagePaths: string | null
+          textPath: string | null
         }[]
       ).map((row) => ({
         folderId: row.folderId,
         workId: row.workId,
         kind: row.mediaKind,
-        files: storedWorkFiles(row.mediaKind, row.videoPath, row.videoPaths, row.imagePaths)
+        files: storedWorkFiles(row.mediaKind, row.videoPath, row.videoPaths, row.imagePaths, row.textPath)
       }))
       const existingByFolder = new Map<string, typeof existingRows>()
       for (const row of existingRows) {
@@ -981,7 +992,7 @@ export class FavoritesStore {
         authorId: scanned.authorId,
         authorUrl: null,
         publishedAt: scanned.publishedAt,
-        coverUrl: `mylike://local/cover/${id}`,
+        coverUrl: scannedWorkCoverUrl(scanned.kind, id),
         mediaType: scanned.kind,
         isLive: false,
         durationMs: 0,
@@ -1009,18 +1020,20 @@ export class FavoritesStore {
           }
           const videoPaths = scanned.kind === 'video' ? scanFiles : []
           const imagePaths = scanned.kind === 'gallery' ? scanFiles : []
+          const textPath = scanned.kind === 'text' ? (scanned.textPath ?? null) : null
           if (best) {
             matched.add(best.workId)
             this.writeWork(accountId, workFromScan(best.workId, scanned), 'local-import')
             this.db
               .prepare(
-                `UPDATE local_works SET mediaKind=?,videoPath=?,videoPaths=?,imagePaths=?,folderPath=?,scannedAt=? WHERE workId=?`
+                `UPDATE local_works SET mediaKind=?,videoPath=?,videoPaths=?,imagePaths=?,textPath=?,folderPath=?,scannedAt=? WHERE workId=?`
               )
               .run(
                 scanned.kind,
                 scanned.videoPath ?? videoPaths[0] ?? null,
                 JSON.stringify(videoPaths),
                 JSON.stringify(imagePaths),
+                textPath,
                 folderPath,
                 Date.now(),
                 best.workId
@@ -1039,8 +1052,8 @@ export class FavoritesStore {
             .run(accountId, folderId, workId, run)
           this.db
             .prepare(
-              `INSERT INTO local_works(workId,mediaKind,videoPath,videoPaths,imagePaths,coverPath,folderPath,scannedAt)
-              VALUES(?,?,?,?,?,NULL,?,?)`
+              `INSERT INTO local_works(workId,mediaKind,videoPath,videoPaths,imagePaths,textPath,coverPath,folderPath,scannedAt)
+              VALUES(?,?,?,?,?,?,NULL,?,?)`
             )
             .run(
               workId,
@@ -1048,6 +1061,7 @@ export class FavoritesStore {
               scanned.videoPath ?? videoPaths[0] ?? null,
               JSON.stringify(videoPaths),
               JSON.stringify(imagePaths),
+              textPath,
               folderPath,
               Date.now()
             )
@@ -1089,6 +1103,57 @@ export class FavoritesStore {
   localWorkCover(input: { workId: string; coverPath: string | null }): null {
     this.db.prepare('UPDATE local_works SET coverPath=? WHERE workId=?').run(input.coverPath, input.workId)
     return null
+  }
+  /**
+   * Stores a text work imported from a Douyin link: the article markdown goes
+   * into local_books and the work joins a local-media drawer named 文字作品
+   * (created on first import, reused afterwards) so it never touches cloud
+   * writeback. Importing the same remote work again refreshes its markdown.
+   */
+  importTextBook(input: {
+    accountId: string
+    remoteId: string
+    work: Work
+    markdown: string
+    sourceUrl: string
+  }): { drawer: FavoriteDrawer; work: Work; added: boolean } {
+    return this.transaction(() => {
+      const accountId = input.accountId
+      const existing = this.db
+        .prepare('SELECT workId FROM local_books WHERE remoteId=?')
+        .get(input.work.id) as { workId: string } | undefined
+      const workId = existing?.workId ?? `local-${randomUUID()}`
+      const work: Work = { ...input.work, id: workId, mediaType: 'text', isLive: false }
+      this.writeWork(accountId, work, 'local-import')
+      this.db
+        .prepare(
+          `INSERT INTO local_books(workId,remoteId,markdown,sourceUrl,importedAt) VALUES(?,?,?,?,?)
+          ON CONFLICT(workId) DO UPDATE SET remoteId=excluded.remoteId,markdown=excluded.markdown,
+            sourceUrl=excluded.sourceUrl,importedAt=excluded.importedAt`
+        )
+        .run(workId, input.work.id, input.markdown, input.sourceUrl, Date.now())
+      let drawer = this.drawers(accountId).find((entry) => entry.localMedia && entry.localBooks)
+      if (!drawer) {
+        const created = this.createDrawer({
+          accountId,
+          remoteId: input.remoteId,
+          title: this.uniqueDrawerTitle(accountId, '文字作品'),
+          folderId: null
+        })
+        this.db
+          .prepare('UPDATE favorite_drawers SET localMedia=1, localBooks=1 WHERE accountId=? AND folderId=?')
+          .run(accountId, created.id)
+        this.db
+          .prepare('UPDATE favorite_folder_links SET localMedia=1 WHERE accountId=? AND localId=?')
+          .run(accountId, created.id)
+        drawer = this.drawers(accountId).find((entry) => entry.id === created.id) ?? created
+      }
+      this.db
+        .prepare('INSERT OR IGNORE INTO saved_members(accountId,folderId,workId,seenRun) VALUES(?,?,?,?)')
+        .run(accountId, drawer.id, workId, 'local')
+      const updated = this.drawers(accountId).find((entry) => entry.id === drawer.id)
+      return { drawer: updated ?? drawer, work, added: !existing }
+    })
   }
   /**
    * Imports scanned local folders as local-media drawers. Each folder becomes
@@ -1166,11 +1231,11 @@ export class FavoritesStore {
     const videoPaths = entry.videoPaths ?? (entry.videoPath ? [entry.videoPath] : [])
     this.db
       .prepare(
-        `INSERT INTO local_works(workId,mediaKind,videoPath,videoPaths,imagePaths,coverPath,folderPath,scannedAt)
-        VALUES(?,?,?,?,?,?,?,?)
+        `INSERT INTO local_works(workId,mediaKind,videoPath,videoPaths,imagePaths,textPath,coverPath,folderPath,scannedAt)
+        VALUES(?,?,?,?,?,?,?,?,?)
         ON CONFLICT(workId) DO UPDATE SET mediaKind=excluded.mediaKind,videoPath=excluded.videoPath,
-          videoPaths=excluded.videoPaths,imagePaths=excluded.imagePaths,coverPath=excluded.coverPath,
-          folderPath=excluded.folderPath,scannedAt=excluded.scannedAt`
+          videoPaths=excluded.videoPaths,imagePaths=excluded.imagePaths,textPath=excluded.textPath,
+          coverPath=excluded.coverPath,folderPath=excluded.folderPath,scannedAt=excluded.scannedAt`
       )
       .run(
         entry.work.id,
@@ -1178,6 +1243,7 @@ export class FavoritesStore {
         entry.videoPath ?? videoPaths[0] ?? null,
         JSON.stringify(videoPaths),
         JSON.stringify(entry.imagePaths),
+        entry.textPath ?? null,
         entry.coverPath ?? null,
         entry.folderPath,
         Date.now()

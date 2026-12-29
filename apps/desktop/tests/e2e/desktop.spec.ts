@@ -286,21 +286,7 @@ async function installPlatform(accountId: string, slow?: 'identity' | 'page') {
                 aweme_id: id,
                 desc: (globalThis as any).__mylikeLongCaption || `队列作品 ${i + 1}`,
                 create_time: 1700000000 + i,
-                author: { nickname: '测试作者' },
-                ...((globalThis as any).__mylikeArticle
-                  ? {
-                      article_info: JSON.stringify({
-                        article_title: '测试长文',
-                        article_content: JSON.stringify({
-                          markdown:
-                            '![](https://fixture.douyinpic.com/1.svg)\n\n' +
-                            '# 一 · 时代背景\n\n' +
-                            '所有政权的长期统治，都离不开稳定的经济基础。\n\n' +
-                            '长文测试段落。\n\n'.repeat(150)
-                        })
-                      })
-                    }
-                  : {})
+                author: { nickname: '测试作者' }
               })),
               max_cursor: '0',
               has_more: 0
@@ -3677,7 +3663,7 @@ test('opens long captions in a resizable side reader when selected', async () =>
   await expect(reader).toHaveCount(0)
 })
 
-test('opens text works as a double-page book without playback chrome', async ({}, info) => {
+test('opens text works as a scrollable reading view without playback chrome', async ({}, info) => {
   test.setTimeout(testTimeout(60000))
   await prepareQueue(2)
   await app.evaluate(() => {
@@ -3700,165 +3686,25 @@ test('opens text works as a double-page book without playback chrome', async ({}
       })
     )
     .toBe(640)
-  // Pages are CSS columns of a fixed height: the flow lays out into many
-  // columns and the first page is filled to the bottom instead of being cut
-  // at a character count.
-  const count = article.locator('.folio-count')
-  await expect(count).toHaveText('1–2')
-  await expect(article.locator('.folio-paper-left .folio-page-num')).toHaveText('第 1 页')
-  await expect(article.locator('.folio-paper-right .folio-page-num')).toHaveText('第 2 页')
-  const columns = await page.evaluate(() => {
-    const flow = document.querySelector('.folio-flow') as HTMLElement,
-      rect = flow.getBoundingClientRect(),
-      style = getComputedStyle(flow),
-      columnWidth = parseFloat(style.columnWidth),
-      scale = rect.width / columnWidth,
-      height = rect.height / scale,
-      gap = parseFloat(style.columnGap)
-    const range = document.createRange(),
-      walker = document.createTreeWalker(flow, NodeFilter.SHOW_TEXT)
-    let node: Node | null
-    const columnBottoms = new Map<number, number>()
-    while ((node = walker.nextNode())) {
-      range.selectNodeContents(node)
-      for (const line of range.getClientRects()) {
-        const left = (line.left - rect.left) / scale,
-          bottom = (line.bottom - rect.top) / scale
-        if (bottom > height + 1) continue
-        // Lines start at the left edge of their column; each column is one
-        // page-width plus the column gap apart.
-        const column = Math.round(left / (columnWidth + gap))
-        columnBottoms.set(column, Math.max(columnBottoms.get(column) ?? 0, bottom))
-      }
-    }
-    return {
-      columnWidth,
-      columnFill: style.columnFill,
-      height,
-      gap,
-      columnBottoms: [...columnBottoms.values()]
-    }
+  // The body uses the whole reading column instead of being clamped to two lines.
+  const widths = await page.evaluate(() => {
+    const sheet = document.querySelector('.article-sheet')!.getBoundingClientRect(),
+      body = document.querySelector('.article-body')!.getBoundingClientRect(),
+      paragraph = document.querySelector('.article-paragraph')!.getBoundingClientRect()
+    return { sheet: sheet.width, body: body.width, paragraph: paragraph.width }
   })
-  expect(columns.columnWidth).toBe(362)
-  expect(columns.columnFill).toBe('auto')
-  expect(columns.gap).toBe(44)
-  expect(Math.abs(columns.height - 552)).toBeLessThan(1)
-  // Every full text page is filled to the bottom instead of being cut at a
-  // character count.
-  expect(columns.columnBottoms.filter((bottom) => bottom > columns.height - 90).length).toBeGreaterThan(1)
-  // Clicking the right page turns one spread: the flow slides two columns and
-  // the page numbers advance by two.
-  const book = (await article.locator('.folio-flowport').boundingBox())!
-  await page.mouse.click(book.x + book.width * 0.75, book.y + book.height / 2)
-  await expect(count).toHaveText('3–4')
-  await expect(article.locator('.folio-paper-left .folio-page-num')).toHaveText('第 3 页')
-  await expect(article.locator('.folio-paper-right .folio-page-num')).toHaveText('第 4 页')
-  await expect
-    .poll(() =>
-      article
-        .locator('.folio-flow')
-        .evaluate((node) => Math.round(new DOMMatrixReadOnly(getComputedStyle(node).transform).m41))
-    )
-    .toBe(-812)
-  // Arrow keys turn pages instead of seeking the player, and never change the
-  // queue work.
-  await page.keyboard.press('ArrowRight')
-  await expect(count).toHaveText('5–6')
-  await page.keyboard.press('ArrowLeft')
-  await expect(count).toHaveText('3–4')
-  expect((await invoke('snapshot')).data.playback.index).toBe(0)
+  expect(Math.abs(widths.body - widths.paragraph)).toBeLessThan(1)
+  expect(widths.sheet).toBeGreaterThan(widths.body)
   // 文字作品共用播放页：底部的播放/暂停按钮保留（用来控制背景音乐），
   // 但不会有视频进度条或图集分段进度条。
   await expect(page.getByRole('button', { name: /^(暂停播放|开始播放)$/ })).toHaveCount(1)
   await expect(page.locator('.seek-bar')).toHaveCount(0)
   await expect(page.locator('.gallery-progress')).toHaveCount(0)
-  await article.getByRole('button', { name: '上一跨页', exact: true }).click()
-  await expect(count).toHaveText('1–2')
-  // The zoom buttons scale the book past the stage; the percentage resets it.
-  const zoomValue = article.locator('.folio-zoom-value')
-  await expect(zoomValue).toHaveText('100%')
-  const beforeZoom = (await article.locator('.folio-book').boundingBox())!.width
-  await article.getByRole('button', { name: '放大', exact: true }).click()
-  await expect(zoomValue).toHaveText('115%')
-  await expect
-    .poll(async () => (await article.locator('.folio-book').boundingBox())!.width)
-    .toBeGreaterThan(beforeZoom * 1.1)
-  await zoomValue.click()
-  await expect(zoomValue).toHaveText('100%')
-  await expect
-    .poll(async () => (await article.locator('.folio-book').boundingBox())!.width)
-    .toBeCloseTo(beforeZoom, 0)
-  // 灯光面板：切换场景后桌面与胶囊 chrome 变暗，恢复默认回到日光。
-  await article.getByRole('button', { name: '灯光', exact: true }).click()
-  const lightPanel = article.getByRole('dialog', { name: '灯光设置' })
-  await expect(lightPanel).toBeVisible()
-  const desk = article.locator('.folio-desk')
-  const chromeBg = () =>
-    desk.evaluate((node) => getComputedStyle(node).getPropertyValue('--folio-chrome-bg').trim())
-  await expect(lightPanel.getByRole('button', { name: '日光', exact: true })).toHaveAttribute(
-    'aria-pressed',
-    'true'
-  )
-  await expect.poll(chromeBg).toBe('#ffffff')
-  await lightPanel.getByRole('button', { name: '烛光', exact: true }).click()
-  await expect(lightPanel.getByRole('button', { name: '烛光', exact: true })).toHaveAttribute(
-    'aria-pressed',
-    'true'
-  )
-  await expect.poll(chromeBg).toBe('rgba(24, 22, 20, 0.62)')
-  await expect
-    .poll(() =>
-      desk.evaluate((node) => getComputedStyle(node).getPropertyValue('--folio-glow-opacity').trim())
-    )
-    .toBe('0.6')
-  await lightPanel.getByLabel('米纸').click()
-  await expect(lightPanel.getByLabel('米纸')).toHaveAttribute('aria-pressed', 'true')
-  await lightPanel.getByRole('button', { name: '恢复默认', exact: true }).click()
-  await expect(lightPanel.getByRole('button', { name: '日光', exact: true })).toHaveAttribute(
-    'aria-pressed',
-    'true'
-  )
-  await expect(lightPanel.getByLabel('白纸')).toHaveAttribute('aria-pressed', 'true')
-  await expect.poll(chromeBg).toBe('#ffffff')
-  await article.getByRole('button', { name: '灯光', exact: true }).click()
-  await expect(lightPanel).toHaveCount(0)
+  await article.locator('.article-head').hover()
+  await page.mouse.wheel(0, 600)
+  await expect.poll(() => article.evaluate((node) => node.scrollTop)).toBeGreaterThan(0)
+  expect((await invoke('snapshot')).data.playback.index).toBe(0)
   await screenshot(info.outputPath('article-view.png'))
-  // Narrow windows fall back to one page at a time.
-  await app.evaluate(({ BrowserWindow }) => {
-    BrowserWindow.getAllWindows()
-      .find((win) => win.webContents.getURL().startsWith('mylike://ui/'))!
-      .setSize(800, 760)
-  })
-  await expect(article.locator('.folio-book.is-single')).toBeVisible()
-  await expect(count).toHaveText('1')
-  await expect(article.locator('.folio-paper-right')).toBeHidden()
-  await expect(article.locator('.folio-paper-left .folio-page-num')).toHaveText('第 1 页')
-  await page.keyboard.press('ArrowRight')
-  await expect(count).toHaveText('2')
-  await expect(article.locator('.folio-paper-left .folio-page-num')).toHaveText('第 2 页')
-  await expect
-    .poll(() =>
-      article
-        .locator('.folio-flow')
-        .evaluate((node) => Math.round(new DOMMatrixReadOnly(getComputedStyle(node).transform).m41))
-    )
-    .toBe(-406)
-  await screenshot(info.outputPath('article-view-single.png'))
-})
-
-test('shows text works as standing hardcover books in the library grid', async ({}, info) => {
-  await app.evaluate(() => {
-    ;(globalThis as any).__mylikeArticle = true
-  })
-  await prepareQueue(3)
-  const books = page.locator('.work-card .cover.is-book')
-  await expect(books).toHaveCount(3)
-  await expect(books.first().locator('.book-cover-spine')).toBeVisible()
-  await expect(books.first().locator('.book-cover-pages')).toBeVisible()
-  await expect(books.filter({ hasText: '队列作品 1' })).toHaveCount(1)
-  await expect(books.first().locator('.book-cover-cover')).toBeVisible()
-  await expect(page.locator('.work-card .cover:not(.is-book)')).toHaveCount(0)
-  await screenshot(info.outputPath('library-book-covers.png'))
 })
 
 test('confirms a single unlike from playback, pauses media and retains the fixed queue metadata', async () => {

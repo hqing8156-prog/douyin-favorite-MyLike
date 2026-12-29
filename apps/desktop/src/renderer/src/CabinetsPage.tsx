@@ -38,7 +38,6 @@ import {
 import { call, type Perform } from './api'
 import { AuthorName } from './AuthorName'
 import { ConfirmDialog } from './ConfirmDialog'
-import { WorkCover } from './BookCover'
 import { CoverImage } from './CoverImage'
 import { FavoriteFolderRow, FavoriteFolderSearchField } from './FavoriteFolderPicker'
 import { matchesFavoriteFolderSearch } from './favorite-folder-search'
@@ -1506,8 +1505,8 @@ function DrawerWorkGrid({
                           }
                           title={work.title}
                         >
-                          <div className={`cover${work.mediaType === 'text' ? ' is-book' : ''}`}>
-                            <WorkCover work={work} />
+                          <div className="cover">
+                            <CoverImage url={work.coverUrl} size={36} fallback={null} />
                             <span className="type-badge">
                               {work.mediaType === 'text' ? (
                                 <FileText size={12} />

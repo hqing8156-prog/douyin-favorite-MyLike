@@ -30,7 +30,7 @@ import type { Library } from './useLibrary'
 import { Select } from './Select'
 import { VideoDurationFilter } from './VideoDurationFilter'
 import { AuthorName } from './AuthorName'
-import { WorkCover } from './BookCover'
+import { CoverImage } from './CoverImage'
 
 const sortOptions = [
   { value: 'published', text: '按发布时间' },
@@ -55,9 +55,7 @@ export function LibrarySortSelect({
   visibleSorts?: readonly Filter['sort'][]
 }) {
   const pick = (value: string) =>
-    onChange(
-      value === 'liked' || value === 'digg' || value === 'duration' || value === 'name' ? value : 'published'
-    )
+    onChange(value === 'liked' || value === 'digg' || value === 'duration' || value === 'name' ? value : 'published')
   const visible = visibleSorts
     ? sortOptions.filter((option) => visibleSorts.includes(option.value))
     : sortOptions
@@ -534,8 +532,8 @@ export function LibraryView({
                         onClick={() => (selection.enabled ? selection.toggle(work.id) : play(work))}
                         title={work.title}
                       >
-                        <div className={`cover${work.mediaType === 'text' ? ' is-book' : ''}`}>
-                          <WorkCover work={work} />
+                        <div className="cover">
+                          <CoverImage url={work.coverUrl} size={36} fallback={null} />
                           <span className="type-badge">
                             {work.mediaType === 'text' ? (
                               <FileText size={12} />

@@ -46,7 +46,8 @@ const readme = `# MyLike Folio
 - 新增 \`js/zh.js\`：中文界面词典与文本替换。
 - 排版调整：默认 Modern 样式、\`head: false\`、\`front: 'title'\` 等（见 \`js/type/\`、\`js/md.js\`、
   \`js/load.js\` 等文件中的 MyLike 改动）。
-- 清理未使用的部署文件与非中文/拉丁字体分片（\`assets/type/\` 保留中文字体、拉丁字体与符号字体）。
+- 清理未使用的部署文件与非中文/拉丁字体分片（\`assets/type/\` 保留中文字体、拉丁字体与符号字体），
+  以及英语（en / en-gb）以外的 \`hyph-*.txt\` 断词词典（排版时缺失会静默跳过断词）。
 
 ## 许可证
 

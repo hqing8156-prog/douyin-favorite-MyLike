@@ -12,7 +12,7 @@ import { readZip } from './zip'
  * repository in step with src/renderer/public/folio.
  */
 export const FOLIO_REPOSITORY = 'hqing8156-prog/mylike-folio'
-export const FOLIO_TAG = 'folio-1'
+export const FOLIO_TAG = 'folio-2'
 /**
  * Approximate size of the archive (the extracted files are about 38 MB), shown
  * before downloading and used for progress because codeload sends no

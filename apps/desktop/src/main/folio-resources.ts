@@ -13,8 +13,12 @@ import { readZip } from './zip'
  */
 export const FOLIO_REPOSITORY = 'hqing8156-prog/mylike-folio'
 export const FOLIO_TAG = 'folio-1'
-/** Approximate extracted size of the resources, shown before downloading. */
-export const FOLIO_ARCHIVE_SIZE_BYTES = 38_000_000
+/**
+ * Approximate size of the archive (the extracted files are about 38 MB), shown
+ * before downloading and used for progress because codeload sends no
+ * content-length.
+ */
+export const FOLIO_ARCHIVE_SIZE_BYTES = 33_400_000
 /** Optional SHA-256 of the archive; GitHub archives are rebuilt on demand, so it stays empty. */
 export const FOLIO_ARCHIVE_SHA256 = ''
 const ARCHIVE_URL = `https://github.com/${FOLIO_REPOSITORY}/archive/refs/tags/${FOLIO_TAG}.zip`

@@ -87,6 +87,7 @@ export function relay(meta, to) {
   } else if (meta.spread) meta.spread = moved(meta.spread, from, to);
   if (meta.back) meta.back = { ...meta.back, s: moved(meta.back.s, from, to), spot: null };
   if (meta.bookmarks) meta.bookmarks = [...new Set(meta.bookmarks.map((s) => moved(s, from, to)))].sort((a, b) => a - b);
+  if (meta.mylikeFav != null) meta.mylikeFav = moved(meta.mylikeFav, from, to);
   if (meta.flagNames) meta.flagNames = Object.fromEntries(Object.entries(meta.flagNames).map(([s, name]) => [moved(+s, from, to), name]));
   if ((to - from) % 2) delete meta.inner; // (the other side of every page is at the spine now: to be measured again)
   if (to === 1) delete meta.from;

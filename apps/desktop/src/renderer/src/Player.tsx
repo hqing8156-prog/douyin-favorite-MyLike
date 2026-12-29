@@ -5,6 +5,7 @@ import {
   useRef,
   useState,
   type CSSProperties,
+  type ReactNode,
   type RefObject
 } from 'react'
 import {
@@ -46,10 +47,10 @@ import { useStageZoom } from './useStageZoom'
 import { useDanmaku } from './useDanmaku'
 import { keyLabel, type ShortcutAction } from '../../shared/preferences'
 import { FavoriteDialog } from './FavoriteDialog'
-import { ArticleView } from './ArticleView'
 import { cachedCoverUrl } from './CoverImage'
 import { call } from './api'
 import { splitTranscriptSentences, type TimedTranscriptSegment } from '../../shared/transcription'
+import type { TextPlaybackActions, TextPlaybackState } from './text-chrome'
 
 /** A transcript line; `timeSeconds` is null while the text is still streaming. */
 type TranscriptLine = { timeSeconds: number | null; text: string }
@@ -86,6 +87,14 @@ type Props = {
   clean: boolean
   setClean: (clean: boolean) => void
   exit: () => Promise<void>
+  /** Single-page text reading view, laid over the stage like the old reader. */
+  sheet?: ReactNode
+  /**
+   * Double-page (Folio) text reading: the reader's chrome mirrors this state
+   * and sends its button presses back through the actions ref below.
+   */
+  onTextChrome?: (state: TextPlaybackState) => void
+  textChromeActions?: RefObject<TextPlaybackActions | null>
 }
 const seconds = (value: number) => (Number.isFinite(value) ? Math.max(0, Math.min(86400, value)) : 0)
 /** Short videos are quicker to watch, so local transcription only targets long ones. */
@@ -146,7 +155,10 @@ export function Player({
   fullscreenActive,
   clean,
   setClean,
-  exit
+  exit,
+  sheet,
+  onTextChrome,
+  textChromeActions
 }: Props) {
   const { queue, media, error } = playback.view!,
     work = queue.work,
@@ -1198,6 +1210,78 @@ export function Player({
     node?.addEventListener('wheel', wheel, { passive: false })
     return () => node?.removeEventListener('wheel', wheel)
   }, [])
+  // Folio double-page reader mounts its chrome over the player: mirror the text
+  // work's state (background music, like, favorite, comments) and expose the
+  // same actions the footer's controls run.
+  const hasMusicText = !!musicSource,
+    canUnlikeText = !localWork && (!queue.source || queue.source === 'likes'),
+    canFavoriteText =
+      !localWork && (!queue.source || queue.source === 'likes' || queue.source === 'favorites'),
+    favoriteDisabledText = unlikeBusy || (!!queue.source && queue.source !== 'likes' && !collected),
+    musicMutedText = musicControlVolume === 0,
+    musicTimeWhole = Math.floor(seconds(musicTime)),
+    musicDurationWhole = Math.floor(seconds(musicDuration))
+  const textChromeReport = useRef(onTextChrome)
+  textChromeReport.current = onTextChrome
+  useEffect(() => {
+    textChromeReport.current?.({
+      playing,
+      hasMusic: hasMusicText,
+      musicMuted: musicMutedText,
+      musicVolume: preferences.musicVolume,
+      musicTime: musicTimeWhole,
+      musicDuration: musicDurationWhole,
+      liked,
+      canUnlike: canUnlikeText,
+      unlikeBusy,
+      collected,
+      canFavorite: canFavoriteText,
+      favoriteDisabled: favoriteDisabledText,
+      commentsOpen,
+      canComments: !localWork
+    })
+  }, [
+    playing,
+    hasMusicText,
+    musicMutedText,
+    preferences.musicVolume,
+    musicTimeWhole,
+    musicDurationWhole,
+    liked,
+    canUnlikeText,
+    unlikeBusy,
+    collected,
+    canFavoriteText,
+    favoriteDisabledText,
+    commentsOpen,
+    localWork,
+    onTextChrome
+  ])
+  if (textChromeActions)
+    textChromeActions.current = {
+      playPause: () => (playingRef.current ? pause() : play()),
+      musicMute: toggleMusicMute,
+      musicVolume: (value) =>
+        updatePreferences({ musicVolume: Math.min(1, Math.max(0, Number(value) || 0)) }),
+      musicSeek: (value) => {
+        const audio = music.current
+        if (!audio) return
+        const duration = Number.isFinite(audio.duration) ? audio.duration : 0
+        audio.currentTime = Math.min(
+          Math.max(0, Number(value) || 0),
+          duration > 0 ? Math.max(0, duration - 0.05) : Number.POSITIVE_INFINITY
+        )
+      },
+      unlike: () => {
+        if (canUnlikeText && !unlikeBusy) {
+          pause()
+          unlike()
+        }
+      },
+      favorite: openFavorite,
+      favoriteFolders: openFavoriteFolders,
+      comments: toggleComments
+    }
   const hasContent = article ? !!media : !!source || !!slide,
     unavailable = !!(error || mediaError),
     captionVisible = !article && (unavailable || (media && hasContent)),
@@ -1222,17 +1306,8 @@ export function Player({
       className={`player-view${queueOpen && !clean ? ' queue-visible' : ''}${clean ? ' is-clean' : ''}`}
       aria-label="播放器"
     >
-      {article && media && (
-        <ArticleView
-          key={work.id}
-          work={media.work}
-          caption={media.caption ?? ''}
-          accountId={queue.accountId}
-          openAuthor={openAuthor}
-          copyAuthor={copyAuthor}
-          onBack={back}
-        />
-      )}
+      {/* Text works are read by the session-long Folio reader layered over the
+          player shell (App.tsx), so its iframe survives work switches. */}
       <header className="player-heading">
         <button className="quiet" aria-label="返回内容库" title="返回内容库 (Esc)" onClick={back}>
           <ArrowLeft size={18} />
@@ -1271,13 +1346,16 @@ export function Player({
               />
             </>
           )}
-          {!media && !error && (
+          {sheet}
+          {/* Text works have no play address to wait for: while the body loads
+              the stage stays bare, instead of a spinner over the reader. */}
+          {!media && !error && !article && (
             <div className="stage-message">
               <LoaderCircle className="spin" size={30} />
               <h2>正在获取播放地址</h2>
             </div>
           )}
-          {unavailable && !noticeInCaption && (
+          {unavailable && !noticeInCaption && !sheet && (
             <div className="stage-message" role="alert">
               {playbackNotice}
             </div>

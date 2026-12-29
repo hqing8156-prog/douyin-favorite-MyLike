@@ -1576,8 +1576,10 @@ export class Book {
       let i = from;
       while (!look.running && i < end && blocks[i].k === 'h' && !blocks[i].speaker && (i === from || blocks[i].join)) heads.push(blocks[i++]);
       const title = heads.map((h) => plainOf(h.runs)).filter(Boolean).join('. ').replace(/([.:;,?!–—-])\. /g, '$1 ');
-      // (a text that simply begins: its name stands over its first page)
-      const name = !heads.length && c === 0 && from === 0 && !look.running && !only && this.nameOver(end);
+      // (a text that simply begins: its name stands over its first page;
+      //  MyLike: a 'title' front already prints it on the title page, so the
+      //  body opens straight into the text instead of repeating it)
+      const name = !heads.length && c === 0 && from === 0 && !look.running && !only && look.front !== 'title' && this.nameOver(end);
       const opening = heads.length ? this.opening(heads) : name ? this.opening([{ k: 'h', runs: [{ t: name }] }]) : null;
       if (blocks[i] && blocks[i].k === 'p' && !blocks[i].cls && !blocks[i].align) {
         blocks[i].lead = heads.length > 0 || c === 0;
@@ -1675,7 +1677,8 @@ export class Book {
     let d = -1;
     for (const o of pdf.outline) d = o.depth = Math.min(o.depth, d + 1);
     // (all places are told by the story's own count of its blocks)
-    const src = (i) => (i < 0 ? i : blocks[i] ? blocks[i].src : story.blocks[story.blocks.length - 1].src + 1);
+    // (a book of its front matter alone, with no body yet, has no blocks to count)
+    const src = (i) => (i < 0 ? i : blocks[i] ? blocks[i].src : (story.blocks[story.blocks.length - 1]?.src ?? -1) + 1);
     for (const q of places) {
       if (blocks[q[0]] && blocks[q[0]].extra) q[1] = blocks[q[0]].top ? 0 : 1e9;
       q[0] = src(q[0]);
@@ -1768,17 +1771,21 @@ export class Book {
     const G = this.inGreek;
     const story = G && G.title ? { ...this.story, title: G.title, short: G.title, subtitle: this.story.title === G.title ? this.story.subtitle : this.story.title, author: G.author || this.story.author } : this.story;
     const M = this.F;
-    const t = look.title;
+    // MyLike articles: the title page stands centred on the paper, title, byline and cover alike
+    const t = story.coverIm ? { ...look.title, left: 0 } : look.title;
+    // MyLike articles: the title (and its cover) may stand on a broader block than the text's measure
+    const MW = story.coverIm ? Math.max(M, this.W - 16 * MM) : M;
+    const dx = t.left ? -(MW - M) / 2 : 0;
     const mid = (n) => this.leftOf(n) + (t.left ? 0 : M / 2);
     const how = t.left ? 'l' : 'c';
     const face = (t.d ? DISP | LNUM : 0) | (t.b ? B : 0);
     const whole = look.front !== 'title';
-    const say = (text, style, size, track, y, most = 0.96, lead = 1.3) => {
+    const say = (text, style, size, track, y, most = 0.96, lead = 1.3, width = M, off = 0) => {
       if (look.fixed) [size, lead] = [S, look.lead];
       const n = pdf.pages.length - 1;
-      const ls = this.tracked([{ t: text, s: style }], size, M * most, track, !t.left);
+      const ls = this.tracked([{ t: text, s: style }], size, width * most, track, !t.left);
       for (const l of ls) {
-        this.putWords(pdf, l, mid(n), y, how);
+        this.putWords(pdf, l, mid(n) + off, y, how);
         y += size * lead;
       }
       return y - size * lead;
@@ -1799,30 +1806,63 @@ export class Book {
     const H = this.N * L;
     const top = this.top - 0.8 * L;
     const long = story.title.length;
-    const big = S * t.size * (long > 90 ? 0.62 : long > 55 ? 0.72 : long > 30 ? 0.84 : long < 12 ? 1.18 : 1);
+    const big = S * t.size * (long > 90 ? 0.62 : long > 55 ? 0.72 : long > 30 ? 0.84 : long < 12 ? 1.18 : 1) * (story.coverIm ? 0.8 : 1);
+    // MyLike: the work's date follows the author's name on the same line
+    const byline = [story.author, story.dateText].filter(Boolean).join(' · ');
     let y = top + H * t.at;
+    // MyLike: a title page with its cover sits in the middle of the paper, the margins above and below alike
+    if (story.coverIm && story.coverIm.w > 0 && story.coverIm.h > 0 && !t.authorFirst && !story.subtitle) {
+      const bt = big * 1.32;
+      const bL = S * 1.32 * 1.3;
+      const nT = this.tracked([{ t: story.title, s: caps | face }], big, MW, t.track || 0, true).length || 1;
+      const nB = byline ? this.tracked([{ t: byline, s: caps }], S * 1.32, M * 0.96, (t.track || 0) * 1.1, true).length : 0;
+      const coverH = (M * story.coverIm.h) / story.coverIm.w;
+      const contentH = (nT - 1) * bt + (byline ? 1.8 * L : 0) + (nB ? (nB - 1) * bL : 0) + 1.4 * L + coverH;
+      y = Math.max(6 * MM + 0.8 * big, (this.H - contentH) / 2 + 0.4 * big);
+    }
     if (story.author && t.authorFirst) {
-      y = say(story.author, caps, S * 1.25, (t.track || 0) * 1.2, y);
+      y = say(byline, caps, S * 1.25, (t.track || 0) * 1.2, y);
       y += 2.6 * L + big * 0.5;
     }
     if (t.bar) bar(pdf, mid(2), y - big * 1.9, M, S * 0.8);
-    y = say(story.title, caps | face, big, t.track || 0, y, 1, t.left ? 1.16 : 1.32);
+    y = say(story.title, caps | face, big, t.track || 0, y, 1, t.left ? 1.16 : 1.32, MW, dx);
     if (story.subtitle) {
       y += 0.6 * big + 1.5 * L;
-      y = say(story.subtitle, t.subI ? I : caps, S * (t.subI ? 1.22 : 1.02), t.subI ? 0.01 : (t.track || 0) * 0.8, y, 0.82, 1.4);
+      y = say(story.subtitle, t.subI ? I : caps, S * (t.subI ? 1.22 : 1.02), t.subI ? 0.01 : (t.track || 0) * 0.8, y, 0.82, 1.4, MW, dx);
     }
     if (story.author && !t.authorFirst) {
-      y += 2.4 * L;
+      y += (story.coverIm ? 1.8 : 2.4) * L;
       if (t.by && t.by[this.tongue]) y = say(t.by[this.tongue], SC, S * 0.86, 0.06, y) + 1.5 * L;
-      y = say(story.author, caps, S * 1.32, (t.track || 0) * 1.1, y);
+      y = say(byline, caps, S * 1.32, (t.track || 0) * 1.1, y);
     }
     for (const o of story.others || []) {
       y += 1.7 * L;
       y = say(o, I, S * 1.02, 0.01, y, 0.8);
     }
     const foot = top + H * 0.985;
-    if (foot - y > 7 * L && !t.left) ornament(pdf, t.device, mid(2), y + (foot - y) * 0.46, S * 1.5, this);
     const imprint = [story.place, story.publisher].filter(Boolean);
+    // MyLike: the article's own cover picture, under the title and its author
+    const cover = story.coverIm;
+    if (cover && cover.w > 0 && cover.h > 0) {
+      const iy = y + 1.4 * L;
+      // MyLike: the cover stands as wide as the text's measure and may run down to the foot of the sheet
+      const low = story.year || imprint.length ? foot - 5 * L : this.H - 6 * MM;
+      const room = low - iy;
+      if (room > 20 * L) {
+        const wMax = M;
+        const hMax = room;
+        const k = Math.min(wMax / cover.w, hMax / cover.h);
+        const pw = cover.w * k;
+        const ph = cover.h * k;
+        const n0 = pdf.pages.length - 1;
+        const px = t.left ? mid(n0) + dx : mid(n0) - pw / 2;
+        pdf.textEnd();
+        pdf.image(cover, px, iy, pw, ph);
+        pdf.textBegin();
+        y = iy + ph;
+      }
+    }
+    if (foot - y > 7 * L && !t.left) ornament(pdf, t.device, mid(2), y + (foot - y) * 0.46, S * 1.5, this);
     let fy = foot;
     if (story.year) {
       say(String(story.year), LNUM, S * 1.02, 0.06, fy);

@@ -67,6 +67,8 @@ const ITEM = /^(\s*)([-*+]|\d{1,4}[.)])(\s+)(\S.*)$/;
 const RULE = /^\s{0,3}(?:(?:\*\s*){3,}|(?:-\s*){3,}|(?:_\s*){3,})$/;
 const HEAD = /^\s{0,3}(#{1,6})\s+(.*?)(?:\s+#+)?\s*$/;
 const FENCE = /^\s*(```+|~~~+)/;
+/** A picture standing on a line of its own: ![](address). */
+const PIC = /^\s*!\[([^\]]*)\]\(\s*<?([^)\s>]+)>?(?:\s+["'][^)]*["'])?\s*\)\s*$/;
 
 const cellsOf = (html) => [...html.matchAll(/<tr\b[^>]*>([\s\S]*?)<\/tr>/gi)].map((r) => [...r[1].matchAll(/<t[dh]\b[^>]*>([\s\S]*?)<\/t[dh]>/gi)].map((c) => c[1].replace(/\s+/g, ' ').replace(/\|/g, '\\|').trim()));
 /** The marks of Obsidian, Pandoc and Hugo, in ordinary ones; the addresses gathered at the end; tables in HTML. */
@@ -120,6 +122,8 @@ export function readMd(raw, name, story) {
   story.greekTitle ||= get('title_greek');
   story.author ||= get('author', 'authors', 'creator');
   story.year ||= +(get('year', 'date', 'published').match(/\d{4}/) || [0])[0];
+  // MyLike: the work's own date, printed after the author's name (kept apart from the book's year)
+  story.dateText ||= get('mylike-date');
   story.publisher ||= get('publisher');
   for (const k of ['translator', 'editor']) if (about[k]) story.others.push(about[k]);
   s = s.replace(/<!--[\s\S]*?-->/g, '');
@@ -240,6 +244,14 @@ export function readMd(raw, name, story) {
         i = e + 1;
         continue;
       }
+      // a picture on its own line: its picture is given with the file (pictures, as for an EPUB)
+      const pic = l.match(PIC);
+      if (pic) {
+        blocks.push({ k: 'img', key: pic[2], alt: pic[1] });
+        i++;
+        gap = 0;
+        continue;
+      }
       // (set in by four: a piece of a program)
       if (/^(?: {4}|\t)\s*\S/.test(l) && !more.cls && (!i || !ls[i - 1].trim()) && blocks[blocks.length - 1]?.cls !== 'item' && !ITEM.test(l)) {
         while (i < ls.length && (/^(?: {4}|\t)/.test(ls[i]) || (!ls[i].trim() && /^(?: {4}|\t)\s*\S/.test(ls[i + 1] || '')))) {
@@ -289,7 +301,7 @@ export function readMd(raw, name, story) {
           }
           const text = [m[4]];
           let k = i + 1;
-          while (k < ls.length && ls[k].trim() && !ITEM.test(ls[k]) && !HEAD.test(ls[k]) && !FENCE.test(ls[k])) text.push(ls[k++].trim());
+          while (k < ls.length && ls[k].trim() && !ITEM.test(ls[k]) && !HEAD.test(ls[k]) && !FENCE.test(ls[k]) && !PIC.test(ls[k])) text.push(ls[k++].trim());
           const box = text[0].match(/^\[([ xX])\]\s+(.*)$/);
           if (box) text[0] = box[2];
           blocks.push({ k: 'p', cls: more.cls || 'item', in: Math.min(3, Math.round(Math.max(0, m[1].length - base) / 2)), runs: [{ t: /\d/.test(m[2]) ? m[2].replace(')', '.') + ' ' : '— ', s: 0 }, ...say(text.join(' '))] });
@@ -299,7 +311,7 @@ export function readMd(raw, name, story) {
       }
       // a paragraph; two spaces at a line's end: the line ends there
       const text = [];
-      while (i < ls.length && ls[i].trim() && !(text.length && (HEAD.test(ls[i]) || FENCE.test(ls[i]) || RULE.test(ls[i]) || /^\s{0,3}>/.test(ls[i]) || (ITEM.test(ls[i]) && !/^\s*(?!1[.)])\d+[.)]/.test(ls[i])) || (ls[i + 1] && /^\s{0,3}=+\s*$/.test(ls[i + 1]))))) text.push(ls[i++]);
+      while (i < ls.length && ls[i].trim() && !(text.length && (HEAD.test(ls[i]) || FENCE.test(ls[i]) || RULE.test(ls[i]) || PIC.test(ls[i]) || /^\s{0,3}>/.test(ls[i]) || (ITEM.test(ls[i]) && !/^\s*(?!1[.)])\d+[.)]/.test(ls[i])) || (ls[i + 1] && /^\s{0,3}=+\s*$/.test(ls[i + 1]))))) text.push(ls[i++]);
       const hard = text.map((x) => /(?: {2,}|\\)$/.test(x));
       if (text.length > 1 && hard.slice(0, -1).every(Boolean)) {
         text.forEach((x, n) => blocks.push({ k: 'p', cls: 'verse', in: 0, gap: !n && blocks[blocks.length - 1]?.cls === 'verse', runs: say(x.replace(/\\$/, '').trim()) }));

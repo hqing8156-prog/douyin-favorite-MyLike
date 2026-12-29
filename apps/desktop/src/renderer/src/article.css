@@ -1,3 +1,15 @@
+/* Parked Folio reader: no text work is open, so the iframe stays loaded but out
+   of sight. It must not carry `folio-view` while parked — that class is what
+   the app (and the end-to-end tests) read as "a text work is open here". */
+.article-view.folio-idle {
+  position: absolute;
+  inset: 0;
+  z-index: -1;
+  overflow: hidden;
+  visibility: hidden;
+  pointer-events: none;
+}
+
 /* Text works open inside the original Folio reader (proclus381/folio), loaded
    from src/renderer/public/folio in an iframe. The frame covers the whole
    player view so Folio's own bars, 3D book and room lighting are exactly as in
@@ -9,15 +21,16 @@
   overflow: hidden;
   background: #e6e3db;
   color: #3a332a;
+  -webkit-app-region: no-drag;
 }
-.article-view.folio-view .folio-frame {
+.article-view .folio-frame {
   display: block;
   width: 100%;
   height: 100%;
   border: 0;
   background: transparent;
 }
-.article-view.folio-view .folio-loading {
+.article-view .folio-loading {
   position: absolute;
   inset: 0;
   display: flex;
@@ -29,10 +42,57 @@
   font-size: 13px;
   letter-spacing: 0.02em;
 }
-.article-view.folio-view .folio-loading.is-error {
+/* The error floats over the open book itself: a light veil keeps the notice
+   readable while the title page (with the work's cover) stays visible. The
+   veil leaves Folio's own bars clear and clickable — the top bar (Back /
+   contents / search on the left, the title pill on the right) sits 9–55px
+   from the top and the tray 10–72px off the bottom — and clicks outside the
+   notice pass through to the book, so a failed work can still be left with
+   Folio's own Back. */
+.article-view .folio-loading.is-error {
+  flex-direction: column;
+  padding: 0 24px;
+  overflow: hidden;
+  background: rgba(230, 227, 219, 0.62);
+  -webkit-mask-image: linear-gradient(
+    to bottom,
+    transparent 0,
+    transparent 58px,
+    #000 76px,
+    #000 calc(100% - 84px),
+    transparent calc(100% - 62px),
+    transparent 100%
+  );
+  mask-image: linear-gradient(
+    to bottom,
+    transparent 0,
+    transparent 58px,
+    #000 76px,
+    #000 calc(100% - 84px),
+    transparent calc(100% - 62px),
+    transparent 100%
+  );
+  pointer-events: none;
   color: #8a3b2e;
+  text-align: center;
 }
-.article-view.folio-view .folio-loading button {
+.article-view .folio-error-body {
+  position: relative;
+  z-index: 2;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 12px;
+  max-width: 70%;
+  pointer-events: auto;
+}
+.article-view .folio-error-actions {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 10px;
+}
+.article-view .folio-loading button {
   padding: 5px 14px;
   border: 1px solid #b9b2a3;
   border-radius: 999px;
@@ -41,6 +101,34 @@
   font-size: 12px;
   cursor: pointer;
 }
-.article-view.folio-view .folio-loading button:hover {
+.article-view .folio-loading button:hover {
   background: #f7f3ea;
+}
+
+/* Folio's top bar sits flush with the window's top-left corner, where the
+   player heading (a 30px-tall window-drag strip starting at y=8) and the
+   collapsed sidebar's brand would otherwise turn clicks on Folio's pills into
+   window drags: a drag region still captures the mouse over the iframe even
+   when the iframe paints above it. Hide the heading while Folio is open and
+   neutralise the sidebar drag too. */
+.player-shell:has(.article-view.folio-view) .player-heading {
+  display: none;
+}
+.app-shell:has(.article-view.folio-view) .brand,
+.app-shell:has(.article-view.folio-view) .sidebar::before {
+  -webkit-app-region: no-drag;
+}
+
+/* The open book covers the whole player shell, so a text work's comments come up over the
+   book as a drawer on the right instead of sitting beside the (hidden) stage. */
+.player-shell:has(.article-view.folio-view) .comments-panel {
+  position: fixed;
+  top: 0;
+  right: 0;
+  bottom: 0;
+  z-index: 21;
+  width: clamp(300px, 32vw, 420px);
+  max-width: 100vw;
+  border-left: 1px solid var(--player-line);
+  box-shadow: -14px 0 40px rgba(0, 0, 0, 0.28);
 }

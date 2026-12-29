@@ -32,6 +32,10 @@ const DEG = Math.PI / 180;
 const BIN_DAYS = 30;
 const FOV = 18;
 
+// MyLike 桌面端把这个阅读器嵌在 iframe 里读文字作品（js/mylike-bridge.js）：它一次只读一本，
+// 不需要把整个书库读进内存、摆上 3D 书架，场景和阅读器就绪即可接收打开请求。
+const EMBEDDED = window.parent !== window;
+
 /** Two colours the same but for rounding? */
 const near = (a, b) => hexToRgb(a).every((v, i) => Math.abs(v - hexToRgb(b)[i]) <= 8);
 
@@ -93,6 +97,7 @@ const READING_KEYS = new Set(['ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown',
 class App {
   constructor() {
     this.canvas = document.getElementById('stage');
+    this.embedded = EMBEDDED; // MyLike iframe：只读一本书，书架不摆整库
     this.isTouch = matchMedia('(pointer: coarse)').matches || navigator.maxTouchPoints > 1;
     this.penSeen = false;
     this.metas = [];
@@ -140,7 +145,9 @@ class App {
     this.shelf.setPlank(this.plank, this.theme === 'dark');
     this.resize();
     this.bindInput();
-    await this.loadLibrary();
+    if (!EMBEDDED) await this.loadLibrary();
+    // MyLike 的阅读 iframe：书架保持空着，等 bridge 送来书时由 openTextBook 单独摆上；
+    // 不读整个书库、不摆整架书、也不建空书架的占位书，init 完成就发 folio:ready。
     this.lighting.restore(); // the room light left on last time
     this.emptyBin();
     this.ui.syncLight(this.lighting);
@@ -247,6 +254,13 @@ class App {
   // ================================================================= library
   async loadLibrary(selectId, { animate = false } = {}) {
     this.metas = await store.listBooks();
+    if (EMBEDDED) {
+      // 阅读 iframe 不需要归位整架书，也不做后台纸张采样：只记下索引、摆好当前这本。
+      this.arrange(selectId);
+      this.ui.setCount(this.metas.length);
+      this.invalidate();
+      return;
+    }
     // books from before one type system for every spine were given a random style (serif, mono or sans): they
     // take the house style once; a style picked later in Details stays
     const retype = this.metas.filter((m) => m.look && (m.look.type || 0) < 2);
@@ -460,6 +474,17 @@ class App {
 
   /** Stand the books on the shelf as the current grouping and order say. */
   arrange(selectId = null, { animate = false } = {}) {
+    if (EMBEDDED) {
+      // MyLike 的阅读 iframe 把库里的所有文字作品都摆上书架（和 Folio 原版一样：书脊朝外排成一行，
+      // 选中的那本正面朝外），选到哪一本就取下翻开哪一本。
+      const metas = this.metas;
+      const L = arrangeLayout(metas, { group: 'none', order: 'added', reverse: false, shelves: [], marks: this.marks || new Map() });
+      this.shelf.setLayout(L, selectId, { animate: false });
+      this.titles.set(metas);
+      this.ui.setCount(metas.length);
+      this.invalidate();
+      return;
+    }
     const L = arrangeLayout(this.metas, { group: this.group, order: this.sort, reverse: this.reverse, shelves: this.shelves, marks: this.marks });
     this.shelf.setLayout(L, selectId, { animate });
     this.titles.set(this.shelf.entries.map((e) => e.meta));
@@ -876,6 +901,41 @@ class App {
     this.selectBook(id);
   }
 
+  /**
+   * MyLike 直开一本书（mylike-bridge 用）：书架上摆着库里的所有文字作品，选到哪一本就取下翻开哪一本。
+   * 默认播放原版的开书动画（封面从架上抬起、移到面前、翻开）。从已打开的书换到另一本时不做合书回架、
+   * 也不让书架沿整排滑到目标：上一本瞬时合上，书架直接跳到目标那一本，它转到正面朝外后取下翻开。
+   * `animate: false` 才跳过翻开动画。
+   */
+  openTextBook(id, { animate = true } = {}) {
+    const meta = this.metas.find((m) => m.id === id);
+    if (!meta) return false;
+    if (this.reader.isOpen) {
+      if (this.reader.meta.id === id) return true;
+      this.pending = { id, animate };
+      this.reader.close(true);
+      return true;
+    }
+    // 书架上的书要和库里的作品一致：新导入或清掉了旧副本（书架空着也算）就重排一次，
+    // 重排时直接以要打开的这本为选中，把它摆在正面，下面立即翻开。
+    const standing = new Set(this.shelf.entries.map((e) => e.meta.id));
+    if (standing.size !== this.metas.length || this.metas.some((m) => !standing.has(m.id))) {
+      this.arrange(id);
+    }
+    const i = this.shelf.entries.findIndex((e) => e.meta.id === id);
+    const entry = i >= 0 ? this.shelf.entries[i] : null;
+    if (!entry) return false;
+    if (Math.abs(this.shelf.p - i) > 0.02 || Math.abs(entry.yaw) > 0.04) {
+      // 书架直接跳到这一本（不从上一个作品滑行过来），它转到正面朝外后，update 里再取下翻开
+      this.pending = { id, animate };
+      this.shelf.selectById(id, { instant: true });
+      return true;
+    }
+    if (animate) this.reader.open(entry);
+    else this.reader.openInstant(entry);
+    return true;
+  }
+
   async onReaderClosed(entry) {
     if (this.magnifier.enabled) this.toggleMagnifier();
     if (this.theme === 'color') this.setTheme(this.shelf.entries[this.shelf.selected]?.look);
@@ -898,9 +958,10 @@ class App {
       await this.loadLibrary(entry && entry.meta.id);
     }
     if (this.pending && this.pending.id) {
-      const { id, page } = this.pending;
+      const { id, page, animate } = this.pending;
       this.pending = null;
-      this.openBookById(id, page);
+      if (EMBEDDED && !page) this.openTextBook(id, { animate });
+      else this.openBookById(id, page);
     }
   }
 
@@ -1792,13 +1853,14 @@ class App {
       this.ui.syncLight(this.lighting);
     }
 
-    // pending open once the shelf has settled
+    // pending open once the shelf has settled（嵌入版同样：书架转到选中的那本、它翻到正面才翻开）
     if (this.pending && this.pending.id && !this.pending.page && !this.reader.isOpen) {
       const e = this.shelf.entries[this.shelf.selected];
       if (e && e.meta.id === this.pending.id && Math.abs(this.shelf.p - this.shelf.selected) < 0.02 && Math.abs(e.yaw) < 0.04) {
-        const at = this.pending.at ?? null;
+        const { at = null, animate } = this.pending;
         this.pending = null;
-        this.reader.open(e, { at });
+        if (EMBEDDED && animate === false) this.reader.openInstant(e);
+        else this.reader.open(e, { at });
       }
     }
 

@@ -406,10 +406,11 @@ export interface Replies {
   favoriteLocalMediaRemoveWorks: { folderId: string; removed: number }
   localWorkDuration: null
   localWorkMedia: {
-    kind: 'video' | 'gallery'
+    kind: 'video' | 'gallery' | 'text'
     videoPath: string | null
     videoPaths: string[]
     imagePaths: string[]
+    textPath: string | null
     coverPath: string | null
   } | null
   importTextBook: { drawer: FavoriteDrawer; work: Work; added: boolean }

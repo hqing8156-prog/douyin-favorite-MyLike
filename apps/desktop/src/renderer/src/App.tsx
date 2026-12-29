@@ -4,6 +4,7 @@ import { useCallback, useEffect, useRef, useState } from 'react'
 import { Copy, Minus, PanelLeftOpen, Square, X } from 'lucide-react'
 import {
   MAX_BATCH_SIZE,
+  isLocalWorkId,
   type Diagnostics,
   type Filter,
   type QueueMode,
@@ -13,6 +14,15 @@ import {
   type Work
 } from '../../shared/contracts'
 import { Player } from './Player'
+import { ArticleView } from './ArticleView'
+import { ArticleSheet } from './ArticleSheet'
+import type {
+  FolioChromeAction,
+  FolioChromeState,
+  TextPlaybackActions,
+  TextPlaybackState
+} from './text-chrome'
+import { useTextNeighbors } from './useTextNeighbors'
 
 import { call, CommandError, type Tab } from './api'
 import type { ExportTaskState } from './export-task'
@@ -377,6 +387,168 @@ export function App() {
       call(window.mylike.invoke('collectionAction', { accountId, source: 'likes', action: 'down' }))
     )
   const back = presentation.exit
+  // The Folio reader is pinned to the player shell (not to a single Player
+  // instance) and shown only while a text work is open; its iframe stays warm
+  // across works and while no work is open.
+  const textMedia =
+    playback.view?.media && playback.view.media.work.mediaType === 'text' ? playback.view.media : null
+  // A text work is open in the queue but its body (media) is not here yet:
+  // the reader opens the work as the library already has it (title, author,
+  // cover) on its title page, and swaps in the full book once the body lands.
+  const textOpen =
+    !textMedia &&
+    !!playback.view &&
+    !presentation.leaving &&
+    playback.view.queue.work.mediaType === 'text'
+  // The body could not be fetched (source page failed and so on): the reader
+  // stays on screen — the work opens on its title page underneath — and reports
+  // the failure itself, instead of falling back to the player's error layer.
+  const textFailure = textOpen && !!playback.view?.error
+  const textBook = textMedia?.textBook ?? null
+  // A local-folder text work is a file on disk: it never arrives late like a
+  // Douyin article body, so no waiting title page is shown while it loads.
+  const localText = textOpen && isLocalWorkId(playback.view?.queue.work.id ?? '')
+  const textWork =
+    textMedia?.work ?? (textOpen && !localText ? (playback.view?.queue.work ?? null) : null)
+  // 设置 → 播放 → 文字作品显示：单页是旧的一长条滚动文章页，双页是 Folio 立体书。
+  // 本地文件夹的文字作品（EPUB/文本等）只能由 Folio 排版，始终用双页。
+  const textSheet = preferences.value.textDisplay === 'single' && !textBook
+  // The Folio reader layers over the player, so the player mirrors its text-work controls
+  // (previous / next text work, background music, like, favorite, comments) into Folio's pills.
+  const textNeighbors = useTextNeighbors(
+    playback.view?.queue,
+    !textSheet && !!textWork,
+    textWork?.id ?? null
+  )
+  // State reported for one work never wears the next work's name: a state that arrives just
+  // before a work switch is tagged with the work the player was showing at the time.
+  const textChromeWork = useRef<string | null>(null)
+  textChromeWork.current = textWork?.id ?? null
+  const [textPlayback, setTextPlayback] = useState<{
+    workId: string
+    state: TextPlaybackState
+  } | null>(null)
+  const textChromeActions = useRef<TextPlaybackActions | null>(null)
+  const onTextChromeState = useCallback((state: TextPlaybackState) => {
+    const workId = textChromeWork.current
+    if (workId) setTextPlayback({ workId, state })
+  }, [])
+  const folioChrome: FolioChromeState | null =
+    textSheet || !textWork || !textPlayback || textPlayback.workId !== textWork.id
+      ? null
+      : {
+          workId: textWork.id,
+          prevIndex: textNeighbors?.prev?.index ?? null,
+          nextIndex: textNeighbors?.next?.index ?? null,
+          prevTitle: textNeighbors?.prev?.title ?? '',
+          nextTitle: textNeighbors?.next?.title ?? '',
+          textPosition: textNeighbors?.position ?? 0,
+          textTotal: textNeighbors?.total ?? 0,
+          queueIndex: playback.view?.queue.index ?? 0,
+          queueTotal: playback.view?.queue.total ?? 0,
+          ...textPlayback.state
+        }
+  // Folio's own book list (the shelf panel) picked a work: switch the app to it the normal
+  // way, so the work's detail is fetched again and a work the platform no longer serves
+  // reports its error instead of opening the old local copy Folio keeps.
+  const openWorkFromFolioShelf = async (workId: string) => {
+    const queue = playback.view?.queue
+    if (!queue || queue.work.id === workId) return
+    for (let offset = 0; offset < queue.total; offset += 100) {
+      const page = await call(
+        window.mylike.invoke('queueItems', {
+          accountId: queue.accountId,
+          queueId: queue.queueId,
+          offset,
+          limit: 100
+        })
+      )
+      const hit = page.items.find((item) => item.work.id === workId)
+      if (hit) {
+        await playback.move(hit.index)
+        return
+      }
+      if (page.items.length < 100 || offset + page.items.length >= page.total) break
+    }
+    // Not in the current queue: open it in a queue of its own, still through the normal
+    // media fetch (works live in the likes or the favorites list, so try both).
+    const preferred = queue.source === 'favorites' ? 'favorites' : 'likes'
+    const open = (source: 'likes' | 'favorites') =>
+      playback.start(
+        { type: 'ids', source, ids: [workId], sort: 'published', direction: 'desc' },
+        'sequence',
+        workId
+      )
+    try {
+      await open(preferred)
+    } catch (error) {
+      if (!(error instanceof CommandError && error.code === 'WORK_NOT_FOUND')) throw error
+      await open(preferred === 'likes' ? 'favorites' : 'likes')
+    }
+  }
+  const onFolioChromeAction = (action: FolioChromeAction) => {
+    switch (action.action) {
+      case 'openBook':
+        void perform('打开文字作品', () => openWorkFromFolioShelf(action.workId))
+        break
+      case 'previousText':
+        if (textNeighbors?.prev) void playback.move(textNeighbors.prev.index)
+        break
+      case 'nextText':
+        if (textNeighbors?.next) void playback.move(textNeighbors.next.index)
+        break
+      case 'playPause':
+        textChromeActions.current?.playPause()
+        break
+      case 'musicMute':
+        textChromeActions.current?.musicMute()
+        break
+      case 'musicVolume':
+        textChromeActions.current?.musicVolume(action.value)
+        break
+      case 'musicSeek':
+        textChromeActions.current?.musicSeek(action.value)
+        break
+      case 'unlike':
+        textChromeActions.current?.unlike()
+        break
+      case 'favorite':
+        textChromeActions.current?.favorite()
+        break
+      case 'favoriteFolders':
+        textChromeActions.current?.favoriteFolders()
+        break
+      case 'comments':
+        textChromeActions.current?.comments()
+        break
+    }
+  }
+  // With the keyboard focus on the app itself (outside the Folio iframe) the up / down arrows
+  // still step between text works in double-page mode — not the player's plain queue order.
+  // Inside the iframe Folio's own script sends the same actions.
+  const folioActionRef = useRef(onFolioChromeAction)
+  folioActionRef.current = onFolioChromeAction
+  useEffect(() => {
+    if (textSheet || !textWork) return
+    const handler = (event: KeyboardEvent) => {
+      if (event.defaultPrevented) return
+      if (event.code !== 'ArrowUp' && event.code !== 'ArrowDown') return
+      if (event.ctrlKey || event.metaKey || event.altKey || event.shiftKey) return
+      const target = event.target instanceof HTMLElement ? event.target : null
+      const editing =
+        !!target &&
+        (target.isContentEditable ||
+          ['TEXTAREA', 'SELECT'].includes(target.tagName) ||
+          (target instanceof HTMLInputElement && !['checkbox', 'radio', 'range'].includes(target.type)))
+      if (editing || document.querySelector('dialog[open]:modal')) return
+      event.preventDefault()
+      event.stopImmediatePropagation()
+      if (event.repeat) return
+      folioActionRef.current({ action: event.code === 'ArrowUp' ? 'previousText' : 'nextText' })
+    }
+    window.addEventListener('keydown', handler, true)
+    return () => window.removeEventListener('keydown', handler, true)
+  }, [textSheet, textWork?.id])
   const startQueue = (mode: QueueMode, work?: Work) => {
     presentation.rememberFocus()
     void perform('准备播放队列', () =>
@@ -1113,10 +1285,41 @@ export function App() {
         inert={!playback.view || presentation.leaving}
         aria-hidden={!playback.view || presentation.leaving}
       >
+        <ArticleView
+          work={textSheet ? null : textWork}
+          caption={textMedia?.caption ?? ''}
+          textBook={textBook}
+          failure={!textSheet && textFailure ? playback.view?.error : undefined}
+          retry={() => playback.retry()}
+          login={login}
+          accountId={playback.view?.queue.accountId ?? null}
+          openAuthor={openAuthor}
+          copyAuthor={copyAuthor}
+          onBack={back}
+          chrome={folioChrome}
+          onChromeAction={onFolioChromeAction}
+        />
         {playback.view && (
           <Player
             key={playback.key}
             playback={playback}
+            onTextChrome={!textSheet && textWork ? onTextChromeState : undefined}
+            textChromeActions={!textSheet && textWork ? textChromeActions : undefined}
+            sheet={
+              textSheet && textWork ? (
+                <ArticleSheet
+                  work={textWork}
+                  caption={textMedia?.caption ?? ''}
+                  failure={textFailure ? playback.view?.error : undefined}
+                  retry={() => playback.retry()}
+                  login={login}
+                  onBack={back}
+                  accountId={playback.view.queue.accountId}
+                  openAuthor={openAuthor}
+                  copyAuthor={copyAuthor}
+                />
+              ) : undefined
+            }
             fullscreenRoot={presentation.frame}
             fullscreenActive={presentation.fullscreen}
             clean={presentation.clean}

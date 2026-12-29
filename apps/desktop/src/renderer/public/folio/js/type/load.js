@@ -12,7 +12,8 @@ export function signsOf(story) {
   const runs = (rs) => {
     for (const r of rs || []) take(r.t);
   };
-  take(story.title + story.author + (story.subtitle || '') + '0123456789.·' + (story.han ? '目錄註〇一二三四五六七八九十百「」『』' : ''));
+  // (dateText: MyLike prints the work's date after the author's name; its signs must be packed too)
+  take(story.title + story.author + (story.dateText || '') + (story.subtitle || '') + '0123456789.·' + (story.han ? '目錄註〇一二三四五六七八九十百「」『』' : ''));
   for (const b of story.blocks) {
     runs(b.runs);
     for (const row of b.rows || []) for (const c of row.cells || row) runs(c.runs);

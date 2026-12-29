@@ -87,7 +87,7 @@ const groups = [
     title: '播放',
     icon: Play,
     keywords:
-      '播放 自动 连播 音量 倍速 失焦 暂停 滚轮 快进 后退 图集 实况 评论 收藏夹 面板 保持 切换 作品 文案 长文 展开 覆盖 侧栏'
+      '播放 自动 连播 音量 倍速 失焦 暂停 滚轮 快进 后退 图集 实况 评论 收藏夹 面板 保持 切换 作品 文案 长文 展开 覆盖 侧栏 文字 单页 双页 Folio 阅读'
   },
   {
     id: 'shortcuts',
@@ -654,6 +654,22 @@ export function SettingsPanel({
                   label="刷视频时保持收藏夹栏"
                   value={preferences.keepFavoritePanel}
                   change={(keepFavoritePanel) => updatePreferences({ keepFavoritePanel })}
+                />
+              </Row>
+              <Row
+                label="文字作品显示"
+                description="单页：一长条滚动阅读页；双页：Folio 立体书（原版双页翻页）"
+              >
+                <Select
+                  label="文字作品显示"
+                  value={preferences.textDisplay}
+                  onChange={(value) =>
+                    updatePreferences({ textDisplay: value === 'double' ? 'double' : 'single' })
+                  }
+                  options={[
+                    { value: 'single', label: '单页' },
+                    { value: 'double', label: '双页' }
+                  ]}
                 />
               </Row>
               <Row

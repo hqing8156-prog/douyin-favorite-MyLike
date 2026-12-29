@@ -159,6 +159,14 @@ export function getCover(id) {
   return tx(['covers'], 'readonly', (t) => reqP(t.objectStore('covers').get(id))).then((r) => r && r.blob);
 }
 
+/** A book's cover picture replaced (the app gives text works their article's cover). */
+export function putCover(id, blob) {
+  return tx(['covers'], 'readwrite', (t) => {
+    t.objectStore('covers').put({ id, blob });
+    commit(t);
+  });
+}
+
 /** The picture you put on a book yourself. */
 export const getOwnCover = (id) => getCover(`${id}|own`);
 export function putOwnCover(id, blob) {

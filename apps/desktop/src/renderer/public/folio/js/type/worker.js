@@ -3,7 +3,7 @@
 
 import { CURIOS, lookFor, suggest } from './styles.js';
 import { prepare } from './load.js';
-import { decodeText, noText, readTxt } from './txt.js';
+import { decodeText, noText, readTxt, tongue } from './txt.js';
 import { readEpub } from './epub.js';
 import { inflate } from './faces.js';
 import { haveScenes, setScenes } from './scenes.js';
@@ -62,7 +62,6 @@ async function storyOf(key, file, step) {
     if (!haveScenes() && (zipped || /[\u1f00-\u1fff]/.test(plain.slice(0, 200000)))) await text('scenes').then(setScenes, () => {});
     s = zipped ? await readEpub(bytes, { picture, step }) : readPlain(plain, file.name);
     s.kind = zipped ? 'epub' : 'txt';
-    if (!s.blocks.length) throw new Error('empty');
   }
   stories.delete(key);
   stories.set(key, s);
@@ -107,9 +106,38 @@ function mapOf(made, story) {
   };
 }
 
-async function set({ key, file, choice, only = 0, cover = false }, step) {
+/** Pictures the file came with (a markdown body's own { url, type, bytes }): unpacked once, under their address. */
+const COVER_PICTURE = 'mylike:cover'; // the article's cover, printed under the title on the title page
+async function addPictures(story, pictures) {
+  if (!pictures || !pictures.length) return;
+  for (const p of pictures) {
+    if (!p || !p.url || !p.bytes) continue;
+    if (p.url === COVER_PICTURE) {
+      if (story.coverIm) continue;
+      const im = await picture(p.bytes, p.type || '').catch(() => null);
+      if (im && im.w > 24 && im.h > 24) story.coverIm = { ...im, key: COVER_PICTURE };
+      continue;
+    }
+    if (story.images.has(p.url)) continue;
+    const im = await picture(p.bytes, p.type || '').catch(() => null);
+    if (im && im.w > 24 && im.h > 24) story.images.set(p.url, { ...im, key: p.url });
+  }
+}
+
+async function set({ key, file, choice, only = 0, cover = false, pictures = null }, step) {
   const story = await storyOf(key, file, (x) => step(0.3 * x));
   if (!story) return { need: true };
+  await addPictures(story, pictures);
+  // MyLike sends a work's title, author and cover while its body is still on
+  // the way: with a title page to set, that much already makes a book (its
+  // title page and the leaf after it), which the full body then replaces. A
+  // file with nothing at all in it is still no book.
+  if (!story.blocks.length) {
+    if (!String(story.title || '').trim()) throw new Error('empty');
+    // Its words are the title and author: read them for the Chinese faces.
+    const t = tongue(`${story.title} ${story.author || ''}`);
+    if (!story.han && t.han > 0.3) Object.assign(story, { lang: t.lang, greek: 0, han: t.han });
+  }
   const look = lookFor(choice || {}, story);
   const { type, hyphens } = await prepare(look, story, { bin, text });
   const book = look.columnar ? new Columns(story, look, type) : new Book(story, look, type, hyphens);

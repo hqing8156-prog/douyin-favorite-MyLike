@@ -184,7 +184,8 @@ export class Shelf {
       }),
     );
     this.clearGhosts();
-    if (!this.all.size) this.buildGhosts();
+    // MyLike 的阅读 iframe 只摆正在读的那本书，空架子不建占位书
+    if (!this.all.size && !this.app.embedded) this.buildGhosts();
     for (const row of this.rows) this.buildDeco(row);
     this.update(0, true);
     if (animate)
@@ -539,7 +540,7 @@ export class Shelf {
     if (!this.entries.length) return;
     i = clamp(Math.round(i), 0, this.entries.length - 1);
     this.pTarget = i;
-    this.gliding = true;
+    this.gliding = !instant;
     if (instant) {
       this.p = i;
       this.pv.v = 0;
@@ -547,12 +548,12 @@ export class Shelf {
     this.app.invalidate();
   }
 
-  /** Bring a book face-out, moving to its shelf first if it stands on another. */
-  selectById(id) {
+  /** Bring a book face-out, moving to its shelf first if it stands on another. `instant`: jump there, no gliding along the row. */
+  selectById(id, { instant = false } = {}) {
     const ri = this.rows.findIndex((r) => r.entries.some((e) => e.meta.id === id));
     if (ri < 0) return false;
     if (ri !== this.r) this.goToRow(ri);
-    this.select(this.entries.findIndex((e) => e.meta.id === id));
+    this.select(this.entries.findIndex((e) => e.meta.id === id), { instant });
     return true;
   }
 

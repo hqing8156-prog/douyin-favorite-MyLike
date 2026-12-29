@@ -3,7 +3,7 @@ import type { HealthSnapshot } from '../shared/health'
 import { FavoritesService } from './favorites'
 import { FavoriteActions } from './favorite-actions'
 import { app, dialog, nativeImage, net, shell, clipboard, type BrowserWindow } from 'electron'
-import { join, resolve } from 'node:path'
+import { basename, join, resolve } from 'node:path'
 import { mkdir, stat, writeFile } from 'node:fs/promises'
 import { randomUUID } from 'node:crypto'
 import { WRITEBACK_BATCH_LIMIT } from '../shared/contracts'
@@ -874,7 +874,8 @@ export class Application {
         authorId: work.authorId,
         authorUrl: null,
         publishedAt: work.publishedAt,
-        coverUrl: `mylike://local/cover/${id}`,
+        // A text work has no picture of its own: Folio draws its book cover.
+        coverUrl: work.kind === 'text' ? null : `mylike://local/cover/${id}`,
         mediaType: work.kind,
         isLive: false,
         durationMs: 0,
@@ -885,6 +886,7 @@ export class Application {
       videoPath: videoPaths[0] ?? work.videoPath ?? null,
       videoPaths,
       imagePaths: work.imagePaths ?? [],
+      textPath: work.textPath ?? null,
       // Covers are produced lazily when a card asks for one (see localCover);
       // galleries fall back to their first image in the protocol.
       coverPath: null,
@@ -4513,6 +4515,30 @@ export class Application {
             if (!work) throw new AppError('WORK_NOT_FOUND', '本地作品已不存在，请重新扫描文件夹。')
             guard()
             const id = encodeURIComponent(input.workId)
+            if (localMedia.kind === 'text') {
+              // A text/EPUB file from the folder: Folio reads the file itself,
+              // so the reader is handed its address and the file's version.
+              const textPath = localMedia.textPath
+              const info = textPath ? await stat(textPath).catch(() => null) : null
+              if (!textPath || !info?.isFile())
+                throw new AppError(
+                  'WORK_NOT_FOUND',
+                  `找不到本地文字作品文件${textPath ? `：${textPath}` : ''}，请确认磁盘上的文件仍在。`
+                )
+              guard()
+              return {
+                work: { ...work, isLive: false },
+                caption: '',
+                textBook: {
+                  url: `mylike://local/book/${id}`,
+                  name: basename(textPath),
+                  fingerprint: `${info.size}-${Math.round(info.mtimeMs)}`
+                },
+                videos: [],
+                images: [],
+                music: null
+              }
+            }
             const videoParts =
               localMedia.kind === 'video'
                 ? localMedia.videoPaths.map((_, index) => `mylike://local/video/${id}/${index}`)
@@ -4532,10 +4558,29 @@ export class Application {
               music: null
             }
           }
+          if (this.mediaCache) {
+            // A text work whose body is already in the media cache opens on it
+            // directly: no self + detail round trips to the platform first.
+            const cached = await this.mediaCache.cachedArticle(input.workId)
+            if (cached) {
+              const [work] = await this.database.call('worksByIds', { workIds: [input.workId] })
+              if (work && work.mediaType === 'text') {
+                guard()
+                return {
+                  work: { ...work, isLive: false },
+                  caption: cached.caption,
+                  videos: [],
+                  images: [],
+                  music: null
+                }
+              }
+            }
+          }
           this.activeMedia = request
           try {
-            await this.identity(input.accountId, guard)
-            guard()
+            // 播放只向平台要这一件作品的详情：detail 自带窗口的登录态，未登录
+            // 或需要验证时会按原有 AUTH_REQUIRED / VERIFICATION_REQUIRED 流程
+            // 提示；不再先发一次 self 核验身份，每次打开少一个网络往返。
             const media = parseMedia(
               await this.engine.request(input.accountId, 'detail', {
                 aweme_id: input.workId,
@@ -4546,6 +4591,18 @@ export class Application {
             guard()
             if (media.work.id !== input.workId)
               throw new AppError('INVALID_RESPONSE', '作品详情与请求目标不一致。')
+            // 平台对已删除、仅作者可见的作品有时会返回一个缺了正文的详情。
+            // 若当成功放行，阅读器会把空正文当作“正文还在路上”，一直停在
+            // 等待标题页而不报错；这里按不可用处理，交给阅读器显示错误提示。
+            if (!(media.caption ?? '').trim()) {
+              const [stored] = await this.database.call('worksByIds', { workIds: [input.workId] })
+              guard()
+              if (media.work.mediaType === 'text' || stored?.mediaType === 'text')
+                throw new AppError(
+                  'CONTENT_UNAVAILABLE',
+                  '平台没有返回这个文字作品的正文，作品可能已删除或不可访问。'
+                )
+            }
             await this.database.call('updateWork', { work: media.work })
             this.libraryRevision++
             this.changed()

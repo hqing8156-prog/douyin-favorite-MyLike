@@ -15,7 +15,7 @@ import { TypeUI } from './ui-type.js';
 import { CatalogueUI } from './ui-catalogue.js';
 
 // what opens from a button, and that button
-const POPS = { 'add-menu': 'add-btn', 'arrange-pop': 'sort-btn', 'light-pop': 'light-btn', goto: 'rb-pages', 'ink-pop': null };
+const POPS = { 'add-menu': 'add-btn', 'arrange-pop': 'sort-btn', 'light-pop': 'light-btn', goto: 'rb-pages', 'ink-pop': null, 'my-music-pop': 'my-music' };
 
 export class UI {
   constructor(app) {

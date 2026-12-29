@@ -153,6 +153,7 @@ export class Reader {
     this.active = true;
     this.phase = 'opening';
     this.tl = 0;
+    this.openWall = performance.now(); // (real time, so a slow frame rate can't stretch the opening)
     const saved = clamp(this.meta.spread || 0, 0, d.leaves);
     this.sTarget = at != null ? clamp(this.spreadWith(at), 0, d.leaves) : saved;
     const { near } = this.meta; // (closed while close to a page: the spot of it)
@@ -270,9 +271,35 @@ export class Reader {
     app.invalidate();
   }
 
+  /**
+   * Open a book already lying open on its pages: the lift-and-cover opening
+   * animation is skipped (same finish as reopen(), which comes back to an open
+   * book without the shelf). MyLike uses this so a text work appears straight
+   * on its spread, without the cover or the shelf in between.
+   */
+  openInstant(entry) {
+    if (this.active) return;
+    void this.open(entry);
+    this.s = this.sTarget;
+    this.tl = 99;
+    this.update(0, this.app.clock);
+    this.updateBar();
+    this.placeLightFrame();
+    this.rigNow();
+    this.model.relight(true);
+    this.model.work(1e9);
+    this.rigStale = this.lightStale = false;
+  }
 
-  close() {
+
+  /**
+   * `instant`: put the book down at once (no closing animation, no trip back
+   * across the shelf), for MyLike swapping one text work for another.
+   */
+  close(instant = false) {
     if (!this.active || this.phase === 'closing') return;
+    // Even the instant close shows the shelf at once: the next book is taken
+    // down and opened from it straight away, with no closing trip back.
     this.showShelf(true);
     // whatever is in the air lands where it was going (a leaf in your hand, on the nearer side)
     this.lifted = null;
@@ -295,6 +322,10 @@ export class Reader {
     this.panSoft = 0.14;
     this.zoomTarget = 1;
     this.panTarget.set(0, 0);
+    if (instant) {
+      this.finishClose();
+      return;
+    }
     this.phase = 'closing';
     this.tl = 0;
     this.closeFrom = this.openness;
@@ -466,6 +497,9 @@ export class Reader {
     let open = 1;
     if (this.phase === 'opening') {
       busy = true;
+      // dt is capped per frame: on a slow or software-drawn screen the opening
+      // would last many seconds. It is 1.45s of real time at most.
+      if (this.openWall && performance.now() - this.openWall > 2200) this.tl = 99;
       const tl = this.tl;
       this.twist(this.shelfPose(P.a), 0, true);
       this.twist(this.liftPose(P.b), 0, true);

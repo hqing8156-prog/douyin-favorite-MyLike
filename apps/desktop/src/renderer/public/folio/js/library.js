@@ -23,10 +23,12 @@ function newId() {
  *   sectionFor(file)  their section on it (a folder's subfolder), or null
  *   onAdded(meta)     after each book is stored
  *   about             from the catalogue: { source, title, author, sure (what it says of the book counts more than the file) }
+ *   choice            how a text or EPUB is set (js/type/styles.js); null: how new books are set
+ *   pictures          a markdown body's own pictures: [{ url, type, bytes }] (kept with the book, so it is set anew with them)
  * @returns {Promise<{added: object[], skipped: string[], failed: string[], known: {meta, file}[]}>}
  *   known: files that were already in the library, with the book they are
  */
-export async function importFiles(files, existing, onProgress, { shelf = null, shelfName = null, order = null, sectionFor = null, onAdded = null, about = null } = {}) {
+export async function importFiles(files, existing, onProgress, { shelf = null, shelfName = null, order = null, sectionFor = null, onAdded = null, about = null, choice = null, pictures = null } = {}) {
   const added = [];
   const skipped = [];
   const failed = [];
@@ -53,7 +55,7 @@ export async function importFiles(files, existing, onProgress, { shelf = null, s
           if (byPrint.has(fp)) already.push({ meta: await cameFrom(byPrint.get(fp), about), file });
           continue;
         }
-        const { meta, pdf, cover, made } = await makeBook(file, buf, fp, (x) => onProgress && onProgress(i + x - 0.5, list.length, file.name));
+        const { meta, pdf, cover, made } = await makeBook(file, buf, fp, (x) => onProgress && onProgress(i + x - 0.5, list.length, file.name), choice, pictures);
         Object.assign(meta, { addedAt: Date.now() + i, ...(about && { source: about.source }), ...(about && about.title && about.sure && { title: curly(about.title) }), ...(about && about.author && (about.sure || !meta.author) && { author: about.author }), shelf, shelfName, section: (shelf && sectionFor && sectionFor(file)) || null, ...(order != null ? { order: order + i } : {}) });
         await store.addBook(meta, pdf, cover, made);
         known.add(fp);
@@ -141,10 +143,11 @@ async function namePages(meta, doc) {
 }
 
 /** A text or an EPUB becomes a book: → { meta, pdf, cover (Blobs), made (what it is kept with) }. */
-async function makeBook(file, buf, fingerprint, step) {
-  const choice = newChoice();
+async function makeBook(file, buf, fingerprint, step, picked = null, pictures = null) {
+  const choice = picked || newChoice();
   const src = new Blob([buf], { type: /\.epub$/i.test(file.name) ? 'application/epub+zip' : 'text/plain' });
-  const made = await typeset({ key: fingerprint, file: { name: file.name, bytes: buf }, choice, cover: true }, step);
+  const pics = pictures && pictures.length ? pictures : null;
+  const made = await typeset({ key: fingerprint, file: { name: file.name, bytes: buf }, choice, cover: true, ...(pics ? { pictures: pics } : {}) }, step);
   const pdf = new Blob([made.pdf], { type: 'application/pdf' });
   const doc = await openPdf(made.pdf);
   try {
@@ -185,7 +188,7 @@ async function makeBook(file, buf, fingerprint, step) {
     };
     meta.spread = startOf(meta);
     await namePages(meta, doc);
-    return { meta, pdf, cover: coverBlob, made: { src, srcName: file.name, map: made.map } };
+    return { meta, pdf, cover: coverBlob, made: { src, srcName: file.name, ...(pics ? { pictures: pics } : {}), map: made.map } };
   } finally {
     doc.destroy();
   }

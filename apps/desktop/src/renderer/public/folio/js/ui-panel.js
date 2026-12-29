@@ -195,6 +195,15 @@ export class PanelUI {
         return;
       }
       this.closePanel();
+      // 嵌在 MyLike 里时，书库里的书都是应用里的文字作品（source 记着 mylike:<workId>:…）。
+      // 应用内的列表里，点选这些作品的每一条记录都交给应用打开/切换；在这里直接
+      // 翻开本地的旧书会绕过应用的详情读取，已不可见的作品就不会被报出来。
+      const meta = metas.find((m) => m.id === id);
+      const mine = meta && typeof meta.source === 'string' ? /^mylike:([^:]+):/.exec(meta.source) : null;
+      if (mine && window.parent !== window) {
+        window.parent.postMessage({ type: 'mylike:openWork', workId: mine[1] }, '*');
+        return;
+      }
       if (app.reader.isOpen) app.openBookById(id);
       else app.selectBook(id);
     });

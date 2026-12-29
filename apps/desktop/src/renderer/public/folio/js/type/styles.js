@@ -543,6 +543,7 @@ export function lookFor(choice, story) {
   if (look.apart && look.indent && STYLES[id]) look.indent = 0;
   if (choice.endnotes !== undefined && look.notes !== 'end') look.notes = choice.endnotes ? 'end' : 'foot';
   if (choice.head === false) look.head = look.head === 'none' ? 'none' : 'folio';
+  if (choice.front !== undefined) look.front = choice.front;
   if (choice.hyphens !== undefined && !look.fixed && !look.nospace) look.hyphens = choice.hyphens;
   if (story.han) {
     // (Chinese: a sign is a square, a paragraph begins two in, nothing is slanted or spaced)

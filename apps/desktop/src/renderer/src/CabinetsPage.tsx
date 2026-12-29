@@ -39,7 +39,6 @@ import {
 import { call, type Perform } from './api'
 import { AuthorName } from './AuthorName'
 import { ConfirmDialog } from './ConfirmDialog'
-import { WorkCover } from './BookCover'
 import { CoverImage } from './CoverImage'
 import { FavoriteFolderRow, FavoriteFolderSearchField } from './FavoriteFolderPicker'
 import { matchesFavoriteFolderSearch } from './favorite-folder-search'
@@ -1293,10 +1292,8 @@ function DrawerWorkGrid({
       )}
       <div className="filter-bar cabinet-filter-bar">
         <div className="segmented">
-          {(localMedia
-            ? localBooks
-              ? (['all', 'text'] as const)
-              : (['all', 'video', 'gallery'] as const)
+          {(localMedia && localBooks
+            ? (['all', 'text'] as const)
             : (['all', 'video', 'gallery', 'text'] as const)
           ).map((value) => {
             const selected = library.type === value
@@ -1525,8 +1522,8 @@ function DrawerWorkGrid({
                           }
                           title={work.title}
                         >
-                          <div className={`cover${work.mediaType === 'text' ? ' is-book' : ''}`}>
-                            <WorkCover work={work} />
+                          <div className="cover">
+                            <CoverImage url={work.coverUrl} size={36} fallback={null} />
                             <span className="type-badge">
                               {work.mediaType === 'text' ? (
                                 <FileText size={12} />
@@ -1781,7 +1778,7 @@ function DrawerCreateDialog({
     if (!succeeded || started.cancelled) return
     notice(
       started.drawers.length
-        ? `已导入 ${started.drawers.length} 个本地视频夹${started.drawers[0] ? `：${started.drawers[0].title}` : ''}，视频和图片正在后台导入。`
+        ? `已导入 ${started.drawers.length} 个本地视频夹${started.drawers[0] ? `：${started.drawers[0].title}` : ''}，视频、图片和文字作品正在后台导入。`
         : '所选文件夹里没有可导入的内容。'
     )
     close()
@@ -2202,7 +2199,7 @@ function DrawerCreateDialog({
               </button>
             </div>
             <p className="drawer-dialog-note">
-              点击右侧文件夹图标选择本地视频夹（可多选）：每个文件夹生成一个抽屉，二级文件夹作为子收藏夹，图片按图集分组，视频直接在本机播放。填写名称时用于第一个文件夹，其余使用原文件夹名称。
+              点击右侧文件夹图标选择本地视频夹（可多选）：每个文件夹生成一个抽屉，二级文件夹作为子收藏夹，图片按图集分组，视频直接在本机播放；PDF、EPUB、TXT、Markdown、XML 等文件会导入为文字作品，用双页书阅读。填写名称时用于第一个文件夹，其余使用原文件夹名称。
             </p>
           </>
         ) : mode === 'textImport' ? (

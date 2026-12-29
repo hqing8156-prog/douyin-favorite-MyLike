@@ -614,9 +614,20 @@ export interface MediaLocal {
   images?: ({ url?: string | null; liveUrl?: string | null } | null)[]
   music?: string | null
 }
+/** A text/EPUB file from a local folder, read by the Folio reader. */
+export interface MediaTextBook {
+  /** App protocol address serving the file's bytes (mylike://local/book/<workId>). */
+  url: string
+  /** Original file name with extension; Folio picks its reader by extension. */
+  name: string
+  /** Opaque version of the file (size + modification time); a change re-sets the book. */
+  fingerprint: string
+}
 export interface Media {
   work: Work
   caption?: string
+  /** Present for a local-folder text work: the source file Folio imports as a book. */
+  textBook?: MediaTextBook
   videos: string[]
   /** Same-name local video segments that belong to one video work, played in order. */
   videoParts?: string[]
@@ -1034,11 +1045,13 @@ export interface FavoriteFolder {
 /** A work scanned from a local folder, ready to be stored by the database worker. */
 export interface LocalMediaWorkEntry {
   work: Work
-  kind: 'video' | 'gallery'
+  kind: 'video' | 'gallery' | 'text'
   videoPath?: string | null
   /** All video files of a same-name video group, in playback order. */
   videoPaths?: string[]
   imagePaths: string[]
+  /** The EPUB/text/markdown file of a text work. */
+  textPath?: string | null
   coverPath?: string | null
   folderPath: string
 }

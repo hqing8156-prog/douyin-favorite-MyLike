@@ -64,9 +64,10 @@ export function abandon() {
  * Set a book: { pdf (bytes), pages, front, rtl, style, sheet, map, about, cover }. key: what it is kept by at the case;
  * file: { name, bytes } or () => that, when it has to be read (again).
  */
-export async function typeset({ key, file, choice, only = 0, cover = false }, step = null) {
-  let done = await ask({ key, file: typeof file === 'function' ? null : file, choice, only, cover }, step);
-  if (done.need) done = await ask({ key, file: await file(), choice, only, cover }, step);
+export async function typeset({ key, file, choice, only = 0, cover = false, pictures = null }, step = null) {
+  const pics = pictures && pictures.length ? { pictures } : {};
+  let done = await ask({ key, file: typeof file === 'function' ? null : file, choice, only, cover, ...pics }, step);
+  if (done.need) done = await ask({ key, file: await file(), choice, only, cover, ...pics }, step);
   return done;
 }
 
@@ -196,9 +197,20 @@ export async function carry(from, to) {
   // places are remembered by the word they were first at, so that trying one style after another doesn't wander off
   const { at = {} } = meta.text || {};
   const word = (s) => {
-    if (at[s]) return at[s];
+    if (at[s] && at[s][0] >= 0) return at[s];
     const { left, right } = pagesAt(lay, meta.pages, s);
-    return was.at(meta.rtl ? right || left : left || right || 1);
+    // The page read first on a spread tells where the spread is. A front-matter
+    // page (the title page: block -1) has no place in the text, so a spread
+    // opening on one (the title page facing the body's first page) takes its
+    // place from the other page: the body's first words, not the cover.
+    let front = null;
+    for (const n of meta.rtl ? [right, left] : [left, right]) {
+      if (!n) continue;
+      const w = was.at(n);
+      if (w[0] >= 0) return w;
+      front ??= w;
+    }
+    return front || was.at(meta.rtl ? right || left : left || right || 1);
   };
   const kept = {};
   const go = (s) => {
@@ -214,6 +226,8 @@ export async function carry(from, to) {
     if ((meta.flagNames || {})[s]) flagNames[n] = meta.flagNames[s];
     return n;
   });
+  // MyLike: the spread the favorite's bookmark flag sits at follows its words too.
+  const fav = meta.mylikeFav != null && (meta.bookmarks || []).includes(meta.mylikeFav) ? go(meta.mylikeFav) : null;
   let marks = null;
   if ([...from.marks.values()].some((l) => l.length)) {
     const before = await openPdf(await from.blob.arrayBuffer());
@@ -223,7 +237,7 @@ export async function carry(from, to) {
       before.destroy();
     }
   }
-  return { spread, bookmarks: [...new Set(flags)].sort((a, b) => a - b), flagNames, at: kept, marks };
+  return { spread, bookmarks: [...new Set(flags)].sort((a, b) => a - b), flagNames, fav, at: kept, marks };
 }
 
 /** Are two of them set alike, so that a page of one is that page of the other? */
@@ -236,7 +250,7 @@ export const setAlike = (a, b) => a.pages === b.pages && a.text.style === b.text
 export async function resetBook(meta, choice, { ready = null, step = null } = {}) {
   const old = await store.getMade(meta.id);
   if (!old || !old.src) throw new Error('What this book was made from is missing');
-  const made = await typeset({ key: meta.fingerprint, file: async () => ({ name: old.srcName, bytes: await old.src.arrayBuffer() }), choice }, step);
+  const made = await typeset({ key: meta.fingerprint, file: async () => ({ name: old.srcName, bytes: await old.src.arrayBuffer() }), choice, ...(old.pictures ? { pictures: old.pictures } : {}) }, step);
   let marks = null;
   if (ready) ({ meta, marks } = ready());
   const pdf = new Blob([made.pdf], { type: 'application/pdf' });
@@ -262,13 +276,15 @@ export async function resetBook(meta, choice, { ready = null, step = null } = {}
   else delete meta.rtl;
   meta.spread = gone.spread ?? startOf(meta);
   meta.bookmarks = gone.bookmarks;
+  if (gone.fav != null) meta.mylikeFav = gone.fav;
+  else delete meta.mylikeFav;
   if (Object.keys(gone.flagNames).length) meta.flagNames = gone.flagNames;
   else delete meta.flagNames;
   for (const k of ['side', 'near', 'back', 'nums', 'own', 'from']) delete meta[k];
   if (labels) meta.nums = { v: NUMS, labels };
   meta.size = pdf.size;
   meta.text = { ...saidOf(made, choice, said), at: gone.at };
-  await store.resetBook(meta, pdf, { src: old.src, srcName: old.srcName, map: made.map }, gone.marks);
+  await store.resetBook(meta, pdf, { src: old.src, srcName: old.srcName, ...(old.pictures ? { pictures: old.pictures } : {}), map: made.map }, gone.marks);
 }
 
 /** Has anything been written in it by hand (what is highlighted along the lines goes with the words)? */

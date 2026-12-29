@@ -240,11 +240,8 @@ export class TypeUI {
   }
 
   async typePicture(meta, choice) {
-    const file = async () => {
-      const { src, srcName } = await store.getMade(meta.id);
-      return { name: srcName, bytes: await src.arrayBuffer() };
-    };
-    const made = await typeset({ key: meta.fingerprint, file, choice, only: 1 });
+    const { src, srcName, pictures } = await store.getMade(meta.id);
+    const made = await typeset({ key: meta.fingerprint, file: { name: srcName, bytes: await src.arrayBuffer() }, choice, only: 1, ...(pictures ? { pictures } : {}) });
     const doc = await openPdf(made.pdf);
     try {
       const n = made.rtl ? doc.numPages : 1;

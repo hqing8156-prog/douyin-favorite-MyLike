@@ -61,8 +61,11 @@ import { cleanupOldPortableExecutables } from './update-install'
 import { MediaCache, serveFileRange } from './media-cache'
 import { version } from '../../package.json'
 
+// corsEnabled: the Folio iframe (mylike://ui/folio) reads app://cover pictures
+// (the article cover and body pictures, sent with Access-Control-Allow-Origin)
+// through fetch / a CORS image, to typeset them into the book.
 protocol.registerSchemesAsPrivileged([
-  { scheme: 'mylike', privileges: { standard: true, secure: true, supportFetchAPI: true, stream: true } }
+  { scheme: 'mylike', privileges: { standard: true, secure: true, supportFetchAPI: true, corsEnabled: true, stream: true } }
 ])
 // DComp can retain a stale video presentation rectangle after clean-mode
 // relayout on Windows; resizing the native window clears it. Use Chromium's
@@ -993,6 +996,9 @@ async function bootstrap(): Promise<void> {
     return new Response(new Uint8Array(bytes), {
       headers: {
         'Content-Type': type,
+        // The Folio iframe (mylike://ui/folio) prints the cover onto the book's
+        // boards, which needs the pixels on a canvas: allow that cross-origin read.
+        'Access-Control-Allow-Origin': '*',
         'Cache-Control': 'private, max-age=31536000, immutable'
       }
     })
@@ -1016,6 +1022,14 @@ async function bootstrap(): Promise<void> {
     if (lower.endsWith('.avif')) return 'image/avif'
     if (lower.endsWith('.heic') || lower.endsWith('.heif')) return 'image/heic'
     if (lower.endsWith('.tif') || lower.endsWith('.tiff')) return 'image/tiff'
+    // Text works read by Folio (PDF books, EPUB, plain text, markdown, TEI XML, reading files).
+    if (lower.endsWith('.pdf')) return 'application/pdf'
+    if (lower.endsWith('.epub')) return 'application/epub+zip'
+    if (lower.endsWith('.md') || lower.endsWith('.markdown')) return 'text/markdown; charset=utf-8'
+    if (lower.endsWith('.txt') || lower.endsWith('.text')) return 'text/plain; charset=utf-8'
+    if (lower.endsWith('.xml') || lower.endsWith('.tei')) return 'text/xml; charset=utf-8'
+    if (lower.endsWith('.json') || lower.endsWith('.json.gz')) return 'application/json'
+    if (lower.endsWith('.gz')) return 'application/gzip'
     return 'image/jpeg'
   }
   /** Serves only the files recorded for local works, so the protocol never exposes arbitrary paths. */
@@ -1052,10 +1066,17 @@ async function bootstrap(): Promise<void> {
     } else if (kind === 'image') {
       const index = Number(indexRaw)
       if (Number.isInteger(index) && index >= 0) file = media.imagePaths[index] ?? null
+    } else if (kind === 'book') {
+      // The source file of a local-folder text work: the Folio iframe reads it
+      // to set the book (EPUB, text, markdown, XML...).
+      if (media.kind === 'text') file = media.textPath
     }
     if (!file) return new Response('Not found', { status: 404 })
     const response = await serveFileRange(file, localFileContentType(file), headers)
-    return response ?? new Response('Not found', { status: 404 })
+    if (!response) return new Response('Not found', { status: 404 })
+    // mylike://ui/folio is another origin than mylike://local: allow the fetch.
+    response.headers.set('Access-Control-Allow-Origin', '*')
+    return response
   }
   uiSession.protocol.handle('mylike', async (request) => {
     try {

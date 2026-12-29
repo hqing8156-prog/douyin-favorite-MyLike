@@ -32,3 +32,26 @@ it('caps the fraction at 100%', () => {
     downloadProgressFraction({ ...work, current: 2, total: 2, receivedBytes: 300, totalBytes: 200 })
   ).toBe(1)
 })
+
+it('prefers the fraction reported directly by the exporter', () => {
+  expect(
+    downloadProgressFraction({
+      ...work,
+      current: 1,
+      total: 1,
+      receivedBytes: 0,
+      totalBytes: null,
+      fraction: 0.42
+    })
+  ).toBe(0.42)
+  expect(
+    downloadProgressFraction({
+      ...work,
+      current: 1,
+      total: 1,
+      receivedBytes: 0,
+      totalBytes: null,
+      fraction: 1.7
+    })
+  ).toBe(1)
+})

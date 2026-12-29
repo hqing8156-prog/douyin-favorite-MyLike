@@ -369,7 +369,20 @@ export function parseWork(value: unknown): Work {
     article = jsonObject(data.article_info ?? data.articleInfo),
     articleContent = jsonObject(article.article_content),
     share = jsonObject(data.share_info ?? data.shareInfo),
+    images = Array.isArray(data.images) ? data.images : [],
+    isText =
+      Object.keys(article).length > 0 &&
+      (Object.keys(articleContent).length > 0 ||
+        [
+          article.title,
+          article.article_title,
+          article.desc,
+          articleContent.title,
+          articleContent.markdown
+        ].some((value) => text(value).trim().length > 0)),
+    // 对文字作品，desc 往往只是话题标签，真正的文章标题在 article_title。
     title =
+      (isText ? text(article.article_title) || text(article.title) : '') ||
       text(data.desc) ||
       text(data.title) ||
       text(data.article_title) ||
@@ -379,17 +392,6 @@ export function parseWork(value: unknown): Work {
       text(articleContent.title) ||
       text(articleContent.markdown) ||
       text(share.share_title)
-  const images = Array.isArray(data.images) ? data.images : []
-  const isText =
-    Object.keys(article).length > 0 &&
-    (Object.keys(articleContent).length > 0 ||
-      [
-        article.title,
-        article.article_title,
-        article.desc,
-        articleContent.title,
-        articleContent.markdown
-      ].some((value) => text(value).trim().length > 0))
   const authorId =
     typeof author.sec_uid === 'string' && /^[A-Za-z0-9_-]{8,200}$/.test(author.sec_uid)
       ? author.sec_uid

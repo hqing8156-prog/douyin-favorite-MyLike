@@ -1339,6 +1339,7 @@ button.transcript-jump:active {
 }
 .playback-controls .download-control {
   position: relative;
+  transition: color 160ms ease;
 }
 .playback-controls .download-control:disabled {
   opacity: 0.55;
@@ -1356,6 +1357,20 @@ button.transcript-jump:active {
   display: flex;
   align-items: center;
   justify-content: center;
+  animation: download-control-in 180ms ease-out;
+}
+.playback-controls .download-control > svg {
+  animation: download-control-in 180ms ease-out;
+}
+@keyframes download-control-in {
+  from {
+    opacity: 0;
+    transform: scale(0.8);
+  }
+  to {
+    opacity: 1;
+    transform: scale(1);
+  }
 }
 .playback-controls .download-control .download-progress-ring {
   position: absolute;
@@ -1375,18 +1390,17 @@ button.transcript-jump:active {
 }
 .download-progress-value {
   stroke-dasharray: 100;
+  stroke-dashoffset: 100;
   stroke-linecap: round;
-  transition: stroke-dashoffset 120ms linear;
+  transition: stroke-dashoffset 320ms ease-out;
 }
-.download-progress-value.is-indeterminate {
-  stroke-dasharray: 24 76;
-  transform-box: fill-box;
-  transform-origin: center;
-  animation: download-progress-spin 0.9s linear infinite;
-}
-@keyframes download-progress-spin {
-  to {
-    transform: rotate(360deg);
+@media (prefers-reduced-motion: reduce) {
+  .download-progress,
+  .playback-controls .download-control > svg {
+    animation: none;
+  }
+  .download-progress-value {
+    transition: none;
   }
 }
 .playback-controls .download-control .download-progress-icon svg {
@@ -1623,8 +1637,7 @@ button.transcript-jump:active {
   white-space: nowrap;
 }
 .player-queue-position {
-  grid-column: 2;
-  justify-self: center;
+  flex: 0 0 auto;
   color: var(--player-subtle);
   font-size: 10px;
   font-variant-numeric: tabular-nums;
@@ -1878,10 +1891,10 @@ button.transcript-jump:active {
   }
 }
 /* 窗口窄于 1200px 时左右对称列放不下全部工具，改用弹性一行：主控件区占
-   剩余宽度（章节名过长时截断），页码和工具组保持自然宽度；此时页码不再
-   严格居中。背景音乐进度条在剩余空间里伸展，贴在中间的队列进度左侧，
-   窗口越窄它越短（最长 170px 与宽屏一致，最窄 80px）。宽度低于 780px（多见于放大界面缩放）时
-   退回对称网格自动换行，避免控件溢出。 */
+   剩余宽度（章节名过长时截断），工具组保持自然宽度；队列页码随主控件位于
+   左下。背景音乐进度条在剩余空间里伸展，窗口越窄它越短（最长 170px 与宽屏
+   一致，最窄 80px）。宽度低于 780px（多见于放大界面缩放）时退回对称网格
+   自动换行，避免控件溢出。 */
 @container player (max-width: 1199px) and (min-width: 780px) {
   .playback-controls {
     display: flex;

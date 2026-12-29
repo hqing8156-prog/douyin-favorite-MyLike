@@ -5474,9 +5474,11 @@ test('shows gallery playback progress only on the active slide, including after 
     musicSeekBox!.y + musicSeekBox!.height / 2,
     0
   )
-  expect(
-    Math.abs(queuePositionBox!.x + queuePositionBox!.width / 2 - (controlsBox!.x + controlsBox!.width / 2))
-  ).toBeLessThan(2)
+  const nextButtonBox = await page.getByRole('button', { name: '下一条', exact: true }).boundingBox()
+  expect(nextButtonBox).not.toBeNull()
+  // Queue position sits immediately after the transport buttons at the bottom-left.
+  expect(queuePositionBox!.x).toBeGreaterThanOrEqual(nextButtonBox!.x + nextButtonBox!.width)
+  expect(queuePositionBox!.x + queuePositionBox!.width).toBeLessThan(controlsBox!.x + controlsBox!.width / 2)
   // Page counter sits in the stage's bottom-right corner, clear of the title-bar controls above.
   expect(statusBox!.y + statusBox!.height).toBeGreaterThan(stageBox!.y + stageBox!.height - 60)
   expect(statusBox!.y).toBeGreaterThan(stageBox!.y + stageBox!.height / 2)

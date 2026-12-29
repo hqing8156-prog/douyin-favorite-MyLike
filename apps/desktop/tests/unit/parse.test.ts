@@ -158,6 +158,30 @@ describe('platform responses', () => {
       }).caption
     ).toBe('第一段\n\n第二段')
   })
+  it('prefers the article title over hashtag-only desc for text works', () => {
+    const work = parseWork({
+      aweme_id: '7629051603413092851',
+      aweme_type: 163,
+      desc: '#法师 #杨玉环 #国服 #心态好一切都好',
+      article_info: JSON.stringify({
+        article_title: '中单心得答疑解惑2',
+        article_content: JSON.stringify({ markdown: '1：节奏置换\n\n正文内容' })
+      })
+    })
+    expect(work.title).toBe('中单心得答疑解惑2')
+    expect(work.mediaType).toBe('text')
+    expect(
+      parseWork({
+        aweme_id: '7629051603413092852',
+        aweme_type: 163,
+        desc: '只有标签 #标签',
+        article_info: JSON.stringify({
+          article_title: '',
+          article_content: JSON.stringify({ markdown: '正文内容' })
+        })
+      }).title
+    ).toBe('只有标签 #标签')
+  })
   it('parses platform video duration in milliseconds and safely defaults invalid values', () => {
     expect(parseWork({ aweme_id: '123', duration: 60_000 }).durationMs).toBe(60_000)
     expect(parseWork({ aweme_id: '124', duration: '90000' }).durationMs).toBe(90_000)

@@ -822,21 +822,29 @@ async function bootstrap(): Promise<void> {
     if (markdownImages.length > 100)
       throw new AppError('MEDIA_DOWNLOAD_FAILED', '正文图片超过 100 张，无法生成 PDF。')
     const imageUrls = [...new Set([...input.images.map((image) => image.url), ...markdownImages])]
-    // 进度项 = 正文图片 + 加载页面 + 等字体与图片解码 + 打印 + 保存文件，
-    // 每进入下一步都上报一次，进度环跟着真实步骤走。
-    const pdfStages = imageUrls.length + 4
-    emit({ current: 1, total: pdfStages, receivedBytes: 0, totalBytes: null })
+    // PDF 导出只有正文图片的字节可测；加载页面、解码、打印没有中间数据。
+    // 给每段分配进度区间：图片按字节走完占一半，打印阶段按经过时间缓动、
+    // 渐近逼近满圈，每一步真实完成后才进入下一段，写盘成功才到 100%。
+    const imageShare = imageUrls.length ? 0.5 : 0
+    const tail = 1 - imageShare
+    const loadDone = imageShare + tail * 0.2
+    const decodeDone = imageShare + tail * 0.3
+    const reportStage = (fraction: number) =>
+      emit({ current: 1, total: 1, receivedBytes: 0, totalBytes: null, fraction })
+    reportStage(0)
     const embeddedImages = new Map<string, { bytes: Buffer; type: string }>()
     let totalImageBytes = 0
     for (const [index, url] of imageUrls.entries()) {
-      const image = await getImage(url, (receivedBytes, totalBytes) =>
+      const image = await getImage(url, (receivedBytes, totalBytes) => {
+        const item = totalBytes && totalBytes > 0 ? Math.min(1, receivedBytes / totalBytes) : 0
         emit({
           current: index + 1,
-          total: pdfStages,
+          total: imageUrls.length,
           receivedBytes,
-          totalBytes
+          totalBytes,
+          fraction: ((index + item) / imageUrls.length) * imageShare
         })
-      )
+      })
       totalImageBytes += image.bytes.length
       if (totalImageBytes > 40_000_000)
         throw new AppError('MEDIA_DOWNLOAD_FAILED', '正文图片总量超过 40 MB，无法生成 PDF。')
@@ -899,7 +907,7 @@ async function bootstrap(): Promise<void> {
       <div class="meta">${escapeHtml(input.author)}${input.author && date ? ' · ' : ''}${escapeHtml(date)}</div>
       ${body}${extraImages}</body></html>`
     const temporaryDirectory = await mkdtemp(join(tmpdir(), 'mylike-article-pdf-'))
-    emit({ current: imageUrls.length + 1, total: pdfStages, receivedBytes: 0, totalBytes: null })
+    reportStage(imageShare)
     const htmlFile = join(temporaryDirectory, 'article.html')
     let pdfWindow: BrowserWindow | null = null
     let pdf: Buffer
@@ -912,22 +920,32 @@ async function bootstrap(): Promise<void> {
       })
       await writeFile(htmlFile, html)
       await pdfWindow.loadURL(pathToFileURL(htmlFile).toString())
-      emit({ current: imageUrls.length + 2, total: pdfStages, receivedBytes: 0, totalBytes: null })
+      reportStage(loadDone)
       await pdfWindow.webContents.executeJavaScript(
         'Promise.all([document.fonts.ready, ...Array.from(document.images, image => image.decode().catch(() => undefined))])'
       )
-      emit({ current: imageUrls.length + 3, total: pdfStages, receivedBytes: 0, totalBytes: null })
-      pdf = await pdfWindow.webContents.printToPDF({
-        pageSize: 'A4',
-        printBackground: true,
-        margins: { top: 0.7, bottom: 0.7, left: 0.63, right: 0.63 }
-      })
+      reportStage(decodeDone)
+      // printToPDF 没有细分进度可拿：在打印期间按经过时间缓动，渐近逼近满圈，
+      // 打印真正结束、写盘成功才上报 100%。
+      const printStartedAt = Date.now()
+      const printTimer = setInterval(() => {
+        const elapsed = Date.now() - printStartedAt
+        reportStage(decodeDone + (1 - decodeDone) * (1 - Math.exp(-elapsed / 900)))
+      }, 120)
+      try {
+        pdf = await pdfWindow.webContents.printToPDF({
+          pageSize: 'A4',
+          printBackground: true,
+          margins: { top: 0.7, bottom: 0.7, left: 0.63, right: 0.63 }
+        })
+      } finally {
+        clearInterval(printTimer)
+      }
     } finally {
       if (pdfWindow && !pdfWindow.isDestroyed()) pdfWindow.close()
       await rm(temporaryDirectory, { recursive: true, force: true })
     }
     if (control?.controller.signal.aborted) throw downloadCancelled()
-    emit({ current: imageUrls.length + 4, total: pdfStages, receivedBytes: 0, totalBytes: null })
     for (let suffix = 0; suffix < 10_000; suffix++) {
       const fileName = `${stem}${suffix ? ` (${suffix})` : ''}.pdf`
       const file = join(directory, fileName)
@@ -941,7 +959,7 @@ async function bootstrap(): Promise<void> {
       try {
         await handle.writeFile(pdf)
         await handle.close()
-        emit({ current: pdfStages, total: pdfStages, receivedBytes: 1, totalBytes: 1 })
+        emit({ current: 1, total: 1, receivedBytes: 1, totalBytes: 1, fraction: 1 })
         return { fileNames: [fileName] }
       } catch (error) {
         await handle.close().catch(() => {})

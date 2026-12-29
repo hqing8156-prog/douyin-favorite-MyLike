@@ -989,12 +989,17 @@ export function Player({
           images: media?.images ?? []
         })
       )
-      if (currentWorkId.current === requestedWorkId)
-        setDownloadStatus(
-          result.fileNames.length === 1
-            ? result.fileNames[0]!
-            : `${result.fileNames[0]}（${result.fileNames.length} 个文件）`
-        )
+      if (currentWorkId.current === requestedWorkId) {
+        // 等 100% 的收尾过渡动画播完（与 player.css 的 320ms 对应）再切成已导出图标，
+        // 免得进度还没走满就瞬间变成绿色。
+        await new Promise((resolve) => setTimeout(resolve, 360))
+        if (currentWorkId.current === requestedWorkId)
+          setDownloadStatus(
+            result.fileNames.length === 1
+              ? result.fileNames[0]!
+              : `${result.fileNames[0]}（${result.fileNames.length} 个文件）`
+          )
+      }
     } catch (error) {
       reportError(`下载视频失败：${error instanceof Error ? error.message : String(error)}`)
     } finally {
@@ -1002,8 +1007,10 @@ export function Player({
       setDownloadProgress(null)
     }
   }
+  // 进度环固定从 12 点方向起顺时针填充，满一圈即完成；大小未知时停在 0 不动，
+  // 不再用旋转动画占位。
   const downloadFraction =
-    downloadBusy && downloadProgress ? downloadProgressFraction(downloadProgress) : null
+    downloadBusy && downloadProgress ? (downloadProgressFraction(downloadProgress) ?? 0) : null
   const retryMedia = () => {
     pause()
     playingRef.current = true
@@ -1878,6 +1885,12 @@ export function Player({
             >
               <SkipForward size={19} />
             </button>
+            <span
+              className="player-queue-position"
+              title={queue.mode === 'shuffle' ? '洗牌播放' : queue.mode === 'reverse' ? '倒序播放' : '顺序播放'}
+            >
+              {queue.index + 1} / {queue.total}
+            </span>
             {!article && (!gallery || source) && (
               <span className="player-time">
                 {clock(videoTime)} / {clock(displayDuration)}
@@ -2023,12 +2036,6 @@ export function Player({
               </>
             )}
           </div>
-          <span
-            className="player-queue-position"
-            title={queue.mode === 'shuffle' ? '洗牌播放' : queue.mode === 'reverse' ? '倒序播放' : '顺序播放'}
-          >
-            {queue.index + 1} / {queue.total}
-          </span>
           <div className="player-tools">
             {musicWarning && (
               <span className="music-warning" role="status">
@@ -2109,16 +2116,12 @@ export function Player({
                     <svg className="download-progress-ring" viewBox="0 0 26 26">
                       <circle className="download-progress-track" cx="13" cy="13" r="11.5" />
                       <circle
-                        className={`download-progress-value${downloadFraction === null ? ' is-indeterminate' : ''}`}
+                        className="download-progress-value"
                         cx="13"
                         cy="13"
                         r="11.5"
                         pathLength={100}
-                        style={
-                          downloadFraction === null
-                            ? undefined
-                            : { strokeDashoffset: 100 - downloadFraction * 100 }
-                        }
+                        style={{ strokeDashoffset: 100 - (downloadFraction ?? 0) * 100 }}
                       />
                     </svg>
                     <span className="download-progress-icon">

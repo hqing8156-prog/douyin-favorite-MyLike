@@ -66,13 +66,12 @@ export class CatalogueUI {
     const now = () => box.turn === turn && this.panelMode === 'catalogue';
     const words = c.words.trim();
     const { lib, lang } = c;
-    const live = (key) => C.LIBRARIES.find((l) => l.key === key).live;
     this.catStrips(lib, []);
     box.more = null;
-    if (!words && (!lib || live(lib))) {
+    if (!words) {
       // (nothing asked yet: the libraries themselves)
       box.rows = [];
-      box.innerHTML = lib ? '' : `<ul class="rows">${C.LIBRARIES.map((l) => `<li><button type="button" data-lib="${l.key}"><span class="w">${esc(l.name)}</span>${ICON.right}</button></li>`).join('')}</ul>`;
+      box.innerHTML = `<ul class="rows">${C.LIBRARIES.map((l) => `<li><button type="button" data-lib="${l.key}"><span class="w">${esc(l.name)}</span>${ICON.right}</button></li>`).join('')}</ul>`;
       return;
     }
     const online = { archive: C.searchArchive, wikisource: C.searchWiki };
@@ -90,7 +89,7 @@ export class CatalogueUI {
         busy = true;
         try {
           const many = lib === 'archive' ? 25 : PAGE;
-          const r = online[lib] ? await online[lib]({ words, lang, from, many, signal }) : await C.search({ words, lib, lang, from, many });
+          const r = await online[lib]({ words, lang, from, many, signal });
           if (!now()) return;
           if (!from) box.replaceChildren(list);
           total = r.lost ? 0 : r.total;
@@ -124,13 +123,15 @@ export class CatalogueUI {
       part.set(key, el);
       box.append(el);
     };
-    const own = await C.search({ words, lib: null, lang, many: 4 });
-    if (!now()) return;
-    for (const g of own.groups || []) show(g.lib, g);
-    this.catStrips(null, own.langs || []);
+    this.catStrips(null, []);
     let failed = 0;
-    await Promise.all(Object.entries(online).map(([key, fn]) => fn({ words, lang, from: 0, many: key === 'archive' ? 25 : 12, signal }).then((r) => show(key, { total: r.total, rows: r.rows.slice(0, 4) })).catch((e) => e.name !== 'AbortError' && failed++)));
+    const langs = new Map();
+    await Promise.all(Object.entries(online).map(([key, fn]) => fn({ words, lang, from: 0, many: key === 'archive' ? 25 : 12, signal }).then((r) => {
+      for (const x of r.rows) if (x.lang) langs.set(x.lang, (langs.get(x.lang) || 0) + 1);
+      show(key, { total: r.total, rows: r.rows.slice(0, 4) });
+    }).catch((e) => e.name !== 'AbortError' && failed++)));
     if (!now()) return;
+    this.catStrips(null, [...langs].sort((a, b) => b[1] - a[1]));
     box.removeAttribute('aria-busy');
     if (!part.size) box.innerHTML = this.catNone(failed > 1);
   }

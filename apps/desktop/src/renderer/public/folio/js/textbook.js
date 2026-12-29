@@ -221,13 +221,14 @@ export async function carry(from, to) {
   };
   const spread = meta.spread != null && meta.spread !== startOf(meta) ? Math.min(go(meta.spread), leavesOf(to.pages)) : null;
   const flagNames = {};
-  const flags = (meta.bookmarks || []).map((s) => {
-    const n = go(s);
-    if ((meta.flagNames || {})[s]) flagNames[n] = meta.flagNames[s];
-    return n;
-  });
-  // MyLike: the spread the favorite's bookmark flag sits at follows its words too.
-  const fav = meta.mylikeFav != null && (meta.bookmarks || []).includes(meta.mylikeFav) ? go(meta.mylikeFav) : null;
+  const flags = (meta.bookmarks || [])
+    // MyLike: an earlier build wrote the favorite as a bookmark (`meta.mylikeFav`); it is not kept.
+    .filter((s) => s !== meta.mylikeFav)
+    .map((s) => {
+      const n = go(s);
+      if ((meta.flagNames || {})[s]) flagNames[n] = meta.flagNames[s];
+      return n;
+    });
   let marks = null;
   if ([...from.marks.values()].some((l) => l.length)) {
     const before = await openPdf(await from.blob.arrayBuffer());
@@ -237,7 +238,7 @@ export async function carry(from, to) {
       before.destroy();
     }
   }
-  return { spread, bookmarks: [...new Set(flags)].sort((a, b) => a - b), flagNames, fav, at: kept, marks };
+  return { spread, bookmarks: [...new Set(flags)].sort((a, b) => a - b), flagNames, at: kept, marks };
 }
 
 /** Are two of them set alike, so that a page of one is that page of the other? */
@@ -276,8 +277,7 @@ export async function resetBook(meta, choice, { ready = null, step = null } = {}
   else delete meta.rtl;
   meta.spread = gone.spread ?? startOf(meta);
   meta.bookmarks = gone.bookmarks;
-  if (gone.fav != null) meta.mylikeFav = gone.fav;
-  else delete meta.mylikeFav;
+  delete meta.mylikeFav;
   if (Object.keys(gone.flagNames).length) meta.flagNames = gone.flagNames;
   else delete meta.flagNames;
   for (const k of ['side', 'near', 'back', 'nums', 'own', 'from']) delete meta[k];

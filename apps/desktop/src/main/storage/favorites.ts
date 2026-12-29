@@ -515,7 +515,13 @@ export class FavoritesStore {
         (SELECT count(*) FROM saved_members s WHERE s.accountId=m.accountId AND s.folderId=m.folderId) AS localCount,
         (SELECT k.coverUrl FROM saved_members s JOIN works k ON k.id=s.workId
           WHERE s.accountId=m.accountId AND s.folderId=m.folderId AND nullif(trim(k.coverUrl),'') IS NOT NULL
-          ORDER BY s.rowid DESC LIMIT 1) AS coverUrl
+          ORDER BY s.rowid DESC LIMIT 1) AS coverUrl,
+        (SELECT w.title FROM saved_members s JOIN works w ON w.id=s.workId
+          WHERE s.accountId=m.accountId AND s.folderId=m.folderId AND w.mediaType='text'
+          ORDER BY s.rowid DESC LIMIT 1) AS textTitle,
+        (SELECT w.author FROM saved_members s JOIN works w ON w.id=s.workId
+          WHERE s.accountId=m.accountId AND s.folderId=m.folderId AND w.mediaType='text'
+          ORDER BY s.rowid DESC LIMIT 1) AS textAuthor
         FROM favorite_drawer_members m
         JOIN saved_folders f ON f.accountId=m.accountId AND f.id=m.folderId
         LEFT JOIN favorite_folder_links l ON l.accountId=f.accountId AND l.localId=f.id
@@ -528,21 +534,30 @@ export class FavoritesStore {
       localOnly: number | null
       localCount: number
       coverUrl: string | null
+      textTitle: string | null
+      textAuthor: string | null
     }[]
     return rows.map((row) => ({
       id: row.id,
       title: row.title,
       localCount: row.localCount,
       localOnly: !!row.localOnly,
-      coverUrl: row.coverUrl ?? null
+      coverUrl: row.coverUrl ?? null,
+      textCover: row.textTitle ? { title: row.textTitle, author: row.textAuthor ?? '' } : null
     }))
   }
   drawers(accountId: string): FavoriteDrawer[] {
     const rows = this.db
       .prepare(
         `SELECT d.folderId AS id, coalesce(l.localTitle,f.title) AS title,
-        d.localMedia AS localMedia, d.localBooks AS localBooks,
-        s.kind AS sourceKind, s.sourceId AS sourceId
+        d.localMedia AS localMedia,
+        s.kind AS sourceKind, s.sourceId AS sourceId,
+        (SELECT w.title FROM saved_members m JOIN works w ON w.id=m.workId
+          WHERE m.accountId=d.accountId AND m.folderId=d.folderId AND w.mediaType='text'
+          ORDER BY m.rowid DESC LIMIT 1) AS textTitle,
+        (SELECT w.author FROM saved_members m JOIN works w ON w.id=m.workId
+          WHERE m.accountId=d.accountId AND m.folderId=d.folderId AND w.mediaType='text'
+          ORDER BY m.rowid DESC LIMIT 1) AS textAuthor
         FROM favorite_drawers d
         JOIN saved_folders f ON f.accountId=d.accountId AND f.id=d.folderId
         LEFT JOIN favorite_folder_links l ON l.accountId=f.accountId AND l.localId=f.id
@@ -554,9 +569,10 @@ export class FavoritesStore {
       id: string
       title: string
       localMedia: number | null
-      localBooks: number | null
       sourceKind: string | null
       sourceId: string | null
+      textTitle: string | null
+      textAuthor: string | null
     }[]
     return rows.map((row) => {
       const children = this.drawerChildren(accountId, row.id)
@@ -623,7 +639,7 @@ export class FavoritesStore {
         source: row.sourceKind && row.sourceId ? { kind: row.sourceKind as 'mix', id: row.sourceId } : null,
         importedContent,
         localMedia: !!row.localMedia,
-        localBooks: !!row.localBooks,
+        textCover: row.textTitle ? { title: row.textTitle, author: row.textAuthor ?? '' } : null,
         children
       }
     })
@@ -1103,57 +1119,6 @@ export class FavoritesStore {
   localWorkCover(input: { workId: string; coverPath: string | null }): null {
     this.db.prepare('UPDATE local_works SET coverPath=? WHERE workId=?').run(input.coverPath, input.workId)
     return null
-  }
-  /**
-   * Stores a text work imported from a Douyin link: the article markdown goes
-   * into local_books and the work joins a local-media drawer named 文字作品
-   * (created on first import, reused afterwards) so it never touches cloud
-   * writeback. Importing the same remote work again refreshes its markdown.
-   */
-  importTextBook(input: {
-    accountId: string
-    remoteId: string
-    work: Work
-    markdown: string
-    sourceUrl: string
-  }): { drawer: FavoriteDrawer; work: Work; added: boolean } {
-    return this.transaction(() => {
-      const accountId = input.accountId
-      const existing = this.db
-        .prepare('SELECT workId FROM local_books WHERE remoteId=?')
-        .get(input.work.id) as { workId: string } | undefined
-      const workId = existing?.workId ?? `local-${randomUUID()}`
-      const work: Work = { ...input.work, id: workId, mediaType: 'text', isLive: false }
-      this.writeWork(accountId, work, 'local-import')
-      this.db
-        .prepare(
-          `INSERT INTO local_books(workId,remoteId,markdown,sourceUrl,importedAt) VALUES(?,?,?,?,?)
-          ON CONFLICT(workId) DO UPDATE SET remoteId=excluded.remoteId,markdown=excluded.markdown,
-            sourceUrl=excluded.sourceUrl,importedAt=excluded.importedAt`
-        )
-        .run(workId, input.work.id, input.markdown, input.sourceUrl, Date.now())
-      let drawer = this.drawers(accountId).find((entry) => entry.localMedia && entry.localBooks)
-      if (!drawer) {
-        const created = this.createDrawer({
-          accountId,
-          remoteId: input.remoteId,
-          title: this.uniqueDrawerTitle(accountId, '文字作品'),
-          folderId: null
-        })
-        this.db
-          .prepare('UPDATE favorite_drawers SET localMedia=1, localBooks=1 WHERE accountId=? AND folderId=?')
-          .run(accountId, created.id)
-        this.db
-          .prepare('UPDATE favorite_folder_links SET localMedia=1 WHERE accountId=? AND localId=?')
-          .run(accountId, created.id)
-        drawer = this.drawers(accountId).find((entry) => entry.id === created.id) ?? created
-      }
-      this.db
-        .prepare('INSERT OR IGNORE INTO saved_members(accountId,folderId,workId,seenRun) VALUES(?,?,?,?)')
-        .run(accountId, drawer.id, workId, 'local')
-      const updated = this.drawers(accountId).find((entry) => entry.id === drawer.id)
-      return { drawer: updated ?? drawer, work, added: !existing }
-    })
   }
   /**
    * Imports scanned local folders as local-media drawers. Each folder becomes

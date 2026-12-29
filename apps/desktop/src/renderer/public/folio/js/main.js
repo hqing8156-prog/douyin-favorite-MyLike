@@ -101,6 +101,8 @@ class App {
     this.isTouch = matchMedia('(pointer: coarse)').matches || navigator.maxTouchPoints > 1;
     this.penSeen = false;
     this.metas = [];
+    // MyLike host narrowed the shelf to the works of one drawer (a Set of work ids); null = all books
+    this.shelfScopeIds = null;
     this.sort = ORDERS.some((o) => o.key === pref('sort', 'added')) ? pref('sort', 'added') : 'added';
     this.group = GROUPS.some((g) => g.key === pref('group', 'none')) ? pref('group', 'none') : 'none';
     this.reverse = pref('reverse', '0') === '1';
@@ -215,7 +217,9 @@ class App {
     const h = window.innerHeight;
     this.w = w;
     this.h = h;
-    this.lightRate = 30; // how often a second moving light is drawn; frame() lowers it where the device can't keep up
+    // how often a second moving light is drawn; frame() lowers it where the device can't keep up.
+    // MyLike 嵌入版（桌面核显）：会闪的灯每帧重绘整个 3D 场景代价太大，降到 10 帧/秒。
+    this.lightRate = EMBEDDED ? 10 : 30;
     this.strain = 0;
     const ratio = Math.min(window.devicePixelRatio || 1, 2); // (another screen, or the browser's own zoom, changes it)
     if (this.renderer.getPixelRatio() !== ratio) this.renderer.setPixelRatio(ratio);
@@ -472,12 +476,27 @@ class App {
     else this.ui.placeFlagTip(box);
   }
 
+  /**
+   * MyLike host 限定书架范围：传入作品 id 数组时只摆出这些作品的书（抽屉里打开的书架）；
+   * null 或空调用表示整个书架。
+   */
+  setShelfScope(ids) {
+    this.shelfScopeIds = Array.isArray(ids) ? new Set(ids.map(String)) : null;
+  }
+
   /** Stand the books on the shelf as the current grouping and order say. */
   arrange(selectId = null, { animate = false } = {}) {
     if (EMBEDDED) {
       // MyLike 的阅读 iframe 把库里的所有文字作品都摆上书架（和 Folio 原版一样：书脊朝外排成一行，
       // 选中的那本正面朝外），选到哪一本就取下翻开哪一本。
-      const metas = this.metas;
+      // 从抽屉打开书架时只摆该抽屉里的作品（shelfScopeIds）。
+      const all = this.metas;
+      const metas = this.shelfScopeIds
+        ? all.filter((m) => {
+            const mine = typeof m.source === 'string' ? /^mylike:([^:]+):/.exec(m.source) : null;
+            return !!mine && this.shelfScopeIds.has(mine[1]);
+          })
+        : all;
       const L = arrangeLayout(metas, { group: 'none', order: 'added', reverse: false, shelves: [], marks: this.marks || new Map() });
       this.shelf.setLayout(L, selectId, { animate: false });
       this.titles.set(metas);
@@ -882,11 +901,28 @@ class App {
       return;
     }
     this.reader.open(e);
+    this.notifyHostOpened(e);
+  }
+
+  /**
+   * 嵌在 MyLike 里时，架上的书都是应用里的文字作品（source 记着 mylike:<workId>:…）：
+   * 书先在书架上按 Folio 原版动画直接翻开，再通知应用把播放队列/媒体切到这本作品；
+   * 应用随后下发的 mylike:open 会复用已经翻开的这本书，不再重播开书动画。
+   */
+  notifyHostOpened(entry) {
+    if (!EMBEDDED) return false;
+    const meta = entry && entry.meta;
+    const mine = meta && typeof meta.source === 'string' ? /^mylike:([^:]+):/.exec(meta.source) : null;
+    if (!mine) return false;
+    window.parent.postMessage({ type: 'mylike:openWork', workId: mine[1] }, '*');
+    return true;
   }
 
   openBookById(id, page) {
     const meta = this.metas.find((m) => m.id === id);
     if (!meta) return;
+    // 书已经摊开时从面板里换书：交给应用切队列，不在这里直接换书
+    if (this.reader.isOpen && this.notifyHostOpened({ meta })) return;
     if (this.reader.isOpen) {
       if (this.reader.meta.id === id) {
         if (page) this.reader.goToPage(page);
@@ -903,17 +939,25 @@ class App {
 
   /**
    * MyLike 直开一本书（mylike-bridge 用）：书架上摆着库里的所有文字作品，选到哪一本就取下翻开哪一本。
-   * 默认播放原版的开书动画（封面从架上抬起、移到面前、翻开）。从已打开的书换到另一本时不做合书回架、
-   * 也不让书架沿整排滑到目标：上一本瞬时合上，书架直接跳到目标那一本，它转到正面朝外后取下翻开。
-   * `animate: false` 才跳过翻开动画。
+   * 默认播放原版的开书动画（封面从架上抬起、移到面前、翻开）。
+   * 从已打开的书换到另一本时，上一本不播合书回架，书架也不滑动、书也不转向：直接把书架以新书为选中
+   * 瞬间摆好（新书正面朝外），当场开始展开新书。`animate: false` 跳过翻开动画，直接摊开在书页上。
    */
   openTextBook(id, { animate = true } = {}) {
     const meta = this.metas.find((m) => m.id === id);
     if (!meta) return false;
     if (this.reader.isOpen) {
       if (this.reader.meta.id === id) return true;
-      this.pending = { id, animate };
+      this.pending = null;
       this.reader.close(true);
+    }
+    if (EMBEDDED) {
+      // 书架以这本为选中瞬间摆好（新书正面朝外，不经过滑动/转向），马上展开
+      this.arrange(id);
+      const entry = this.shelf.entries.find((e) => e.meta.id === id) || null;
+      if (!entry) return false;
+      if (animate) this.reader.open(entry);
+      else this.reader.openInstant(entry);
       return true;
     }
     // 书架上的书要和库里的作品一致：新导入或清掉了旧副本（书架空着也算）就重排一次，
@@ -1839,7 +1883,7 @@ class App {
     this.lastT = t;
     if (this.lightOnly && gap < 1) this.strain += ((gap > 0.025 ? 1 : 0) - this.strain) * 0.08;
     this.lightOnly = false;
-    if (this.strain > 0.5) this.lightRate = 15; // (this device can't draw them faster without working hard all the time)
+    if (this.strain > 0.5) this.lightRate = EMBEDDED ? 5 : 15; // (this device can't draw them faster without working hard all the time)
     this.clock += dt;
 
     let busy = false;
@@ -1861,6 +1905,7 @@ class App {
         this.pending = null;
         if (EMBEDDED && animate === false) this.reader.openInstant(e);
         else this.reader.open(e, { at });
+        this.notifyHostOpened(e);
       }
     }
 

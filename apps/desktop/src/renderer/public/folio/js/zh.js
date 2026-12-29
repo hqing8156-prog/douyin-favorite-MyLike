@@ -229,8 +229,38 @@ const DICT = {
   'Fetching it': '正在获取',
   'On the shelf': '已在书架',
   'Fetch it': '获取',
-  'Catalogue': '书目',
+  'Catalogue': '在线书库',
   'Search free libraries': '搜索免费图书馆',
+  // 在线书库面板：书库名与语言筛选
+  'Internet Archive': '互联网档案馆',
+  'Wikisource': '维基文库',
+  'Ancient Greek': '古希腊语',
+  'Greek': '希腊语',
+  'English': '英语',
+  'French': '法语',
+  'German': '德语',
+  'Italian': '意大利语',
+  'Spanish': '西班牙语',
+  'Latin': '拉丁语',
+  'Dutch': '荷兰语',
+  'Portuguese': '葡萄牙语',
+  'Hebrew': '希伯来语',
+  'Arabic': '阿拉伯语',
+  'Persian': '波斯语',
+  'Russian': '俄语',
+  'Chinese': '中文',
+  'Japanese': '日语',
+  'Polish': '波兰语',
+  'Swedish': '瑞典语',
+  'Danish': '丹麦语',
+  'Norwegian': '挪威语',
+  'Finnish': '芬兰语',
+  'Hungarian': '匈牙利语',
+  'Czech': '捷克语',
+  'Turkish': '土耳其语',
+  'Yiddish': '意第绪语',
+  'Urdu': '乌尔都语',
+  'Sanskrit': '梵语',
   'The shelf’s name': '书架名称',
   'The shelf\'s name': '书架名称',
   'A section’s name': '分区名称',
@@ -277,6 +307,7 @@ const RULES = [
   [/^(\d+) percent read$/, '已读 $1%'],
   [/^(.+) more to come$/, '还有 $1 项'],
   [/^Not to be had: (.+)$/, '无法获取：$1'],
+  [/^tr\. (.+)$/, '译：$1'],
   [/^Exported with (.+) marks?$/, '已导出（含 $1 处批注）'],
   [/^(\d+) pages? left$/, '剩余 $1 页'],
 ]
@@ -291,6 +322,26 @@ function translate(text) {
   for (const [re, to] of RULES) {
     if (re.test(trimmed)) return text.replace(trimmed, trimmed.replace(re, to))
   }
+  // 以 " · " 拼接的书目行（作者 · 语言 · 译者 · 卷次 · 年份）：逐段翻译
+  const parts = trimmed.split(' · ')
+  if (parts.length > 1) {
+    let changed = false
+    const next = parts
+      .map((part) => {
+        if (DICT[part] !== undefined) {
+          changed = true
+          return DICT[part]
+        }
+        const m = /^tr\. (.+)$/.exec(part)
+        if (m) {
+          changed = true
+          return `译：${m[1]}`
+        }
+        return part
+      })
+      .join(' · ')
+    if (changed) return text.replace(trimmed, next)
+  }
   return text
 }
 
@@ -300,7 +351,15 @@ const SKIP = new Set(['SCRIPT', 'STYLE', 'NOSCRIPT', 'TEXTAREA', 'CANVAS', 'svg'
 function fixAttr(el, attr) {
   if (!el || el.nodeType !== 1 || SKIP.has(el.tagName)) return
   const value = el.getAttribute(attr)
-  if (!value) return
+  if (value === null) return
+  if (value === '') {
+    // 原版搜索框的 placeholder 留空：用中文的 aria-label 作为可见提示
+    if (attr === 'placeholder' && el.tagName === 'INPUT' && el.type === 'search') {
+      const zh = translate(el.getAttribute('aria-label') || '')
+      if (zh && /[\u4e00-\u9fff]/.test(zh)) el.setAttribute('placeholder', zh)
+    }
+    return
+  }
   const next = translate(value)
   if (next !== value) el.setAttribute(attr, next)
 }

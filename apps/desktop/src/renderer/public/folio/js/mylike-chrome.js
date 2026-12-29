@@ -11,10 +11,10 @@
 // The double-page reader steps only between text works of the queue, so the
 // app's previous / next are text works, not the player's plain queue order.
 // The writing tools (pen, pencil, highlighters, eraser, undo, the reading
-// glass) are hidden: the tray keeps page turning. The platform favorite rides
-// on Folio's own bookmark pill instead of a pill of its own: a click runs the
-// app's favorite action (a right click picks a folder), and while the work is
-// in the favorites the book carries a bookmark flag on its head.
+// glass) are hidden: the tray keeps page turning. Folio's own bookmark pill
+// keeps its page-bookmark toggle; the platform favorite is a star pill in the
+// bottom tray beside like and comments (a click runs the app's favorite action,
+// a right click picks a folder).
 import { fill } from './ui-common.js';
 
 const host = window.parent !== window ? window.parent : null;
@@ -32,6 +32,20 @@ style.textContent = `
 }
 body[data-mode='shelf'] .my-reading {
   display: none !important;
+}
+/* 应用里的 3D 书架视图：保留 Folio 原版顶栏（全部书籍 / 搜索 / 整理书架 / 灯光 / 设置），
+   只有本地视频夹的书架（宿主 mylike:shelf canAdd=true，body[data-shelf-add='1']）才有
+   “添加书籍”——其他书架不给往 Folio 库里添外部文件的入口。空书架的 Folio 占位按钮
+   （含“添加书籍”）同样只在本地视频夹保留，其他书架显示应用自己的空提示。 */
+body[data-mode='shelf']:not([data-shelf-add='1']) #add-btn {
+  display: none !important;
+}
+body[data-mode='shelf']:not([data-shelf-add='1']) #empty {
+  display: none !important;
+}
+/* 应用自己的“返回列表”悬浮在左上角，顶栏左侧让出它的位置。 */
+body[data-mode='shelf'] #bar {
+  padding-left: calc(var(--l) + 12px + 116px);
 }
 /* The transport pill stands at the bottom-left, clear of Folio's centred bottom tray. */
 #my-transport {
@@ -81,6 +95,12 @@ body[data-chrome='hidden'] #my-transport * {
 #my-like[aria-pressed='true'] svg {
   fill: currentColor;
 }
+#my-fav[aria-pressed='true'] {
+  color: var(--flag);
+}
+#my-fav[aria-pressed='true'] svg {
+  fill: currentColor;
+}
 #my-comments[aria-pressed='true'] {
   background: var(--fill2);
 }
@@ -127,6 +147,7 @@ const ICON = {
   pause: svg('<path d="M8.4 5.4v13.2M15.6 5.4v13.2" stroke-width="2.4"/>'),
   music: svg('<path d="M9.6 17.4V6.2l8.6-1.8v11.2"/><circle cx="7.2" cy="17.4" r="2.4"/><circle cx="15.8" cy="15.6" r="2.4"/>'),
   like: svg('<path d="M12 19.4S4.6 15 4.6 9.7A4.2 4.2 0 0 1 12 7.2a4.2 4.2 0 0 1 7.4 2.5c0 5.3-7.4 9.7-7.4 9.7z"/>'),
+  fav: svg('<path d="M12 3.8l2.6 5.2 5.8.9-4.2 4.1 1 5.8L12 17l-5.2 2.8 1-5.8-4.2-4.1 5.8-.9z"/>'),
   comments: svg('<path d="M4.6 6.4a2 2 0 0 1 2-2h10.8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2h-6.8L6.2 19.8v-3.4h-.4a2 2 0 0 1-2-2z"/>'),
   volume: svg('<path d="M4.8 9.6h3.4l4.2-3.6v12l-4.2-3.6H4.8z"/><path d="M15.8 9.2a4 4 0 0 1 0 5.6M18.2 6.8a7.4 7.4 0 0 1 0 10.4"/>'),
   mute: svg('<path d="M4.8 9.6h3.4l4.2-3.6v12l-4.2-3.6H4.8z"/><path d="M16 9.4l5 5.2M21 9.4l-5 5.2"/>'),
@@ -164,21 +185,22 @@ transport.setAttribute('aria-label', '文字作品播放');
 transport.append(prevBtn, playBtn, nextBtn, count);
 document.body.append(transport);
 
-// —— the bottom tray, beside the page turner: music, like, comments
-// (the favorite is Folio's own bookmark pill; see below)
+// —— the bottom tray, beside the page turner: music, like, favorite (a star), comments
 const musicBtn = button('my-music', '背景音乐设置', ICON.music);
 musicBtn.setAttribute('aria-haspopup', 'dialog');
 musicBtn.setAttribute('aria-expanded', 'false');
 musicBtn.hidden = true;
 const likeBtn = button('my-like', '取消当前点赞', ICON.like);
 likeBtn.hidden = true;
+const favBtn = button('my-fav', '收藏当前作品（右键选择收藏夹）', ICON.fav);
+favBtn.hidden = true;
 const commentsBtn = button('my-comments', '查看评论', ICON.comments);
 commentsBtn.hidden = true;
 const trayGroup = document.createElement('div');
 trayGroup.className = 'tray-mylike my-reading';
 trayGroup.setAttribute('role', 'group');
 trayGroup.setAttribute('aria-label', '作品');
-trayGroup.append(musicBtn, likeBtn, commentsBtn);
+trayGroup.append(musicBtn, likeBtn, favBtn, commentsBtn);
 document.getElementById('tray')?.querySelector('.tray-pages')?.after(trayGroup);
 
 // —— the background music panel (volume, mute, progress), in Folio's popover style
@@ -212,66 +234,31 @@ fill(seekRange);
 // —— Folio's own UI object (popovers etc.), once the app is ready
 let ui = window.folio?.ui || null;
 
-// —— the favorite rides on Folio's own bookmark pill (`#rb-bookmark`)
+// —— legacy favorite bookmark (`meta.mylikeFav`)
 //
-// Folio's own click toggles a page bookmark; here the pill runs the app's
-// favorite action instead. While the work is in the user's favorites the pill
-// reads as pressed and the book wears a bookmark flag on its head — the same
-// red strip Folio sticks in a bookmarked spread. `meta.mylikeFav` remembers
-// which spread the favorite's flag sits at, so leaving the favorites takes
-// that flag away again without touching any other bookmark.
-const bookmarkBtn = document.getElementById('rb-bookmark');
-let chromeState = null;
-let favBusy = false;
-let favPending = false;
+// An earlier build wrote the platform favorite as a page bookmark in the book
+// (a red strip on the spread it was saved at). The favorite now has its own
+// star pill and Folio's bookmark pill is left to Folio; when a book opens, any
+// bookmark left behind by the old build is taken out again, without touching
+// the user's own bookmarks.
+let legacyBusy = false;
+let legacyPending = false;
 
-function applyBookmarkButton() {
-  if (!bookmarkBtn) return;
-  const state = chromeState;
-  const active = !!state && !!state.canFavorite;
-  bookmarkBtn.disabled = !active || !!state.favoriteDisabled;
-  bookmarkBtn.setAttribute('aria-pressed', String(active && !!state.collected));
-  const label = !active
-    ? '当前作品无法收藏'
-    : state.collected
-      ? '取消当前收藏（右键选择收藏夹）'
-      : '收藏当前作品（右键选择收藏夹）';
-  bookmarkBtn.title = label;
-  bookmarkBtn.setAttribute('aria-label', label);
-}
-
-function workMatches(meta, workId) {
-  return (
-    !!meta &&
-    !!workId &&
-    typeof meta.source === 'string' &&
-    meta.source.startsWith(`mylike:${workId}:`)
-  );
-}
-
-async function writeFavBookmark() {
+async function dropLegacyFavBookmark() {
   const reader = window.folio?.reader;
-  const state = chromeState;
   if (!reader || !reader.isOpen || !reader.meta) return;
   const meta = reader.meta;
-  if (!state || !state.canFavorite || !workMatches(meta, currentWorkId)) return;
-  const marks = meta.bookmarks || [];
-  const fav = typeof meta.mylikeFav === 'number' ? meta.mylikeFav : null;
-  if (state.collected) {
-    if (fav != null && marks.includes(fav)) return;
-    const at = typeof reader.s === 'number' ? reader.s : 0;
-    meta.bookmarks = marks.includes(at) ? [...marks] : [...marks, at].sort((a, b) => a - b);
-    meta.mylikeFav = at;
-  } else {
-    if (fav == null) return;
-    if (marks.includes(fav)) meta.bookmarks = marks.filter((n) => n !== fav);
-    if (meta.flagNames && Object.prototype.hasOwnProperty.call(meta.flagNames, fav)) {
-      const names = { ...meta.flagNames };
-      delete names[fav];
-      if (Object.keys(names).length) meta.flagNames = names;
-      else delete meta.flagNames;
-    }
-    delete meta.mylikeFav;
+  if (typeof meta.mylikeFav !== 'number') return;
+  const fav = meta.mylikeFav;
+  delete meta.mylikeFav;
+  if (Array.isArray(meta.bookmarks) && meta.bookmarks.includes(fav)) {
+    meta.bookmarks = meta.bookmarks.filter((n) => n !== fav);
+  }
+  if (meta.flagNames && Object.prototype.hasOwnProperty.call(meta.flagNames, fav)) {
+    const names = { ...meta.flagNames };
+    delete names[fav];
+    if (Object.keys(names).length) meta.flagNames = names;
+    else delete meta.flagNames;
   }
   const store = await import('./store.js');
   await store.putBook(meta).catch(() => {});
@@ -281,27 +268,25 @@ async function writeFavBookmark() {
   }
 }
 
-/** Keep the book's bookmark flag in step with the work's favorite state. */
-function syncFavBookmark() {
-  if (favBusy) {
-    favPending = true;
+function dropLegacySoon() {
+  if (legacyBusy) {
+    legacyPending = true;
     return;
   }
-  favBusy = true;
-  writeFavBookmark()
+  legacyBusy = true;
+  dropLegacyFavBookmark()
     .catch(() => {})
     .finally(() => {
-      favBusy = false;
-      if (favPending) {
-        favPending = false;
-        syncFavBookmark();
+      legacyBusy = false;
+      if (legacyPending) {
+        legacyPending = false;
+        dropLegacySoon();
       }
     });
 }
 
-// Folio's updateReaderBar sets the bookmark pill from the spread it shows; wrap
-// it so the pill keeps showing the work's favorite state, and so a book that
-// opens (or is re-set) while the work is already a favorite gets its flag.
+// Folio's updateReaderBar runs whenever a book opens or is re-set: the moment
+// its meta is there to be cleaned.
 let barWrapped = false;
 function wrapReaderBar() {
   const uiObj = window.folio?.ui;
@@ -310,8 +295,7 @@ function wrapReaderBar() {
   const orig = uiObj.updateReaderBar.bind(uiObj);
   uiObj.updateReaderBar = (s) => {
     orig(s);
-    applyBookmarkButton();
-    syncFavBookmark();
+    dropLegacySoon();
   };
 }
 
@@ -335,14 +319,12 @@ window.addEventListener('folio:ready', () => {
   if (window.folio?.ui) ui = window.folio.ui;
   wrapReaderBar();
   holdChrome();
-  applyBookmarkButton();
-  syncFavBookmark();
+  dropLegacySoon();
 });
 if (ui) {
   wrapReaderBar();
   holdChrome();
-  applyBookmarkButton();
-  syncFavBookmark();
+  dropLegacySoon();
 }
 
 function shutMusic() {
@@ -356,7 +338,8 @@ function shutMusic() {
 
 // Keys the app owns before Folio or the bridge sees them:
 // - Escape closes the music panel (the bridge turns Escape into "back").
-// - Up / down arrows step between text works (left / right arrows keep turning Folio's pages).
+// - Up / down arrows step between text works (left / right arrows keep turning Folio's pages,
+//   and B keeps toggling Folio's own page bookmark).
 window.addEventListener(
   'keydown',
   (event) => {
@@ -365,24 +348,6 @@ window.addEventListener(
       event.preventDefault();
       event.stopImmediatePropagation();
       shutMusic();
-      return;
-    }
-    // B is Folio's bookmark key: here it runs the app's favorite, like the pill.
-    if (event.key === 'b' || event.key === 'B') {
-      if (event.ctrlKey || event.metaKey || event.altKey) return;
-      const target = event.target;
-      if (
-        target instanceof HTMLElement &&
-        (target.isContentEditable || ['INPUT', 'TEXTAREA', 'SELECT'].includes(target.tagName))
-      )
-        return;
-      const app = window.folio;
-      const reader = app?.reader;
-      if (!reader || !reader.isOpen || reader.phase !== 'reading') return;
-      if ((ui || app.ui)?.panelMode) return;
-      event.preventDefault();
-      event.stopImmediatePropagation();
-      if (bookmarkBtn && !bookmarkBtn.disabled) act('favorite');
       return;
     }
     if (event.key !== 'ArrowUp' && event.key !== 'ArrowDown') return;
@@ -407,37 +372,108 @@ window.addEventListener(
 
 // The wheel over the book turns Folio's leaves; on the desk around the book it steps between
 // text works instead (the app's own wheel navigation for the other views).
+//
+// A step is not instant: the host fetches the next work and Folio puts the old book away
+// before the new one lies open (`reader` is not `reading` all that while). The wheel stays
+// live through that gap: what is scrolled meanwhile is queued and taken as soon as the new
+// book is open, so a quick spin steps on instead of being swallowed.
+const OUT_STEP = 24; // px of wheel travel that makes one step (a mouse notch is ~100, a touchpad 1–10 an event)
+const OUT_IDLE = 300; // ms without a wheel event: the gesture is over
+const OUT_WAIT = 360; // ms between two steps: one gesture moves one work
+const OUT_SWITCH_MAX = 5000; // ms: a step whose book never opens is given up
 let outAcc = 0;
-let outLast = 0;
 let outReset = 0;
+let outLast = 0;
+let outSettle = 0;
+let outQueued = 0;
+let outSwitching = false;
+let outSince = 0;
+let outFrom = '';
+let outPoll = 0;
+
+const outReady = () => {
+  const reader = window.folio && window.folio.reader;
+  return !!(reader && reader.isOpen && reader.phase === 'reading');
+};
+
+/** Step to the next (dir > 0) or previous text work and wait until its book is open. */
+function outStep(dir) {
+  clearTimeout(outSettle);
+  outSwitching = true;
+  outSince = outLast = performance.now();
+  outAcc = 0;
+  outQueued = 0;
+  outFrom = currentWorkId;
+  act(dir > 0 ? 'nextText' : 'previousText');
+  outWatch();
+}
+
+function outWatch() {
+  clearTimeout(outPoll);
+  const check = () => {
+    if (!outSwitching) return;
+    if (performance.now() - outSince > OUT_SWITCH_MAX) {
+      // The next work never came open (the queue ends here, or its body failed): stop waiting.
+      outSwitching = false;
+      outQueued = 0;
+      return;
+    }
+    if (!outReady() || !currentWorkId || currentWorkId === outFrom) {
+      outPoll = setTimeout(check, 80);
+      return;
+    }
+    outSwitching = false;
+    if (Math.abs(outQueued) >= OUT_STEP) outStep(outQueued > 0 ? 1 : -1);
+    else outQueued = 0;
+  };
+  outPoll = setTimeout(check, 80);
+}
+
+/** One of the neighbour buttons: the same step as the wheel's. */
+function outRequest(dir) {
+  if (outSwitching) outQueued = dir * OUT_STEP;
+  else outStep(dir);
+}
+
+/** Make a step from what the wheel has gathered, waiting out the cooldown without losing it. */
+function outSettleNow() {
+  clearTimeout(outSettle);
+  if (outSwitching || Math.abs(outAcc) < OUT_STEP) return;
+  const wait = OUT_WAIT - (performance.now() - outLast);
+  if (wait > 0) {
+    outSettle = setTimeout(outSettleNow, wait + 1);
+    return;
+  }
+  outStep(outAcc > 0 ? 1 : -1);
+}
+
 window.addEventListener(
   'wheel',
   (event) => {
     if (event.ctrlKey || event.metaKey) return; // ctrl+wheel / pinch zooms the book
     const app = window.folio;
     const reader = app?.reader;
-    if (!reader || !reader.isOpen || reader.phase !== 'reading') return;
-    if (reader.zoomed) return; // zoomed in, Folio pans the page with the wheel
+    if (!reader) return;
+    const ready = reader.isOpen && reader.phase === 'reading';
+    if (!ready && !outSwitching) return; // the shelf, or a book not open: Folio's own wheel
+    if (ready && reader.zoomed) return; // zoomed in, Folio pans the page with the wheel
     if (event.deltaX === 0 && event.deltaY === 0) return;
     const target = event.target;
     if (target instanceof Element && target.closest('.pop, #panel, #bar, #tray, #note-in, #my-transport')) return;
-    if (reader.hitBook(event.clientX, event.clientY)) return; // on the book: Folio turns a leaf
+    if (ready && reader.hitBook(event.clientX, event.clientY)) return; // on the book: Folio turns a leaf
     event.preventDefault();
     event.stopImmediatePropagation();
-    const now = performance.now();
-    outAcc += Math.abs(event.deltaX) > Math.abs(event.deltaY) ? event.deltaX : event.deltaY;
+    const unit = event.deltaMode === 1 ? 40 : event.deltaMode === 2 ? 800 : 1;
+    const d = (Math.abs(event.deltaX) > Math.abs(event.deltaY) ? event.deltaX : event.deltaY) * unit;
     clearTimeout(outReset);
-    outReset = setTimeout(() => (outAcc = 0), 200);
-    if (now - outLast < 380) return;
-    if (outAcc > 50) {
-      outAcc = 0;
-      outLast = now;
-      act('nextText');
-    } else if (outAcc < -50) {
-      outAcc = 0;
-      outLast = now;
-      act('previousText');
+    outReset = setTimeout(() => (outAcc = 0), OUT_IDLE);
+    if (outSwitching) {
+      // The next work is on its way: keep the intent and take it once the book is open.
+      outQueued += d;
+      return;
     }
+    outAcc += d;
+    outSettleNow();
   },
   { capture: true, passive: false }
 );
@@ -486,6 +522,14 @@ function apply(state) {
   likeBtn.setAttribute('aria-pressed', String(has && !!state.liked));
   likeBtn.title = '取消当前点赞（需确认）';
 
+  favBtn.hidden = !has || !state.canFavorite;
+  favBtn.disabled = has && !!state.favoriteDisabled;
+  favBtn.setAttribute('aria-pressed', String(has && !!state.collected));
+  const favLabel =
+    has && state.collected ? '取消当前收藏（右键选择收藏夹）' : '收藏当前作品（右键选择收藏夹）';
+  favBtn.title = favLabel;
+  favBtn.setAttribute('aria-label', favLabel);
+
   commentsBtn.hidden = !has || !state.canComments;
   commentsBtn.setAttribute('aria-pressed', String(has && !!state.commentsOpen));
   commentsBtn.title = has && state.commentsOpen ? '关闭评论' : '查看评论';
@@ -525,41 +569,25 @@ window.addEventListener('message', (event) => {
   if (!data || typeof data !== 'object') return;
   if (data.type === 'mylike:chrome') {
     if (typeof data.workId === 'string' && data.workId) currentWorkId = data.workId;
-    chromeState = data.state || null;
-    apply(chromeState);
-    applyBookmarkButton();
-    syncFavBookmark();
+    apply(data.state || null);
+    dropLegacySoon();
   }
 });
 
 // —— button presses
-prevBtn.addEventListener('click', () => act('previousText'));
-nextBtn.addEventListener('click', () => act('nextText'));
+prevBtn.addEventListener('click', () => outRequest(-1));
+nextBtn.addEventListener('click', () => outRequest(1));
 playBtn.addEventListener('click', () => act('playPause'));
 likeBtn.addEventListener('click', () => act('unlike'));
-// Registered before Folio's own UI binds its click on the pill: the favorite
-// replaces Folio's page-bookmark toggle, and a right click picks a folder.
-if (bookmarkBtn) {
-  bookmarkBtn.addEventListener(
-    'click',
-    (event) => {
-      event.stopImmediatePropagation();
-      if (bookmarkBtn.disabled) return;
-      act('favorite');
-    },
-    true
-  );
-  bookmarkBtn.addEventListener(
-    'contextmenu',
-    (event) => {
-      event.preventDefault();
-      event.stopImmediatePropagation();
-      if (bookmarkBtn.disabled) return;
-      act('favoriteFolders');
-    },
-    true
-  );
-}
+favBtn.addEventListener('click', () => {
+  if (favBtn.disabled) return;
+  act('favorite');
+});
+favBtn.addEventListener('contextmenu', (event) => {
+  event.preventDefault();
+  if (favBtn.disabled) return;
+  act('favoriteFolders');
+});
 commentsBtn.addEventListener('click', () => act('comments'));
 muteBtn.addEventListener('click', () => act('musicMute'));
 volRange.addEventListener('input', () => {

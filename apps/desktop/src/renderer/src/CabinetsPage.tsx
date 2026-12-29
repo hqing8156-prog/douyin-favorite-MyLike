@@ -3,7 +3,6 @@ import { createPortal } from 'react-dom'
 import { useVirtualizer } from '@tanstack/react-virtual'
 import {
   Archive,
-  BookOpen,
   CheckSquare,
   Cloud,
   CloudOff,
@@ -40,6 +39,7 @@ import { call, type Perform } from './api'
 import { AuthorName } from './AuthorName'
 import { ConfirmDialog } from './ConfirmDialog'
 import { CoverImage } from './CoverImage'
+import { TextBookCover } from './TextBookCover'
 import { FavoriteFolderRow, FavoriteFolderSearchField } from './FavoriteFolderPicker'
 import { matchesFavoriteFolderSearch } from './favorite-folder-search'
 import { LibrarySearch } from './LibrarySearch'
@@ -131,7 +131,8 @@ export function CabinetsPage({
   drawerImport,
   cancelDrawerImport,
   retryDrawerImport,
-  dismissDrawerImport
+  dismissDrawerImport,
+  onOpenShelf
 }: {
   accountId: string | null
   folders: FavoriteFolder[]
@@ -167,6 +168,8 @@ export function CabinetsPage({
   retryDrawerImport?: (mixIds: string[]) => void
   /** Dismiss a finished batch import notice that is waiting for the user. */
   dismissDrawerImport?: () => void
+  /** Pressing the selected “文字” filter again opens Folio's 3D shelf, standing only this drawer's works. */
+  onOpenShelf?: (workIds?: string[], canAdd?: boolean) => void
 }) {
   const [drawers, setDrawers] = useState<FavoriteDrawer[]>([])
   const [loaded, setLoaded] = useState(false)
@@ -237,7 +240,6 @@ export function CabinetsPage({
     )
   }, [drawers, loaded])
 
-  const localLabel = (drawer: FavoriteDrawer) => (drawer.localBooks ? '文字作品' : '本地视频夹')
   const deleteDrawer = async (drawer: FavoriteDrawer) => {
     if (!accountId || busy) return
     const succeeded = await perform('删除抽屉', async () => {
@@ -248,9 +250,7 @@ export function CabinetsPage({
     if (selectedId === drawer.id) setSelectedId(null)
     notice(
       drawer.localMedia
-        ? drawer.localBooks
-          ? `已移除文字作品抽屉“${drawer.title}”；保存在本地的正文已清除。`
-          : `已移除本地视频夹“${drawer.title}”；磁盘上的原始文件保留。`
+        ? `已移除本地视频夹“${drawer.title}”；磁盘上的原始文件保留。`
         : `已删除抽屉“${drawer.title}”；收藏夹和作品仍保留。`
     )
   }
@@ -352,6 +352,7 @@ export function CabinetsPage({
           dismissPlayback={dismissPlayback}
           copyAuthor={copyAuthor}
           openAuthor={openAuthor}
+          onOpenShelf={onOpenShelf}
           onError={onError}
           drawerImport={drawerImport}
           onUpdateCollection={updateCollection}
@@ -425,7 +426,16 @@ export function CabinetsPage({
                           <CoverImage
                             url={drawer.coverUrl}
                             size={36}
-                            fallback={<Archive size={40} strokeWidth={1.25} />}
+                            fallback={
+                              drawer.textCover ? (
+                                <TextBookCover
+                                  title={drawer.textCover.title}
+                                  author={drawer.textCover.author}
+                                />
+                              ) : (
+                                <Archive size={40} strokeWidth={1.25} />
+                              )
+                            }
                           />
                         </span>
                         <h3>{drawer.title}</h3>
@@ -502,13 +512,8 @@ export function CabinetsPage({
           <p>
             {deleting.localMedia ? (
               <>
-                将从收藏柜移除{localLabel(deleting)}“{deleting.title}”及其中记录的 {deleting.totalCount}{' '}
-                条本地内容。
-                <strong>
-                  {deleting.localBooks
-                    ? '保存在本地的正文会一并清除，抖音上的原作品不受影响。'
-                    : '不会删除磁盘上的原始文件。'}
-                </strong>
+                将从收藏柜移除本地视频夹“{deleting.title}”及其中记录的 {deleting.totalCount} 条本地内容。
+                <strong>不会删除磁盘上的原始文件。</strong>
               </>
             ) : (
               <>
@@ -665,7 +670,8 @@ function DrawerDetail({
   onError,
   drawerImport,
   onUpdateCollection,
-  onUpdateLocal
+  onUpdateLocal,
+  onOpenShelf
 }: {
   accountId: string
   drawer: FavoriteDrawer
@@ -697,6 +703,7 @@ function DrawerDetail({
   drawerImport?: DrawerImportProgress | null
   onUpdateCollection: (drawer: FavoriteDrawer) => void | Promise<void>
   onUpdateLocal: (drawer: FavoriteDrawer) => void | Promise<void>
+  onOpenShelf?: (workIds?: string[], canAdd?: boolean) => void
 }) {
   const [view, setView] = useState<DrawerView>('own')
   const [picked, setPicked] = useState<string[]>([])
@@ -720,6 +727,7 @@ function DrawerDetail({
               title: drawer.title,
               localCount: ownLocalCount,
               coverUrl: drawer.ownCoverUrl ?? ownFolder?.coverUrl ?? null,
+              textCover: drawer.textCover ?? null,
               own: true
             }
           ]
@@ -729,6 +737,7 @@ function DrawerDetail({
         title: child.title,
         localCount: child.localCount,
         coverUrl: child.coverUrl ?? null,
+        textCover: child.textCover ?? null,
         own: false
       }))
     ]
@@ -811,11 +820,7 @@ function DrawerDetail({
           removed += result.removed
         }
         clear()
-        notice(
-          drawer.localBooks
-            ? `已移出 ${removed} 条文字作品；保存在本地的正文已清除。`
-            : `已从本地视频夹移出 ${removed} 条作品；磁盘上的原始文件保留。`
-        )
+        notice(`已从本地视频夹移出 ${removed} 条作品；磁盘上的原始文件保留。`)
       })
       return
     }
@@ -966,7 +971,7 @@ function DrawerDetail({
                 {updatingDrawer ? '更新中…' : '更新合集'}
               </button>
             )}
-            {view !== 'merged' && drawer.localMedia && !drawer.localBooks && (
+            {view !== 'merged' && drawer.localMedia && (
               <button
                 type="button"
                 disabled={importActive}
@@ -1006,7 +1011,13 @@ function DrawerDetail({
                 <CoverImage
                   url={child.coverUrl}
                   size={36}
-                  fallback={<Folder size={36} className="drawer-folder-icon" aria-hidden="true" />}
+                  fallback={
+                    child.textCover ? (
+                      <TextBookCover title={child.textCover.title} author={child.textCover.author} />
+                    ) : (
+                      <Folder size={36} className="drawer-folder-icon" aria-hidden="true" />
+                    )
+                  }
                 />
               </span>
               <span className="drawer-folder-name">{child.title}</span>
@@ -1031,7 +1042,13 @@ function DrawerDetail({
                   <CoverImage
                     url={member.coverUrl}
                     size={36}
-                    fallback={<Folder size={36} className="drawer-folder-icon" aria-hidden="true" />}
+                    fallback={
+                      member.textCover ? (
+                        <TextBookCover title={member.textCover.title} author={member.textCover.author} />
+                      ) : (
+                        <Folder size={36} className="drawer-folder-icon" aria-hidden="true" />
+                      )
+                    }
                   />
                 </span>
                 <span className="drawer-folder-name">{member.title}</span>
@@ -1081,6 +1098,7 @@ function DrawerDetail({
           onDownloadFilter={undefined}
           copyAuthor={copyAuthor}
           openAuthor={openAuthor}
+          onOpenShelf={onOpenShelf}
         />
       ) : (view === 'intersect' || view === 'union') && !readyIntersect ? (
         <>
@@ -1143,7 +1161,6 @@ function DrawerDetail({
           drawerTitle={drawer.title}
           importedContent={drawer.source?.kind === 'mix' || !!drawer.importedContent}
           localMedia={!!drawer.localMedia}
-          localBooks={!!drawer.localBooks}
           canMoveToFolder={drawer.localMedia ? false : canMoveToFolder}
           onExportSelected={drawer.localMedia ? undefined : onExportSelected}
           onRemoveSelected={removeSelected}
@@ -1153,6 +1170,7 @@ function DrawerDetail({
           downloadDisabled={downloadDisabled}
           copyAuthor={copyAuthor}
           openAuthor={openAuthor}
+          onOpenShelf={onOpenShelf}
         />
       )}
     </div>
@@ -1176,7 +1194,6 @@ function DrawerWorkGrid({
   drawerTitle,
   importedContent,
   localMedia,
-  localBooks = false,
   canMoveToFolder,
   onExportSelected,
   onRemoveSelected,
@@ -1189,7 +1206,8 @@ function DrawerWorkGrid({
   copyAuthor,
   openAuthor,
   emptyTitle,
-  emptyText
+  emptyText,
+  onOpenShelf
 }: {
   accountId: string
   revision: number
@@ -1217,8 +1235,6 @@ function DrawerWorkGrid({
   importedContent?: boolean
   /** Local-media drawers hide cloud-only actions and text filtering. */
   localMedia: boolean
-  /** Local-media drawer holding text works imported from links. */
-  localBooks?: boolean
   canMoveToFolder: boolean
   onExportSelected?: (ids: string[]) => void
   onRemoveSelected: (workIds: string[], clear: () => void) => void
@@ -1237,6 +1253,8 @@ function DrawerWorkGrid({
   openAuthor: OpenAuthor
   emptyTitle: string
   emptyText: string
+  /** Pressing the selected “文字” filter again opens Folio's shelf with this drawer's works. */
+  onOpenShelf?: (workIds?: string[], canAdd?: boolean) => void
 }) {
   const library = useLibrary(accountId, true, revision, onError, origin)
   const setLibrarySearch = library.setSearch
@@ -1292,17 +1310,28 @@ function DrawerWorkGrid({
       )}
       <div className="filter-bar cabinet-filter-bar">
         <div className="segmented">
-          {(localMedia && localBooks
-            ? (['all', 'text'] as const)
-            : (['all', 'video', 'gallery', 'text'] as const)
-          ).map((value) => {
+          {(['all', 'video', 'gallery', 'text'] as const).map((value) => {
             const selected = library.type === value
             return (
               <button
                 key={value}
                 aria-pressed={selected}
                 className={selected ? 'selected' : ''}
-                onClick={() => library.setType(value)}
+                title={value === 'text' && selected && onOpenShelf ? '再点一次展开书架' : undefined}
+                onClick={() => {
+                  if (value === 'text' && selected && onOpenShelf) {
+                    // The shelf stands only the works of this drawer (the list's current scope).
+                    const open = onOpenShelf
+                    void call(
+                      window.mylike.invoke('matchingIds', { ...library.filter, mediaType: 'text' })
+                    ).then(
+                      // A local-media drawer (“本地视频夹”) keeps Folio's own Add-books button.
+                      (ids) => open(ids, localMedia),
+                      (error) =>
+                        onError(error instanceof Error ? error.message : '无法展开文字书架。')
+                    )
+                  } else library.setType(value)
+                }}
               >
                 {value === 'all'
                   ? '全部内容'
@@ -1523,7 +1552,15 @@ function DrawerWorkGrid({
                           title={work.title}
                         >
                           <div className="cover">
-                            <CoverImage url={work.coverUrl} size={36} fallback={null} />
+                            <CoverImage
+                              url={work.coverUrl}
+                              size={36}
+                              fallback={
+                                work.mediaType === 'text' ? (
+                                  <TextBookCover title={work.title} author={work.author} />
+                                ) : null
+                              }
+                            />
                             <span className="type-badge">
                               {work.mediaType === 'text' ? (
                                 <FileText size={12} />
@@ -1628,7 +1665,7 @@ function DrawerCreateDialog({
     () => folders.filter((folder) => !drawerIds.has(folder.id) && !childIds.has(folder.id)),
     [folders, drawerIds, childIds]
   )
-  const [mode, setMode] = useState<'existing' | 'local' | 'link' | 'localImport' | 'textImport'>(
+  const [mode, setMode] = useState<'existing' | 'local' | 'link' | 'localImport'>(
     eligible.length ? 'existing' : 'local'
   )
   const [folderId, setFolderId] = useState('')
@@ -1636,7 +1673,6 @@ function DrawerCreateDialog({
   const [searchOpen, setSearchOpen] = useState(false)
   const [title, setTitle] = useState('')
   const [localImportTitle, setLocalImportTitle] = useState('')
-  const [bookLink, setBookLink] = useState('')
   const [link, setLink] = useState('')
   const [linkTitle, setLinkTitle] = useState('')
   // The import run this dialog started; the dialog closes after its first page
@@ -1800,29 +1836,6 @@ function DrawerCreateDialog({
       void importLocalFolders()
       return
     }
-    if (mode === 'textImport') {
-      const value = bookLink.trim()
-      if (!value) {
-        setLinkError('请粘贴抖音文字作品链接。')
-        return
-      }
-      setLinkError('')
-      const imported = { title: '', drawer: '', added: false }
-      const succeeded = await perform('导入文字作品', async () => {
-        const result = await call(window.mylike.invoke('importTextWork', { accountId, link: value }))
-        imported.title = result.work.title || '未命名作品'
-        imported.drawer = result.drawer.title
-        imported.added = result.added
-      })
-      if (!succeeded) return
-      notice(
-        imported.added
-          ? `已导入文字作品《${imported.title}》，保存在抽屉“${imported.drawer}”。`
-          : `文字作品《${imported.title}》已在抽屉“${imported.drawer}”，已更新正文。`
-      )
-      close()
-      return
-    }
     if (mode === 'link') {
       const value = linkValue
       if (pendingImportId) return
@@ -1963,18 +1976,6 @@ function DrawerCreateDialog({
           >
             <FolderInput size={13} aria-hidden="true" />
             导入本地视频夹
-          </button>
-          <button
-            type="button"
-            role="radio"
-            className="drawer-source-tab-icon"
-            aria-checked={mode === 'textImport'}
-            aria-pressed={mode === 'textImport'}
-            disabled={busy}
-            onClick={() => setMode('textImport')}
-          >
-            <BookOpen size={13} aria-hidden="true" />
-            导入文字作品
           </button>
         </div>
         {mode === 'link' ? (
@@ -2202,25 +2203,6 @@ function DrawerCreateDialog({
               点击右侧文件夹图标选择本地视频夹（可多选）：每个文件夹生成一个抽屉，二级文件夹作为子收藏夹，图片按图集分组，视频直接在本机播放；PDF、EPUB、TXT、Markdown、XML 等文件会导入为文字作品，用双页书阅读。填写名称时用于第一个文件夹，其余使用原文件夹名称。
             </p>
           </>
-        ) : mode === 'textImport' ? (
-          <>
-            <label className="drawer-field-label" htmlFor="drawer-import-book-link">
-              文字作品链接
-            </label>
-            <input
-              id="drawer-import-book-link"
-              aria-label="抖音文字作品链接"
-              placeholder="粘贴抖音文字作品链接或分享文本"
-              maxLength={2000}
-              value={bookLink}
-              disabled={busy}
-              autoFocus
-              onChange={(event) => setBookLink(event.target.value)}
-            />
-            <p className="drawer-dialog-note">
-              读取链接里文字作品的正文并保存在本地，用双页书视图阅读；导入的作品统一放在“文字作品”抽屉中，保存后不再依赖抖音链接。
-            </p>
-          </>
         ) : (
           <>
             <label className="drawer-field-label" htmlFor="drawer-local-title">
@@ -2262,9 +2244,7 @@ function DrawerCreateDialog({
                     (looksLikeDouyinLink(linkValue) && (!pickMatches || mixPick?.status === 'loading'))
                   : mode === 'local'
                     ? !title.trim()
-                    : mode === 'textImport'
-                      ? !bookLink.trim()
-                      : false)
+                    : false)
             }
           >
             {pendingImportId
@@ -2277,9 +2257,7 @@ function DrawerCreateDialog({
                     : '导入合集'
                   : mode === 'localImport'
                     ? '选择本地视频夹'
-                    : mode === 'textImport'
-                      ? '导入文字作品'
-                      : '创建抽屉'}
+                    : '创建抽屉'}
           </button>
         </div>
       </form>
@@ -2417,7 +2395,15 @@ function DrawerManageDialog({
             {drawer.children.map((child) => (
               <div className="favorite-folder-row local-folder-row" key={child.id}>
                 <span className="favorite-folder-cover">
-                  <CoverImage url={child.coverUrl} size={20} />
+                  <CoverImage
+                    url={child.coverUrl}
+                    size={20}
+                    fallback={
+                      child.textCover ? (
+                        <TextBookCover title={child.textCover.title} author={child.textCover.author} />
+                      ) : undefined
+                    }
+                  />
                 </span>
                 <span className="favorite-folder-name" title={child.title}>
                   <span>{child.title}</span>

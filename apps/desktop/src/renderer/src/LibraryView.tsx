@@ -31,6 +31,7 @@ import { Select } from './Select'
 import { VideoDurationFilter } from './VideoDurationFilter'
 import { AuthorName } from './AuthorName'
 import { CoverImage } from './CoverImage'
+import { TextBookCover } from './TextBookCover'
 
 const sortOptions = [
   { value: 'published', text: '按发布时间' },
@@ -121,6 +122,8 @@ type Props = {
     accountId: string | null,
     authorUrl?: string | null
   ) => void
+  /** Pressing the already selected “文字” again: show Folio's 3D shelf instead. */
+  onOpenShelf?: () => void
   playRange: (mode: QueueMode) => void
   resume: QueueState | null
   continuePlayback: () => void
@@ -147,6 +150,7 @@ export function LibraryView({
   addToFavorites,
   copyAuthor,
   openAuthor,
+  onOpenShelf,
   playRange,
   resume,
   continuePlayback,
@@ -279,7 +283,11 @@ export function LibraryView({
                 key={value}
                 aria-pressed={selected}
                 className={selected ? 'selected' : ''}
-                onClick={() => setType(value)}
+                title={value === 'text' && selected && onOpenShelf ? '再点一次展开书架' : undefined}
+                onClick={() => {
+                  if (value === 'text' && selected && onOpenShelf) onOpenShelf()
+                  else setType(value)
+                }}
               >
                 {['全部内容', '视频', '图集', '文字'][i]}
               </button>
@@ -533,7 +541,15 @@ export function LibraryView({
                         title={work.title}
                       >
                         <div className="cover">
-                          <CoverImage url={work.coverUrl} size={36} fallback={null} />
+                          <CoverImage
+                            url={work.coverUrl}
+                            size={36}
+                            fallback={
+                              work.mediaType === 'text' ? (
+                                <TextBookCover title={work.title} author={work.author} />
+                              ) : null
+                            }
+                          />
                           <span className="type-badge">
                             {work.mediaType === 'text' ? (
                               <FileText size={12} />

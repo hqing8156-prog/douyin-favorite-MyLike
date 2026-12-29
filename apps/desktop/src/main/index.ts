@@ -27,6 +27,7 @@ import {
   BEFORE_QUIT,
   DOWNLOAD_PROGRESS,
   DRAWER_IMPORT_PROGRESS,
+  FOLIO_PROGRESS,
   QUIT_READY,
   SENSE_VOICE_PROGRESS,
   TOP_CONTROLS_VISIBILITY,
@@ -38,6 +39,7 @@ import type { DownloadProgress } from '../shared/download'
 import type { TranscriptionProgress } from '../shared/transcription'
 import type {
   DrawerImportProgress,
+  FolioDownloadProgress,
   SenseVoiceDownloadProgress,
   UpdateDownloadProgress
 } from '../shared/contracts'
@@ -57,6 +59,7 @@ import {
   resolveCoverCacheDir
 } from './cover-cache'
 import { MIN_WINDOW_HEIGHT, MIN_WINDOW_WIDTH, restoreWindowState } from './window-state'
+import { inspectFolioResources, resolveFolioDirectory } from './folio-resources'
 import { cleanupOldPortableExecutables } from './update-install'
 import { MediaCache, serveFileRange } from './media-cache'
 import { version } from '../../package.json'
@@ -65,7 +68,10 @@ import { version } from '../../package.json'
 // (the article cover and body pictures, sent with Access-Control-Allow-Origin)
 // through fetch / a CORS image, to typeset them into the book.
 protocol.registerSchemesAsPrivileged([
-  { scheme: 'mylike', privileges: { standard: true, secure: true, supportFetchAPI: true, corsEnabled: true, stream: true } }
+  {
+    scheme: 'mylike',
+    privileges: { standard: true, secure: true, supportFetchAPI: true, corsEnabled: true, stream: true }
+  }
 ])
 // DComp can retain a stale video presentation rectangle after clean-mode
 // relayout on Windows; resizing the native window clears it. Use Chromium's
@@ -197,6 +203,22 @@ async function bootstrap(): Promise<void> {
     const current = await db.call('appPreferences', {})
     coverDirectoryCache = resolveCoverCacheDir(current.coverCachePath, app.getPath('userData'))
     return coverDirectoryCache
+  }
+  // Folio reader files: the downloaded copy in the configured (or userData)
+  // directory wins; development builds and tests fall back to the copy shipped
+  // in out/renderer, which packaged builds leave out.
+  let folioServeRoot: string | null | undefined
+  const folioRoot = async (): Promise<string | null> => {
+    if (folioServeRoot !== undefined) return folioServeRoot
+    const current = await db.call('appPreferences', {})
+    const directory = resolveFolioDirectory(current.folioPath, app.getPath('userData'))
+    const { installed } = await inspectFolioResources(directory)
+    if (installed) folioServeRoot = directory
+    else {
+      const bundled = resolve(root, 'folio')
+      folioServeRoot = existsSync(join(bundled, 'index.html')) ? bundled : null
+    }
+    return folioServeRoot
   }
   /** The refresh task skips works whose image is already on disk. */
   const cachedCover = async (remote: string): Promise<boolean> => {
@@ -1127,10 +1149,17 @@ async function bootstrap(): Promise<void> {
         return await localMediaResponse(url, request.headers)
       }
       if (url.hostname !== 'ui') return new Response('Not found', { status: 404 })
-      const file = resolve(
-        root,
-        '.' + decodeURIComponent(url.pathname === '/' ? '/index.html' : url.pathname)
-      )
+      const pathname = decodeURIComponent(url.pathname === '/' ? '/index.html' : url.pathname)
+      if (pathname === '/folio' || pathname.startsWith('/folio/')) {
+        const base = await folioRoot()
+        if (!base) return new Response('Not found', { status: 404 })
+        const relative = pathname.slice('/folio'.length) || '/'
+        const file = resolve(base, '.' + (relative === '/' ? '/index.html' : relative))
+        if (!file.startsWith(base + sep)) return new Response('Forbidden', { status: 403 })
+        if (!existsSync(file)) return new Response('Not found', { status: 404 })
+        return net.fetch(pathToFileURL(file).toString())
+      }
+      const file = resolve(root, '.' + pathname)
       if (!file.startsWith(root + sep)) return new Response('Forbidden', { status: 403 })
       return net.fetch(pathToFileURL(file).toString())
     } catch {
@@ -1259,7 +1288,17 @@ async function bootstrap(): Promise<void> {
     mediaCache,
     (progress: DrawerImportProgress) => {
       if (!quitting && !win.isDestroyed()) win.webContents.send(DRAWER_IMPORT_PROGRESS, progress)
-    }
+    },
+    (progress: FolioDownloadProgress) => {
+      if (progress.state === 'done' || progress.state === 'failed') folioServeRoot = undefined
+      if (!quitting && !win.isDestroyed()) win.webContents.send(FOLIO_PROGRESS, progress)
+    },
+    // Development with the Vite server serves public/folio directly; built and
+    // unpackaged e2e runs serve the copy electron-vite copied to out/renderer.
+    // Packaged installers ship no reader files and download them on demand.
+    () =>
+      (!app.isPackaged && !!process.env.ELECTRON_RENDERER_URL) ||
+      existsSync(join(root, 'folio', 'index.html'))
   )
   const sendDownloadProgress = (progress: DownloadProgress) => {
     if (!quitting && !win.isDestroyed()) win.webContents.send(DOWNLOAD_PROGRESS, progress)
@@ -1332,9 +1371,12 @@ async function bootstrap(): Promise<void> {
         return { ok: true, data: null }
       }
       const result = await service!.execute(command as Command, parsed.data)
-      // Saving preferences may move the cover cache; drop the cached path so the
-      // next cover request resolves the new directory.
-      if (command === 'appPreferences') coverDirectoryCache = null
+      // Saving preferences may move the cover cache or the Folio resources; drop
+      // the cached paths so the next request resolves the new directories.
+      if (command === 'appPreferences') {
+        coverDirectoryCache = null
+        folioServeRoot = undefined
+      }
       return { ok: true, data: result }
     } catch (error) {
       return { ok: false, error: publicError(error) }

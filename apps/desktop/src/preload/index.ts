@@ -5,6 +5,7 @@ import {
   BEFORE_QUIT,
   DOWNLOAD_PROGRESS,
   DRAWER_IMPORT_PROGRESS,
+  FOLIO_PROGRESS,
   QUIT_READY,
   SENSE_VOICE_PROGRESS,
   TOP_CONTROLS_VISIBILITY,
@@ -15,6 +16,7 @@ import {
 import type {
   DesktopAPI,
   DrawerImportProgress,
+  FolioDownloadProgress,
   SenseVoiceDownloadProgress,
   TopControlsVisibility,
   UpdateDownloadProgress
@@ -76,6 +78,12 @@ const api: DesktopAPI = {
       callback(progress)
     ipcRenderer.on(SENSE_VOICE_PROGRESS, listener)
     return () => ipcRenderer.removeListener(SENSE_VOICE_PROGRESS, listener)
+  },
+  onFolioProgress(callback) {
+    const listener = (_event: Electron.IpcRendererEvent, progress: FolioDownloadProgress) =>
+      callback(progress)
+    ipcRenderer.on(FOLIO_PROGRESS, listener)
+    return () => ipcRenderer.removeListener(FOLIO_PROGRESS, listener)
   },
   onBeforeQuit(callback) {
     closingCallbacks.add(callback)

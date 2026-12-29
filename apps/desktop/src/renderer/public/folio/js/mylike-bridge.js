@@ -13,6 +13,10 @@
 //   { type: 'mylike:opened', workId, id, pages, reused }  the book is in the reader
 //   { type: 'mylike:back' }  Folio's Back button / Escape was pressed
 //   { type: 'mylike:error', workId, message }
+// The list's “文字” pressed again shows Folio's own 3D shelf in the same warm frame:
+//   host → here: { type: 'mylike:shelf' }  put the open book back and stand the shelf
+//   here → host: { type: 'mylike:openWork', workId }  a book picked on the shelf or its list
+//   here → host: { type: 'mylike:shelf-shown', count }  the shelf is up (count 0: empty)
 //
 // `workId` is the MyLike work id, so the host can ignore messages that belong
 // to a work it has already navigated away from.
@@ -280,7 +284,7 @@ function waitForReader(app, id, timeoutMs = 60000) {
   return new Promise((resolve) => {
     const started = Date.now()
     const check = () => {
-      if (nextBook) return resolve(false) // superseded by a newer open request
+      if (nextBook || shelfOpen) return resolve(false) // superseded by a newer open request or the shelf
       const r = app.reader
       if (r.isOpen && r.phase === 'reading' && r.meta.id === id) return resolve(true)
       if (Date.now() - started > timeoutMs) return resolve(false)
@@ -576,13 +580,13 @@ async function openTextWork(book) {
     } catch (error) {
       console.error('[mylike-bridge] could not re-set the book', error)
     }
-    if (nextBook) return
-    // Every open plays Folio's own opening animation: a book still on the
-    // reader is closed back onto the shelf first, then this one is taken down
-    // and its cover swings open.
+    if (nextBook || shelfOpen) return
+    // The new book unfolds at once: whatever book was on the reader is put
+    // away without a closing animation and this one swings open straight from
+    // the front of the shelf.
     app.openTextBook(existing.id)
     const opened = await waitForReader(app, existing.id)
-    if (nextBook) return
+    if (nextBook || shelfOpen) return
     if (!opened) throw new Error('Folio 未能打开阅读视图。')
     if (existing.text) warmAuthorPage(app)
     await keepOnlyBook(app, store, prefix, existing.id)
@@ -599,10 +603,10 @@ async function openTextWork(book) {
       console.error('[mylike-bridge] could not set the new body into the old book', error)
     }
     if (mended) {
-      if (nextBook) return
+      if (nextBook || shelfOpen) return
       app.openTextBook(existing.id)
       const opened = await waitForReader(app, existing.id)
-      if (nextBook) return
+      if (nextBook || shelfOpen) return
       if (!opened) throw new Error('Folio 未能打开阅读视图。')
       warmAuthorPage(app)
       await keepOnlyBook(app, store, prefix, existing.id)
@@ -650,13 +654,13 @@ async function openTextWork(book) {
   await store.putBook(meta).catch(() => {})
   await ensureCover(app, meta, bookCover)
   await syncMetas(app, store)
-  if (nextBook) return
+  if (nextBook || shelfOpen) return
   post({ type: 'mylike:importing', workId: book.id, id: meta.id, pages: meta.pages })
   // Stand only this book on the embedded shelf and open it with Folio's own
   // lift-and-cover animation.
   app.openTextBook(meta.id)
   const opened = await waitForReader(app, meta.id)
-  if (nextBook) return
+  if (nextBook || shelfOpen) return
   if (!opened) throw new Error('Folio 未能打开阅读视图。')
   if (meta.text) warmAuthorPage(app)
   await keepOnlyBook(app, store, prefix, meta.id)
@@ -758,10 +762,84 @@ watchAuthor()
 // and let a superseded open stop as soon as it notices.
 let nextBook = null
 let opening = null
+// The host's list is showing Folio's 3D shelf (the “文字” filter pressed again):
+// an open still being prepared must not swing its book over the shelf.
+let shelfOpen = false
+
+/**
+ * Show Folio's own 3D shelf in the warm frame: the library index is read again
+ * (every text work imported so far stands on the shelf), any book left open in
+ * the parked reader is put back without a closing animation, and the shelf is
+ * arranged as Folio's original does. A drawer's shelf passes its work ids as
+ * `ids`: only the books of that drawer are stood on the shelf. The host's own
+ * bar carries “返回列表”.
+ */
+async function showShelf(ids, canAdd) {
+  shelfOpen = true
+  nextBook = null
+  // 本地视频夹的书架保留 Folio 的“添加书籍”；其余书架精简掉它（mylike-chrome.js 的样式）。
+  if (canAdd) document.body.dataset.shelfAdd = '1'
+  else delete document.body.dataset.shelfAdd
+  const app = await whenReady()
+  const store = await import('./store.js')
+  await syncMetas(app, store).catch(() => {})
+  if (!shelfOpen) return
+  app.pending = null
+  if (app.ui && typeof app.ui.closePopovers === 'function') app.ui.closePopovers()
+  if (app.ui && typeof app.ui.closePanel === 'function') app.ui.closePanel()
+  if (app.reader.isOpen) app.reader.close(true)
+  // An instant close skips setReading(false) (that path belongs to the closing
+  // animation); the body must still go back to Folio's shelf mode.
+  if (app.ui && typeof app.ui.setReading === 'function') app.ui.setReading(false)
+  if (typeof app.setShelfScope === 'function') app.setShelfScope(Array.isArray(ids) ? ids : null)
+  app.arrange()
+  app.invalidate && app.invalidate()
+  post({ type: 'mylike:shelf-shown', count: app.shelf.entries.length })
+}
+
+/**
+ * The iframe stays alive (parked, out of sight) with the last book still open
+ * in the reader, so a request for another work would keep that old book's pages
+ * on screen while the new one is found, imported or fetched. Shut the book on
+ * screen at once — Folio's instant close shows the shelf with no closing
+ * animation — so the previous work's text never shows under the new work. The
+ * work already on screen is left alone (its body may be arriving late).
+ */
+function dismissOtherBook(book) {
+  const app = window.folio
+  const reader = app && app.reader
+  if (!reader || !reader.isOpen) return
+  const source = reader.meta && reader.meta.source
+  if (typeof source === 'string' && source.startsWith(`mylike:${book.id}:`)) return
+  app.pending = null
+  reader.close(true)
+}
+
+/**
+ * MyLike closed the text work (Back to the home page, or another kind of work
+ * opened): the book goes back on the shelf in the background at once, with no
+ * closing animation, and an open still being prepared stops. The next work then
+ * opens straight onto its own pages, with nothing of the closed one left.
+ */
+function parkBook() {
+  shelfOpen = true
+  nextBook = null
+  const app = window.folio
+  const reader = app && app.reader
+  if (app) app.pending = null
+  if (!reader || !reader.isOpen) return
+  reader.close(true)
+}
 
 function requestOpen(book) {
   if (!book || typeof book.id !== 'string') return
   if (!fileSourceOf(book) && typeof book.markdown !== 'string') return
+  shelfOpen = false
+  // Leaving a drawer's narrowed shelf for a book: the whole library stands again
+  // so any work can be opened (and the reader's next book can come from anywhere).
+  const app = window.folio
+  if (app && typeof app.setShelfScope === 'function') app.setShelfScope(null)
+  dismissOtherBook(book)
   nextBook = book
   if (opening) return
   opening = (async () => {
@@ -789,6 +867,10 @@ window.addEventListener('message', (event) => {
   if (!data || typeof data !== 'object') return
   if (data.type === 'mylike:open') {
     requestOpen(data.book)
+  } else if (data.type === 'mylike:shelf') {
+    void showShelf(Array.isArray(data.ids) ? data.ids : null, !!data.canAdd)
+  } else if (data.type === 'mylike:park') {
+    parkBook()
   } else if (data.type === 'mylike:ping') {
     // The host iframe just loaded and may have missed the first handshake.
     post({ type: 'mylike:frame-ready' })

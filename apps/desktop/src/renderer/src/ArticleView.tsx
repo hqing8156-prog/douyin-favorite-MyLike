@@ -1,5 +1,7 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react'
-import { isLocalWorkId, type Media, type Work } from '../../shared/contracts'
+import { ChevronLeft, Download } from 'lucide-react'
+import { isLocalWorkId, type FolioDownloadProgress, type Media, type Work } from '../../shared/contracts'
+import { call } from './api'
 import { cachedCoverUrl } from './CoverImage'
 import type { FolioChromeAction, FolioChromeState } from './text-chrome'
 import './article.css'
@@ -35,10 +37,28 @@ type Props = {
   ) => void
   copyAuthor?: (author: string) => void
   onBack: () => void
+  /**
+   * Showing Folio's own 3D shelf over the whole window (no work open): the warm
+   * iframe stays visible, its book is put back and the shelf is shown.
+   */
+  shelf?: boolean
+  /** A drawer's shelf: only these works' books stand on it (null/omitted: the whole shelf). */
+  shelfIds?: string[] | null
+  /** A local-media drawer's shelf keeps Folio's own “Add books” button; other shelves drop it. */
+  shelfCanAdd?: boolean
+  /** The shelf's back button / Escape: leave the shelf for the list. */
+  onShelfBack?: () => void
   /** The text work's player state, mirrored into Folio's pills (double-page mode). */
   chrome?: FolioChromeState | null
   /** Button presses from Folio's pills: previous / next text work, music, like, favorite, comments. */
   onChromeAction?: (action: FolioChromeAction) => void
+  /**
+   * The app will use Folio's reader: double-page text works are on and the library
+   * has at least one text work. Only then does the parked iframe preload when the
+   * app is idle; in single-page mode or without text works it stays unmounted until
+   * it is really shown (a local text book, Folio's shelf).
+   */
+  preload?: boolean
 }
 
 /*
@@ -62,6 +82,13 @@ type Props = {
  * Folio's own Aa panel in the top bar.
  */
 const FOLIO_SRC = './folio/index.html'
+/**
+ * How long a Folio reader the user has left stays loaded before its iframe is
+ * unloaded. The hidden 3D scene (textures, render targets, shaders) sits in the
+ * GPU process the whole time; unloading gives that memory back and the next
+ * text work loads it again on demand.
+ */
+const FOLIO_IDLE_UNLOAD_MS = 30_000
 
 type BridgeMessage =
   | { type: 'mylike:frame-ready' }
@@ -79,6 +106,8 @@ type BridgeMessage =
   | { type: 'mylike:error'; workId?: string; message: string }
   /** Folio's own book list (the shelf panel): open that work through the app instead of locally. */
   | { type: 'mylike:openWork'; workId: string }
+  /** The shelf is standing: how many books are on it (0: show the empty notice). */
+  | { type: 'mylike:shelf-shown'; count: number }
 
 type BookSource = { url: string; name: string; fingerprint: string }
 type Book = {
@@ -103,11 +132,16 @@ export function ArticleView({
   openAuthor,
   copyAuthor,
   onBack,
+  shelf = false,
+  shelfIds = null,
+  shelfCanAdd = false,
+  onShelfBack,
   chrome,
-  onChromeAction
+  onChromeAction,
+  preload = false
 }: Props) {
   const active = !!work || !!failure
-  const visible = active
+  const visible = active || shelf
   const cover = work?.coverUrl ? cachedCoverUrl(work.coverUrl) : ''
   const published = work && work.publishedAt > 0 ? new Date(work.publishedAt * 1000) : null
   const date =
@@ -119,9 +153,7 @@ export function ArticleView({
       ? { url: textBook.url, name: textBook.name, fingerprint: textBook.fingerprint }
       : null
   const sourceKey = source ? `${source.url}\u0000${source.name}\u0000${source.fingerprint}` : ''
-  const bookKey = work
-    ? `${work.id}\u0000${caption}\u0000${cover}\u0000${date}\u0000${sourceKey}`
-    : ''
+  const bookKey = work ? `${work.id}\u0000${caption}\u0000${cover}\u0000${date}\u0000${sourceKey}` : ''
   const bookRef = useRef<Book | null>(null)
   bookRef.current = work
     ? {
@@ -140,6 +172,18 @@ export function ArticleView({
   authorApiRef.current = { accountId: accountId ?? null, openAuthor, copyAuthor }
   const onBackRef = useRef(onBack)
   onBackRef.current = onBack
+  // Folio's own 3D shelf shown over the window (list's “文字” pressed again):
+  // the warm iframe becomes visible and Folio puts its book back on the shelf.
+  const shelfRef = useRef(shelf)
+  shelfRef.current = shelf
+  const shelfIdsRef = useRef(shelfIds)
+  shelfIdsRef.current = shelfIds
+  const shelfCanAddRef = useRef(shelfCanAdd)
+  shelfCanAddRef.current = shelfCanAdd
+  const onShelfBackRef = useRef(onShelfBack)
+  onShelfBackRef.current = onShelfBack
+  const shelfSent = useRef(false)
+  const [shelfCount, setShelfCount] = useState<number | null>(null)
   // The chrome state the player reports for this work: mirrored into Folio's pills.
   const chromeRef = useRef<FolioChromeState | null>(chrome ?? null)
   chromeRef.current = chrome ?? null
@@ -158,10 +202,55 @@ export function ArticleView({
   const [warm, setWarm] = useState(false)
   const [status, setStatus] = useState<'loading' | 'opened' | 'error'>('loading')
   const [error, setError] = useState('')
+  // The Folio reader files are downloaded on demand (installed folder under
+  // userData, or a custom directory). Only development builds ship a bundled
+  // copy; when neither exists the frame would load a 404 page, so the reader
+  // offers the download instead of mounting it.
+  const [folioState, setFolioState] = useState<'checking' | 'ready' | 'missing'>('checking')
+  const [folioSize, setFolioSize] = useState(0)
+  const [folioProgress, setFolioProgress] = useState<FolioDownloadProgress | null>(null)
+  const [folioError, setFolioError] = useState('')
+  const refreshFolio = useCallback(async () => {
+    try {
+      const next = await call(window.mylike.invoke('folioResourcesStatus', {}))
+      setFolioSize(next.sizeBytes)
+      setFolioState(next.installed || next.bundled ? 'ready' : 'missing')
+    } catch {
+      // Without a status, let the frame itself report whatever goes wrong.
+      setFolioState('ready')
+    }
+  }, [])
+  useEffect(() => {
+    void refreshFolio()
+    return window.mylike.onFolioProgress((progress) => {
+      setFolioProgress(progress)
+      if (progress.state === 'done') {
+        setFolioError('')
+        void refreshFolio()
+      } else if (progress.state === 'failed') {
+        setFolioError(progress.message || 'Folio 阅读器资源下载失败。')
+      }
+    })
+  }, [refreshFolio])
+  const downloadFolio = () => {
+    setFolioError('')
+    void call(window.mylike.invoke('downloadFolioResources', {})).catch((reason) =>
+      setFolioError(reason instanceof Error ? reason.message : String(reason))
+    )
+  }
+  const folioDownloading = folioProgress?.state === 'downloading'
+  const folioPercent =
+    folioDownloading && folioProgress.totalBytes > 0
+      ? Math.min(100, Math.round((folioProgress.receivedBytes / folioProgress.totalBytes) * 100))
+      : null
 
   useEffect(() => {
     // Preload Folio once the app has settled, so the first text work opens
-    // straight away without competing with the startup screen for CPU.
+    // straight away without competing with the startup screen for CPU. Only
+    // when the app will actually use it: its 3D scene (WebGL, textures, compiled
+    // shaders) lives in the Chromium GPU process even while hidden, so single-
+    // page mode and a library without text works never create the frame up front.
+    if (!preload) return
     let cancelled = false
     const arm = () => {
       if (!cancelled) setWarm(true)
@@ -173,10 +262,42 @@ export function ArticleView({
       if (idle !== undefined) window.cancelIdleCallback?.(idle)
       if (timer !== undefined) window.clearTimeout(timer)
     }
-  }, [])
+  }, [preload])
   useEffect(() => {
     if (visible) setWarm(true)
   }, [visible])
+  // A reader that has been shown and then left is unloaded after a short while:
+  // its hidden Three.js scene keeps textures and render targets alive in the GPU
+  // process, and dropping the iframe returns that memory to the system. An idle
+  // preload that was never shown stays warm (otherwise the preload would be
+  // thrown away again before the first book opens).
+  const wasVisible = useRef(false)
+  if (visible) wasVisible.current = true
+  useEffect(() => {
+    if (visible || !warm || !wasVisible.current) return
+    const timer = window.setTimeout(() => {
+      // Bump frameKey so the next mount starts a fresh handshake: without it
+      // `sentKey` would still match the last book and `send()` would skip it.
+      setWarm(false)
+      setFrameKey((value) => value + 1)
+      setShelfCount(null)
+    }, FOLIO_IDLE_UNLOAD_MS)
+    return () => window.clearTimeout(timer)
+  }, [visible, warm])
+  // Closing the text work (Back to the home page, or another kind of work
+  // opening): Folio puts its book back in the background right away, rather
+  // than leaving it open for the next work's open to close.
+  const showingWork = useRef(false)
+  useEffect(() => {
+    if (active) {
+      showingWork.current = true
+      return
+    }
+    if (!showingWork.current) return
+    showingWork.current = false
+    const frame = frameRef.current?.contentWindow
+    if (frame && bridgeReady.current) frame.postMessage({ type: 'mylike:park' }, '*')
+  }, [active])
 
   const send = useCallback(() => {
     const book = bookRef.current
@@ -210,6 +331,21 @@ export function ArticleView({
     sendChrome()
   }, [chromeKey, bookKey, sendChrome])
 
+  const sendShelf = useCallback(() => {
+    const frame = frameRef.current?.contentWindow
+    if (!shelfRef.current || !frame || !bridgeReady.current || shelfSent.current) return
+    shelfSent.current = true
+    frame.postMessage({ type: 'mylike:shelf', ids: shelfIdsRef.current, canAdd: shelfCanAddRef.current }, '*')
+  }, [])
+  useEffect(() => {
+    if (!shelf) {
+      shelfSent.current = false
+      setShelfCount(null)
+      return
+    }
+    sendShelf()
+  }, [shelf, sendShelf])
+
   useEffect(() => {
     const onMessage = (event: MessageEvent) => {
       if (event.source !== frameRef.current?.contentWindow) return
@@ -222,15 +358,20 @@ export function ArticleView({
         bridgeReady.current = true
         send()
         sendChrome()
+        sendShelf()
       } else if (message.type === 'mylike:opened') {
         if (!forCurrent(message.workId)) return
         setStatus('opened')
-      } else if (message.type === 'mylike:back') onBackRef.current()
-      else if (message.type === 'mylike:openWork') {
+      } else if (message.type === 'mylike:back') {
+        if (shelfRef.current) onShelfBackRef.current?.()
+        else onBackRef.current()
+      } else if (message.type === 'mylike:openWork') {
         // Folio's book list clicked a work: the app switches to it, so a work
         // the platform no longer serves reports its error like any other open.
         if (typeof message.workId === 'string' && message.workId && message.workId !== current)
           onChromeActionRef.current?.({ action: 'openBook', workId: message.workId })
+      } else if (message.type === 'mylike:shelf-shown') {
+        if (typeof message.count === 'number') setShelfCount(message.count)
       } else if (message.type === 'mylike:author') {
         const w = workRef.current
         if (!w) return
@@ -260,7 +401,7 @@ export function ArticleView({
     }
     window.addEventListener('message', onMessage)
     return () => window.removeEventListener('message', onMessage)
-  }, [send, sendChrome])
+  }, [send, sendChrome, sendShelf])
 
   useLayoutEffect(() => {
     // A retried frame has not shaken hands with the bridge yet: wait for its
@@ -270,6 +411,7 @@ export function ArticleView({
     bridgeReady.current = false
     sentKey.current = null
     sentChrome.current = ''
+    shelfSent.current = false
     if (bookRef.current) {
       setStatus('loading')
       setError('')
@@ -287,22 +429,89 @@ export function ArticleView({
 
   return (
     <article
-      className={`article-view ${visible ? 'folio-view' : 'folio-idle'}`}
-      aria-label="文字作品正文"
+      className={`article-view ${visible ? 'folio-view' : 'folio-idle'}${shelf ? ' is-shelf' : ''}`}
+      aria-label={shelf ? '书架' : '文字作品正文'}
       aria-hidden={!visible}
     >
-      {warm && (
+      {warm && folioState === 'ready' && (
         <iframe
           key={frameKey}
           ref={frameRef}
           className="folio-frame"
           src={FOLIO_SRC}
-          title={`${work?.title || '文字作品'} · Folio 阅读器`}
+          title={`${shelf ? '书架' : work?.title || '文字作品'} · Folio 阅读器`}
           onLoad={() => {
             ping()
             send()
+            sendShelf()
           }}
         />
+      )}
+      {folioState === 'missing' && visible && (
+        <div className="folio-loading folio-missing" role="status">
+          <div className="folio-error-body">
+            <strong>尚未安装 Folio 阅读器资源</strong>
+            <span className="folio-missing-hint">
+              文字作品与 3D 书架由 Folio 原版阅读器呈现，首次使用需要下载阅读资源
+              {folioSize > 0 ? `（约 ${Math.round(folioSize / 1_000_000)} MB）` : ''}
+              ，也可以在「设置 → 通用」中管理。
+            </span>
+            {folioDownloading && (
+              <div className="folio-download-progress">
+                <span
+                  className="update-progress-track"
+                  role="progressbar"
+                  aria-valuemin={0}
+                  aria-valuemax={100}
+                  aria-valuenow={folioPercent ?? undefined}
+                >
+                  <span
+                    className={`update-progress-fill${folioPercent === null ? ' indeterminate' : ''}`}
+                    style={folioPercent === null ? undefined : { width: `${folioPercent}%` }}
+                  />
+                </span>
+                <span className="update-progress-label">
+                  {folioPercent === null ? '下载中…' : `下载中 ${folioPercent}%`}
+                </span>
+              </div>
+            )}
+            {folioError && (
+              <span className="folio-missing-error" role="alert">
+                {folioError}
+              </span>
+            )}
+            <div className="folio-error-actions">
+              <button type="button" disabled={folioDownloading} onClick={downloadFolio}>
+                <Download size={14} />
+                {folioDownloading ? '正在下载…' : '下载资源'}
+              </button>
+              {!shelf && (
+                <button type="button" onClick={onBack}>
+                  返回主页
+                </button>
+              )}
+            </div>
+          </div>
+        </div>
+      )}
+      {shelf && folioState === 'ready' && shelfCount === null && (
+        <div className="folio-loading" role="status">
+          <span>正在打开书架…</span>
+        </div>
+      )}
+      {shelf && (
+        <div className="folio-shelf-bar">
+          <button type="button" className="folio-shelf-back" onClick={() => onShelfBackRef.current?.()}>
+            <ChevronLeft size={16} />
+            返回列表
+          </button>
+        </div>
+      )}
+      {shelf && folioState === 'ready' && shelfCount === 0 && !shelfCanAdd && (
+        <div className="folio-shelf-empty" role="status">
+          <strong>书架还是空的</strong>
+          <span>{shelfIds ? '在这个抽屉里读过的文字作品会摆在这里。' : '打开过的文字作品会摆在这里。'}</span>
+        </div>
       )}
       {active && (failure || status === 'error') && (
         <div className="folio-loading is-error" role="alert">

@@ -1660,3 +1660,31 @@ h1 {
   flex-wrap: wrap;
   gap: 12px;
 }
+
+/* A text work's Folio-style cloth cover, shown where a card has no picture. */
+.text-book-cover {
+  display: block;
+  width: 100%;
+  height: 100%;
+}
+.text-book-cover svg {
+  display: block;
+  width: 100%;
+  height: 100%;
+  transition: transform 0.3s;
+}
+.text-book-cover text {
+  font-family: 'Iowan Old Style', Georgia, 'Songti SC', SimSun, 'Noto Serif SC', serif;
+  font-weight: 600;
+  letter-spacing: 0.02em;
+}
+.text-book-cover .tbc-author,
+.text-book-cover .tbc-sub {
+  font-weight: 400;
+  letter-spacing: 0.04em;
+}
+.work-card:hover .text-book-cover svg,
+.drawer-card:hover .text-book-cover svg,
+.drawer-folder-card:hover .text-book-cover svg {
+  transform: scale(1.035);
+}

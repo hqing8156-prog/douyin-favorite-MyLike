@@ -428,27 +428,6 @@ export class Store {
           this.db.exec("ALTER TABLE local_works ADD COLUMN videoPaths TEXT NOT NULL DEFAULT '[]';")
         this.db.exec('PRAGMA user_version=28; COMMIT;')
       }
-      if (version.user_version < 29) {
-        // Text works imported from a link: their article markdown stays local
-        // so the reading view never needs the signed source address again.
-        this.db.exec('BEGIN IMMEDIATE;')
-        this.db.exec(`
-          CREATE TABLE IF NOT EXISTS local_books (
-            workId TEXT PRIMARY KEY REFERENCES works(id) ON DELETE CASCADE,
-            remoteId TEXT,
-            markdown TEXT NOT NULL,
-            sourceUrl TEXT,
-            importedAt INTEGER NOT NULL
-          );
-          CREATE INDEX IF NOT EXISTS local_books_remote ON local_books(remoteId);
-        `)
-        const drawerColumns = this.db.prepare('PRAGMA table_info(favorite_drawers)').all() as {
-          name: string
-        }[]
-        if (!drawerColumns.some(({ name }) => name === 'localBooks'))
-          this.db.exec('ALTER TABLE favorite_drawers ADD COLUMN localBooks INTEGER NOT NULL DEFAULT 0;')
-        this.db.exec('PRAGMA user_version=29; COMMIT;')
-      }
       if (version.user_version < 30) {
         // Local folders may hold EPUB/text/markdown files read by Folio: the
         // local_works kind learns 'text' and keeps the file path. SQLite cannot
@@ -877,13 +856,6 @@ export class Store {
         return this.favorites.localFolderSync(input)
       case 'localWorkCover':
         return this.favorites.localWorkCover(input)
-      case 'importTextBook':
-        return this.favorites.importTextBook(input)
-      case 'localBookMedia': {
-        const row = this.db.prepare('SELECT markdown FROM local_books WHERE workId=?').get(input.workId) as
-          { markdown: string } | undefined
-        return row ? { markdown: row.markdown } : null
-      }
       case 'favoriteLocalMediaRemoveWorks':
         return this.favorites.removeLocalMediaWorks(input)
       case 'localWorkDuration': {

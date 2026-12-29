@@ -254,12 +254,6 @@ export const commands = {
   }),
   /** Rescans a local-media drawer's original folder and refreshes its works. */
   favoriteDrawerUpdateLocal: z.object({ accountId: idSchema, drawerId: folderIdSchema }),
-  /** Imports a text work's article body from its Douyin link as a local book. */
-  importTextWork: z.object({
-    accountId: idSchema,
-    /** Douyin work link or share text pointing at a text work. */
-    link: z.string().trim().min(1).max(2000)
-  }),
   /** Removes local works from a local-media folder without any cloud request. */
   favoriteLocalMediaRemoveWorks: z.object({
     accountId: idSchema,
@@ -449,6 +443,9 @@ export const commands = {
   pickSenseVoiceModelDirectory: z.object({}),
   senseVoiceModelStatus: z.object({}),
   downloadSenseVoiceModel: z.object({}),
+  pickFolioDirectory: z.object({}),
+  folioResourcesStatus: z.object({}),
+  downloadFolioResources: z.object({}),
   downloadVideo: z.object({
     accountId: idSchema,
     workId: workIdSchema,
@@ -932,6 +929,23 @@ export interface SenseVoiceDownloadProgress {
   totalBytes: number
   message: string | null
 }
+export interface FolioResourcesStatus {
+  /** Effective resource directory: the custom path when set, otherwise the managed default. */
+  directory: string
+  installed: boolean
+  missing: string[]
+  /** Download size of the resource archive in bytes. */
+  sizeBytes: number
+  /** True when the app itself ships the reader files (development builds and end-to-end tests). */
+  bundled: boolean
+}
+export type FolioDownloadState = 'downloading' | 'done' | 'failed'
+export interface FolioDownloadProgress {
+  state: FolioDownloadState
+  receivedBytes: number
+  totalBytes: number
+  message: string | null
+}
 export interface Snapshot {
   update?: AppUpdateInfo | null
   aiClassification: AiClassificationProgress | null
@@ -1061,12 +1075,19 @@ export interface LocalMediaFolderEntry {
   works: LocalMediaWorkEntry[]
   children: { title: string; works: LocalMediaWorkEntry[] }[]
 }
+/** A text work standing for its folder: its title and author draw a Folio-style book cover. */
+export interface FolderTextCover {
+  title: string
+  author: string
+}
 export interface FavoriteDrawerChild {
   id: string
   title: string
   localCount: number
   localOnly?: boolean
   coverUrl?: string | null
+  /** First text work in the child folder, when it has no picture cover to show instead. */
+  textCover?: FolderTextCover | null
 }
 /** Progress of a background import of a Douyin collection into a drawer. */
 export interface DrawerImportProgress {
@@ -1148,8 +1169,8 @@ export interface FavoriteDrawer {
   importedContent?: boolean
   /** Drawer created from local folders; hides cloud-only actions such as downloads. */
   localMedia?: boolean
-  /** Local-media drawer holding text works imported from links. */
-  localBooks?: boolean
+  /** First text work of the drawer folder itself, when it has no picture cover. */
+  textCover?: FolderTextCover | null
   children: FavoriteDrawerChild[]
 }
 export interface PendingFavoriteWrite {
@@ -1280,7 +1301,6 @@ export interface Outputs {
   favoriteDrawerImport: { started: true; id: string }
   favoriteDrawerImportLocal: { drawers: FavoriteDrawer[]; cancelled: boolean }
   favoriteDrawerUpdateLocal: { started: true }
-  importTextWork: { drawer: FavoriteDrawer; work: Work; added: boolean }
   favoriteLocalMediaRemoveWorks: { folderId: string; removed: number }
   localWorkDuration: null
   localWorkMedia: {
@@ -1416,6 +1436,9 @@ export interface Outputs {
   pickSenseVoiceModelDirectory: string | null
   senseVoiceModelStatus: SenseVoiceModelStatus
   downloadSenseVoiceModel: null
+  pickFolioDirectory: string | null
+  folioResourcesStatus: FolioResourcesStatus
+  downloadFolioResources: null
   downloadVideo: { fileName: string }
   downloadWork: { fileNames: string[] }
   setDownloadTaskPaused: null
@@ -1447,5 +1470,6 @@ export interface DesktopAPI {
   onDrawerImportProgress(callback: (progress: DrawerImportProgress) => void): () => void
   onUpdateProgress(callback: (progress: UpdateDownloadProgress) => void): () => void
   onSenseVoiceProgress(callback: (progress: SenseVoiceDownloadProgress) => void): () => void
+  onFolioProgress(callback: (progress: FolioDownloadProgress) => void): () => void
   onBeforeQuit(callback: () => Promise<void>): () => void
 }

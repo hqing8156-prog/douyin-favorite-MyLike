@@ -71,10 +71,24 @@ const notices = [...packages.values()]
 const output = join(root, 'out/legal')
 mkdirSync(output, { recursive: true })
 copyFileSync(resolve(root, '../../LICENSE'), join(output, 'MyLike-LICENSE.txt'))
+const folioNotice = [
+  'Folio reader (proclus381/folio) — https://github.com/proclus381/folio',
+  'License: GNU General Public License v3.0',
+  'The reader files (downloaded on demand, or bundled in development builds) include',
+  'LICENSE and assets/type/LICENSES.txt; vendored libraries keep their own notices',
+  '(vendor/three: MIT, vendor/pdf-lib: MIT, vendor/pdfjs: Apache-2.0).',
+  'Modified for MyLike: three.js imports rewritten to relative paths; added',
+  'js/mylike-bridge.js, js/mylike-chrome.js and js/zh.js, with MyLike integration',
+  'changes in the Folio sources. Source of the adapted reader:',
+  'https://github.com/hqing8156-prog/mylike-folio',
+  '(MyLike: https://github.com/hqing8156-prog/douyin-favorite-MyLike).'
+].join('\n')
 writeFileSync(
   join(output, 'THIRD-PARTY-NOTICES.txt'),
   'Third-party components retain their own copyrights and licenses.\n' +
     'Electron and Chromium notices are distributed alongside the application.\n\n' +
+    folioNotice +
+    '\n\n' +
     notices.join('\n\n' + '='.repeat(72) + '\n\n') +
     '\n'
 )

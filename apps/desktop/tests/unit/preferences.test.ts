@@ -176,6 +176,7 @@ it('persists application and playback preferences across restart without changin
     siliconFlowApiKey: '',
     aiVideoInspection: true,
     senseVoiceModelPath: 'D:\\models\\sensevoice',
+    folioPath: '',
     syncFavoritesToCloud: false,
     autoContinueWriteback: false,
     writebackBatchIntervalSec: 60,

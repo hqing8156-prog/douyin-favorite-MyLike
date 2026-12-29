@@ -7,6 +7,7 @@ import {
   isLocalWorkId,
   type Diagnostics,
   type Filter,
+  type FolioDownloadProgress,
   type QueueMode,
   type SenseVoiceDownloadProgress,
   type Snapshot,
@@ -64,11 +65,28 @@ export function App() {
   const [error, setError] = useState('')
   const [updateProgress, setUpdateProgress] = useState<UpdateDownloadProgress | null>(null)
   const [senseVoiceProgress, setSenseVoiceProgress] = useState<SenseVoiceDownloadProgress | null>(null)
+  const [folioProgress, setFolioProgress] = useState<FolioDownloadProgress | null>(null)
   const [classificationSource, setClassificationSource] = useState<AiClassificationSource | null>(null)
   const [adding, setAdding] = useState(false)
   const [queueOpen, setQueueOpen] = useState(false)
   const [sidebarCollapsed, setSidebarCollapsed] = useState(false)
   const [exportTask, setExportTask] = useState<ExportTaskState | null>(null)
+  // Folio's own 3D shelf shown over the whole window (list's “文字” pressed again).
+  // A drawer's shelf carries the drawer's works only (`folioShelfIds`); null = every book.
+  const [folioShelf, setFolioShelf] = useState(false)
+  const [folioShelfIds, setFolioShelfIds] = useState<string[] | null>(null)
+  // A local-media drawer's shelf keeps Folio's own “Add books”; other shelves drop it.
+  const [folioShelfCanAdd, setFolioShelfCanAdd] = useState(false)
+  const openFolioShelf = (workIds?: string[], canAdd = false) => {
+    setFolioShelfIds(workIds ?? null)
+    setFolioShelfCanAdd(canAdd)
+    setFolioShelf(true)
+  }
+  const closeFolioShelf = () => {
+    setFolioShelf(false)
+    setFolioShelfIds(null)
+    setFolioShelfCanAdd(false)
+  }
   const exportTaskRef = useRef<ExportTaskState | null>(null)
   const exportControl = useRef<{
     id: string
@@ -129,6 +147,45 @@ export function App() {
   )
   const preferences = usePlaybackPreferences(snapshot?.playbackPreferences, setError)
   const libraryMode = snapshot?.appPreferences.libraryMode ?? 'scroll'
+  // Folio's 3D reader is only used for text works in the double-page mode: only
+  // when that mode is on and the library actually has text works does its iframe
+  // preload while the app is idle (see ArticleView's `preload`). Single-page
+  // mode (the default) or no text works keeps the WebGL scene out of the GPU
+  // process until a text work (or Folio's shelf) is really opened.
+  const [hasTextWorks, setHasTextWorks] = useState(false)
+  useEffect(() => {
+    if (!accountId) {
+      setHasTextWorks(false)
+      return
+    }
+    let alive = true
+    void call(
+      window.mylike.invoke('query', {
+        accountId,
+        search: '',
+        mediaType: 'text',
+        durationGreaterThanMs: null,
+        year: null,
+        month: null,
+        sort: 'published',
+        direction: 'desc',
+        source: 'all',
+        limit: 1,
+        offset: 0
+      })
+    ).then(
+      (page) => {
+        if (alive) setHasTextWorks(page.total > 0)
+      },
+      () => {
+        // If the check fails, treat it as none: opening a text work still loads Folio on demand.
+        if (alive) setHasTextWorks(false)
+      }
+    )
+    return () => {
+      alive = false
+    }
+  }, [accountId, revision])
   const likesLibrary = useLibrary(
     accountId,
     (!playback.view || presentation.leaving) && tab === 'library',
@@ -219,6 +276,7 @@ export function App() {
   }, [])
   useEffect(() => window.mylike.onUpdateProgress(setUpdateProgress), [])
   useEffect(() => window.mylike.onSenseVoiceProgress(setSenseVoiceProgress), [])
+  useEffect(() => window.mylike.onFolioProgress(setFolioProgress), [])
   useEffect(
     () =>
       window.mylike.onDownloadProgress((progress) => {
@@ -282,10 +340,20 @@ export function App() {
   useEffect(() => {
     void call(
       window.mylike.invoke('windowPresentation', {
-        player: !!playback.view && !presentation.leaving
+        player: (!!playback.view && !presentation.leaving) || folioShelf
       })
     ).catch((error) => setError(error.message))
-  }, [!!playback.view, presentation.leaving])
+  }, [!!playback.view, presentation.leaving, folioShelf])
+  // Leaving Folio's shelf for a book: the shelf stays up while Folio lifts the book
+  // off it, and is taken away only once the player has the work, so the book opens
+  // straight from the shelf instead of dropping back to the list first.
+  useEffect(() => {
+    if (playback.view && folioShelf) {
+      setFolioShelf(false)
+      setFolioShelfIds(null)
+      setFolioShelfCanAdd(false)
+    }
+  }, [playback.view, folioShelf])
   useEffect(() => {
     if (!notice) return
     const timer = setTimeout(() => setNotice(''), 8000)
@@ -396,10 +464,7 @@ export function App() {
   // the reader opens the work as the library already has it (title, author,
   // cover) on its title page, and swaps in the full book once the body lands.
   const textOpen =
-    !textMedia &&
-    !!playback.view &&
-    !presentation.leaving &&
-    playback.view.queue.work.mediaType === 'text'
+    !textMedia && !!playback.view && !presentation.leaving && playback.view.queue.work.mediaType === 'text'
   // The body could not be fetched (source page failed and so on): the reader
   // stays on screen — the work opens on its title page underneath — and reports
   // the failure itself, instead of falling back to the player's error layer.
@@ -408,18 +473,13 @@ export function App() {
   // A local-folder text work is a file on disk: it never arrives late like a
   // Douyin article body, so no waiting title page is shown while it loads.
   const localText = textOpen && isLocalWorkId(playback.view?.queue.work.id ?? '')
-  const textWork =
-    textMedia?.work ?? (textOpen && !localText ? (playback.view?.queue.work ?? null) : null)
+  const textWork = textMedia?.work ?? (textOpen && !localText ? (playback.view?.queue.work ?? null) : null)
   // 设置 → 播放 → 文字作品显示：单页是旧的一长条滚动文章页，双页是 Folio 立体书。
   // 本地文件夹的文字作品（EPUB/文本等）只能由 Folio 排版，始终用双页。
   const textSheet = preferences.value.textDisplay === 'single' && !textBook
   // The Folio reader layers over the player, so the player mirrors its text-work controls
   // (previous / next text work, background music, like, favorite, comments) into Folio's pills.
-  const textNeighbors = useTextNeighbors(
-    playback.view?.queue,
-    !textSheet && !!textWork,
-    textWork?.id ?? null
-  )
+  const textNeighbors = useTextNeighbors(playback.view?.queue, !textSheet && !!textWork, textWork?.id ?? null)
   // State reported for one work never wears the next work's name: a state that arrives just
   // before a work switch is tagged with the work the player was showing at the time.
   const textChromeWork = useRef<string | null>(null)
@@ -452,27 +512,49 @@ export function App() {
   // way, so the work's detail is fetched again and a work the platform no longer serves
   // reports its error instead of opening the old local copy Folio keeps.
   const openWorkFromFolioShelf = async (workId: string) => {
-    const queue = playback.view?.queue
-    if (!queue || queue.work.id === workId) return
-    for (let offset = 0; offset < queue.total; offset += 100) {
-      const page = await call(
-        window.mylike.invoke('queueItems', {
-          accountId: queue.accountId,
-          queueId: queue.queueId,
-          offset,
-          limit: 100
-        })
-      )
-      const hit = page.items.find((item) => item.work.id === workId)
-      if (hit) {
-        await playback.move(hit.index)
-        return
-      }
-      if (page.items.length < 100 || offset + page.items.length >= page.total) break
+    // Folio has already opened the book on its shelf; the shelf closes when the player
+    // takes the work (the effect above). A failed open closes the shelf and reports its
+    // error over the list.
+    try {
+      await openWorkFromFolioShelfQueue(workId)
+    } catch (error) {
+      setFolioShelf(false)
+      setFolioShelfIds(null)
+      setFolioShelfCanAdd(false)
+      throw error
     }
-    // Not in the current queue: open it in a queue of its own, still through the normal
-    // media fetch (works live in the likes or the favorites list, so try both).
-    const preferred = queue.source === 'favorites' ? 'favorites' : 'likes'
+  }
+  const openWorkFromFolioShelfQueue = async (workId: string) => {
+    const queue = playback.view?.queue
+    if (queue && queue.work.id === workId) return
+    if (queue) {
+      for (let offset = 0; offset < queue.total; offset += 100) {
+        const page = await call(
+          window.mylike.invoke('queueItems', {
+            accountId: queue.accountId,
+            queueId: queue.queueId,
+            offset,
+            limit: 100
+          })
+        )
+        const hit = page.items.find((item) => item.work.id === workId)
+        if (hit) {
+          await playback.move(hit.index)
+          return
+        }
+        if (page.items.length < 100 || offset + page.items.length >= page.total) break
+      }
+    }
+    // Not in the current queue (or no queue yet, when the shelf was opened from the list):
+    // open it in a queue of its own, still through the normal media fetch (works live in
+    // the likes or the favorites list, so try both).
+    const preferred = queue
+      ? queue.source === 'favorites'
+        ? 'favorites'
+        : 'likes'
+      : tab === 'favorites'
+        ? 'favorites'
+        : 'likes'
     const open = (source: 'likes' | 'favorites') =>
       playback.start(
         { type: 'ids', source, ids: [workId], sort: 'published', direction: 'desc' },
@@ -483,7 +565,39 @@ export function App() {
       await open(preferred)
     } catch (error) {
       if (!(error instanceof CommandError && error.code === 'WORK_NOT_FOUND')) throw error
-      await open(preferred === 'likes' ? 'favorites' : 'likes')
+      try {
+        await open(preferred === 'likes' ? 'favorites' : 'likes')
+      } catch (next) {
+        if (!(next instanceof CommandError && next.code === 'WORK_NOT_FOUND')) throw next
+        // A work kept only in a drawer or a local folder (a local-folder text work, a
+        // collection import): find it through the folders that hold it, the same
+        // favorites filter its drawer plays from.
+        const drawers = await call(
+          window.mylike.invoke('favoriteDrawers', { accountId: queue?.accountId ?? accountId ?? '' })
+        )
+        const folderIds = drawers.flatMap((drawer) => [
+          drawer.id,
+          ...drawer.children.map((child) => child.id)
+        ])
+        if (!folderIds.length) throw next
+        await playback.start(
+          {
+            type: 'filter',
+            filter: {
+              search: workId,
+              mediaType: 'text',
+              year: null,
+              month: null,
+              sort: 'published',
+              direction: 'desc',
+              source: 'favorites',
+              folderIds
+            }
+          },
+          'sequence',
+          workId
+        )
+      }
     }
   }
   const onFolioChromeAction = (action: FolioChromeAction) => {
@@ -839,7 +953,7 @@ export function App() {
     presentation.rememberFocus()
     if (snapshot?.playback) void perform('恢复播放', () => playback.resume(snapshot.playback!))
   }
-  const playerMode = !!playback.view && !presentation.leaving
+  const playerMode = (!!playback.view && !presentation.leaving) || folioShelf
   // Collapsing outside the player keeps a slim icon rail so the main tabs stay reachable.
   const sidebarRail = sidebarCollapsed && !playerMode
   const toggleSidebar = () => {
@@ -915,9 +1029,9 @@ export function App() {
         />
       </div>
       <main
-        className={`main-area${playback.view && !presentation.leaving ? ' is-obscured' : ''}`}
-        inert={!!playback.view}
-        aria-hidden={!!playback.view}
+        className={`main-area${playerMode ? ' is-obscured' : ''}`}
+        inert={!!playback.view || folioShelf}
+        aria-hidden={!!playback.view || folioShelf}
       >
         <div className="window-bar">
           {sidebarCollapsed && !playerMode && (
@@ -1110,6 +1224,7 @@ export function App() {
             })()}
             copyAuthor={copyAuthor}
             openAuthor={openAuthor}
+            onOpenShelf={() => openFolioShelf()}
             unlike={() => {
               setError('')
               if (accountId)
@@ -1171,6 +1286,7 @@ export function App() {
         )}
         {tab === 'cabinets' && (
           <CabinetsPage
+            onOpenShelf={openFolioShelf}
             accountId={accountId}
             folders={favoriteFolders.folders}
             revision={revision}
@@ -1274,6 +1390,7 @@ export function App() {
             updateProgress={updateProgress}
             downloadUpdate={downloadUpdate}
             senseVoiceProgress={senseVoiceProgress}
+            folioProgress={folioProgress}
             search={settingsSearch}
             setSearch={setSettingsSearch}
           />
@@ -1281,9 +1398,9 @@ export function App() {
       </main>
       <div
         ref={presentation.frame}
-        className={`player-shell${playback.view && !presentation.leaving ? ' is-active' : ''}${presentation.clean ? ' is-clean' : ''}`}
-        inert={!playback.view || presentation.leaving}
-        aria-hidden={!playback.view || presentation.leaving}
+        className={`player-shell${playerMode ? ' is-active' : ''}${presentation.clean ? ' is-clean' : ''}`}
+        inert={!playerMode}
+        aria-hidden={!playerMode}
       >
         <ArticleView
           work={textSheet ? null : textWork}
@@ -1296,8 +1413,13 @@ export function App() {
           openAuthor={openAuthor}
           copyAuthor={copyAuthor}
           onBack={back}
+          shelf={folioShelf && !playback.view}
+          shelfIds={folioShelfIds}
+          shelfCanAdd={folioShelfCanAdd}
+          onShelfBack={closeFolioShelf}
           chrome={folioChrome}
           onChromeAction={onFolioChromeAction}
+          preload={preferences.value.textDisplay === 'double' && hasTextWorks}
         />
         {playback.view && (
           <Player

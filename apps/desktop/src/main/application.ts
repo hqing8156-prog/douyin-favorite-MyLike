@@ -19,6 +19,8 @@ import type {
   DrawerImportProgress,
   DurationRefreshCheckpoint,
   FavoriteDrawer,
+  FolioDownloadProgress,
+  FolioResourcesStatus,
   LocalMediaWorkEntry,
   Query,
   SenseVoiceDownloadProgress,
@@ -42,7 +44,7 @@ import {
   parseCommentPage,
   parseDanmaku
 } from './douyin/parse'
-import { parseMixLink, resolveMixShortLink } from './douyin/mix-link'
+import { parseMixLink } from './douyin/mix-link'
 import { Authentication } from './authentication'
 import type { AccessTarget } from './douyin/page-state'
 import type { Operation } from './douyin/page-request'
@@ -68,6 +70,12 @@ import {
   resolveSenseVoiceModelDirectory,
   SENSE_VOICE_MODEL_SIZE_BYTES
 } from './sense-voice-model'
+import {
+  downloadFolioResources,
+  inspectFolioResources,
+  resolveFolioDirectory,
+  FOLIO_ARCHIVE_SIZE_BYTES
+} from './folio-resources'
 import { VideoTranscriber } from './video-transcription'
 import type { TranscriptionProgress } from '../shared/transcription'
 import { scanLocalFolder, type ScannedLocalFolder, type ScannedLocalWork } from './local-media'
@@ -215,6 +223,7 @@ export class Application {
   private updateCheck: Promise<AppUpdateInfo> | null = null
   private updateDownloadTask: Promise<void> | null = null
   private senseVoiceDownloadTask: Promise<void> | null = null
+  private folioDownloadTask: Promise<void> | null = null
   private accountAction: Promise<unknown> | null = null
   private readonly accounts: AccountService
   private readonly maintenance: DataMaintenance
@@ -238,7 +247,9 @@ export class Application {
     private readonly onUpdateProgress: (progress: UpdateDownloadProgress) => void = () => {},
     private readonly onSenseVoiceProgress: (progress: SenseVoiceDownloadProgress) => void = () => {},
     private readonly mediaCache: MediaCache | null = null,
-    private readonly onDrawerImportProgress: (progress: DrawerImportProgress) => void = () => {}
+    private readonly onDrawerImportProgress: (progress: DrawerImportProgress) => void = () => {},
+    private readonly onFolioProgress: (progress: FolioDownloadProgress) => void = () => {},
+    private readonly hasBundledFolio: () => boolean = () => false
   ) {
     // Touch the AI log at startup so the folder is never empty when users go
     // looking for a recovery file.
@@ -607,6 +618,57 @@ export class Application {
       }
     })()
     this.senseVoiceDownloadTask = task
+    return null
+  }
+  /** Describes the effective Folio resource directory and whether its files are present. */
+  private async folioResourcesStatus(): Promise<FolioResourcesStatus> {
+    const preferences = await this.database.call('appPreferences', {})
+    const directory = resolveFolioDirectory(preferences.folioPath, app.getPath('userData'))
+    const { installed, missing } = await inspectFolioResources(directory)
+    return {
+      directory,
+      installed,
+      missing,
+      sizeBytes: FOLIO_ARCHIVE_SIZE_BYTES,
+      bundled: this.hasBundledFolio()
+    }
+  }
+  /** Downloads and extracts the Folio reader resources into the effective directory. */
+  private async startFolioDownload(): Promise<null> {
+    if (this.folioDownloadTask) return null
+    const status = await this.folioResourcesStatus()
+    if (status.installed) return null
+    const report = (
+      state: FolioDownloadProgress['state'],
+      receivedBytes: number,
+      totalBytes: number,
+      message: string | null = null
+    ) => this.onFolioProgress({ state, receivedBytes, totalBytes, message })
+    report('downloading', 0, status.sizeBytes)
+    const task = (async () => {
+      try {
+        await downloadFolioResources({
+          directory: status.directory,
+          onProgress: (receivedBytes, totalBytes) => report('downloading', receivedBytes, totalBytes),
+          // Electron's network stack follows the system proxy, which GitHub needs here.
+          fetcher: systemProxyFetch
+        })
+        const installed = await inspectFolioResources(status.directory)
+        if (!installed.installed) throw new Error(`资源文件不完整：缺少 ${installed.missing.join('、')}`)
+        report('done', status.sizeBytes, status.sizeBytes)
+        this.changed()
+      } catch (error) {
+        report(
+          'failed',
+          0,
+          status.sizeBytes,
+          `Folio 资源下载失败：${error instanceof Error ? error.message : String(error)}`
+        )
+      } finally {
+        this.folioDownloadTask = null
+      }
+    })()
+    this.folioDownloadTask = task
     return null
   }
   /** Resolves when the current writeback stops, finishes or is cancelled. */
@@ -3699,48 +3761,6 @@ export class Application {
       }
       case 'localWorkMedia':
         return this.database.call('localWorkMedia', input)
-      case 'importTextWork': {
-        // Reads a text work's article markdown from its Douyin link and keeps
-        // it locally as a book, so the reading view no longer depends on the
-        // signed source address.
-        return this.run(input.accountId, async (check) => {
-          const account = await this.identity(input.accountId, check)
-          check()
-          let parsed = parseMixLink(input.link)
-          if (parsed.kind === 'short') {
-            parsed = await resolveMixShortLink(parsed.url, systemProxyFetch)
-            check()
-          }
-          if (parsed.kind !== 'work')
-            throw new AppError(
-              'INVALID_INPUT',
-              parsed.kind === 'invalid' ? parsed.reason : '请粘贴单个抖音文字作品链接或分享文本。'
-            )
-          const workId = parsed.workId
-          const media = parseMedia(
-            await this.engine.request(input.accountId, 'detail', {
-              aweme_id: workId,
-              publish_video_strategy_type: '2',
-              pc_client_type: '1'
-            })
-          )
-          check()
-          if (media.work.id !== workId) throw new AppError('INVALID_RESPONSE', '作品详情与请求目标不一致。')
-          const markdown = (media.caption ?? '').trim()
-          if (media.work.mediaType !== 'text' || !markdown)
-            throw new AppError('INVALID_INPUT', '这个链接里没有可导入的文字作品正文。')
-          const saved = await this.database.call('importTextBook', {
-            accountId: input.accountId,
-            remoteId: account.remoteId ?? '',
-            work: media.work,
-            markdown,
-            sourceUrl: input.link
-          })
-          this.libraryRevision++
-          this.changed()
-          return saved
-        })
-      }
       case 'favoriteLocalMediaRemoveWorks': {
         await this.active(input.accountId)
         const result = await this.database.call('favoriteLocalMediaRemoveWorks', input)
@@ -4454,6 +4474,20 @@ export class Application {
         return this.senseVoiceStatus()
       case 'downloadSenseVoiceModel':
         return this.startSenseVoiceDownload()
+      case 'pickFolioDirectory': {
+        const options = {
+          title: '选择 Folio 阅读器资源目录',
+          buttonLabel: '使用此目录',
+          properties: ['openDirectory' as const]
+        }
+        const win = this.parent()
+        const result = win ? await dialog.showOpenDialog(win, options) : await dialog.showOpenDialog(options)
+        return result.canceled ? null : (result.filePaths[0] ?? null)
+      }
+      case 'folioResourcesStatus':
+        return this.folioResourcesStatus()
+      case 'downloadFolioResources':
+        return this.startFolioDownload()
       case 'clearCache':
         await this.active(input.accountId)
         await this.quiesce()
@@ -4496,19 +4530,6 @@ export class Application {
           }
           await validateQueue()
           guard()
-          const localBook = await this.database.call('localBookMedia', { workId: input.workId })
-          if (localBook) {
-            const [work] = await this.database.call('worksByIds', { workIds: [input.workId] })
-            if (!work) throw new AppError('WORK_NOT_FOUND', '本地文字作品已不存在，请重新导入。')
-            guard()
-            return {
-              work: { ...work, isLive: false },
-              caption: localBook.markdown,
-              videos: [],
-              images: [],
-              music: null
-            }
-          }
           const localMedia = await this.database.call('localWorkMedia', { workId: input.workId })
           if (localMedia) {
             const [work] = await this.database.call('worksByIds', { workIds: [input.workId] })

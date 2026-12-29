@@ -104,6 +104,12 @@ export class Lighting {
   /** At start-up: the room light that was on last time comes back on. */
   restore() {
     this.dayMoved = this.store.day < 1;
+    if (this.app.embedded) {
+      // MyLike 嵌入版：不恢复上次点亮的灯。会闪的灯（蜡烛/壁炉/日光窗等）每秒多次整屏重绘，
+      // 桌面核显上会把 GPU 占满；灯仍可在灯光面板里手动点亮，只是不再自动亮起。
+      this.store.room = null;
+      return;
+    }
     if (!this.store.room) return;
     this.stand(this.source(this.store.room));
     this.source(this.store.room).start(Infinity);

@@ -1,0 +1,9 @@
+/target
+/gen/schemas
+spike-run.log
+run*.log
+sandbox-test/
+# 仓库根 .gitignore 忽略 *.md，这里只放行本目录的说明文档
+!README.md
+!MIGRATION.md
+

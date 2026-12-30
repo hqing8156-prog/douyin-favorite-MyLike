@@ -1,0 +1,1326 @@
+{
+  "checks": {
+    "collection": {
+      "at": "2026-12-30T10:40:33.842Z",
+      "detail": {
+        "failed": [],
+        "finished": true,
+        "loggedIn": true,
+        "ok": true,
+        "page": {
+          "bodyTextLength": 8913,
+          "cookieLength": 5453,
+          "cookieNames": [
+            "douyin.com",
+            "device_web_cpu_core",
+            "device_web_memory_size",
+            "architecture",
+            "enter_pc_once",
+            "UIFID_TEMP",
+            "gfkadpd",
+            "bd_ticket_guard_consumer_version",
+            "s_v_web_id",
+            "bd_ticket_guard_core_version",
+            "home_can_add_dy_2_desktop",
+            "dy_swidth",
+            "dy_sheight",
+            "fpk1",
+            "fpk2",
+            "my_rd",
+            "bd_ticket_guard_did",
+            "passport_csrf_token",
+            "passport_csrf_token_default",
+            "bd_ticket_guide_tool",
+            "UIFID",
+            "bd_ticket_guard_regenerate_keys_time",
+            "passport_assist_user",
+            "_bd_ticket_crypt_cookie",
+            "bd_ticket_guard_ticket",
+            "bd_ticket_guard_pubKey",
+            "bd_ticket_guard_tssign",
+            "login_time",
+            "PhoneResumeUidCacheV1",
+            "publish_badge_show_info",
+            "bd-ticket-guard-request-tlb-group",
+            "hevc_supported",
+            "is_dash_user",
+            "FOLLOW_NUMBER_YELLOW_POINT_INFO",
+            "is_dbsc",
+            "gulu_source_res",
+            "__ac_nonce",
+            "__ac_signature",
+            "sdk_source_info",
+            "bit_env",
+            "passport_auth_mix_state",
+            "__security_mc_1_s_sdk_crypt_sdk",
+            "__security_mc_1_s_sdk_cert_key",
+            "__security_mc_1_s_sdk_sign_data_key_web_protect",
+            "bd-web-sign-page-guard",
+            "uc_secure_consumer_sign_status",
+            "is_support_rtm_web_ts",
+            "IsDouyinActive",
+            "stream_recommend_feed_params",
+            "FOLLOW_LIVE_POINT_INFO",
+            "bdtg_rcpt"
+          ],
+          "href": "https://www.douyin.com/user/self?showTab=like",
+          "ready": true,
+          "readyState": "complete",
+          "title": "扣一让锑消失的抖音 - 抖音",
+          "userAgent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/159.0.0.0 Safari/537.36 Edg/159.0.0.0"
+        },
+        "passed": 11,
+        "result": {
+          "commentId": "7724873986765751050",
+          "commentReplies": {
+            "commentId": "7724873986765751050",
+            "cursor": "20",
+            "error": null,
+            "expectedReplies": 13,
+            "hasMore": 0,
+            "length": 37088,
+            "ms": 257,
+            "ok": true,
+            "replies": 13,
+            "sample": [
+              {
+                "author": "漫天飞雪🇨🇳",
+                "id": "7724930057102607153",
+                "text": "能得一夕安寝吗？"
+              },
+              {
+                "author": "三日不见如隔九秋",
+                "id": "7724947015456867129",
+                "text": "那是真没招了，只能安寝[捂脸]"
+              }
+            ],
+            "status": 200,
+            "statusCode": 0,
+            "statusMsg": null,
+            "total": 13
+          },
+          "commentRepliesTotal": 13,
+          "comments": {
+            "comments": 20,
+            "cursor": "20",
+            "error": null,
+            "hasMore": 1,
+            "length": 62209,
+            "ms": 366,
+            "ok": true,
+            "sample": [
+              {
+                "author": "iris",
+                "id": "7724873986765751050",
+                "likes": 604,
+                "replies": 13,
+                "text": "朝闻道，夕闻道，今日闻5道，明日闻10道，\n，然后得一夕安寝，起视四境，而道又至"
+              },
+              {
+                "author": "哈德",
+                "id": "7724791053932643087",
+                "likes": 26,
+                "replies": 1,
+                "text": "朗兰兹纲领的大厦封顶了[宕机]？"
+              }
+            ],
+            "status": 200,
+            "statusCode": 0,
+            "statusMsg": null,
+            "total": 414
+          },
+          "danmaku": {
+            "danmaku": 5,
+            "durationMs": 143616,
+            "error": null,
+            "length": 2489,
+            "ms": 96,
+            "ok": true,
+            "sample": [
+              {
+                "id": "7724854536834302735",
+                "text": "我先来，瘫坐眩晕",
+                "timeMs": 749
+              },
+              {
+                "id": "7724791812900946707",
+                "text": "不如论语、不如永乐大典",
+                "timeMs": 1090
+              },
+              {
+                "id": "7725033474843312915",
+                "text": "黎曼：我成计量单位了",
+                "timeMs": 8489
+              }
+            ],
+            "status": 200,
+            "statusCode": 0,
+            "statusMsg": null,
+            "total": 13,
+            "windowMs": [
+              0,
+              32000
+            ]
+          },
+          "danmakuToken": "MS4wLjAAAAAAPw6ZxmXyGENzRax4I-LbIVSYntItXB_dozknflhPl8s-Xm_ASSa1CxZRBI140FYtLnn_bRUnBZ-KbG_wKjXSXIlsN-VUvKtWRSIvoqCAD9L7xH8k2saLcVayFU5XxhgMhehBFFETvLgiHaWjQZ6XmqrjMvoR23l08xZ8yi6eA14rls-g2IwGKG01lYwdg7AwZmNpEuHj1J3IBoMpAUyjhm97koajKvjdPGwwiek9mdV9xpiS38miMzlVy1EBz1Yu4WOJYCC2-tIXqw1z6CxDYQ",
+          "detail": {
+            "awemeId": "7724752144720465186",
+            "awemeIdMatches": true,
+            "awemeType": 0,
+            "danmakuCount": 13,
+            "danmakuToken": true,
+            "desc": "数学大一统！匿名仓库完成近百年最重磅数学成果 今天刚聊完北大刘吉豪打穿函数域朗兰",
+            "durationMs": 143616,
+            "error": null,
+            "hasDetail": true,
+            "hasVideo": true,
+            "images": 0,
+            "length": 87993,
+            "ms": 461,
+            "ok": true,
+            "status": 200,
+            "statusCode": 0,
+            "statusMsg": null
+          },
+          "favorites": {
+            "cursor": "1795097825527759",
+            "error": null,
+            "hasMore": 1,
+            "items": 18,
+            "length": 1199055,
+            "ms": 668,
+            "ok": true,
+            "sample": [
+              {
+                "author": "Galaxy·Quest",
+                "desc": "408有史以来最简单的一年，选择一个小时20分钟写完，算法也是写过的，大题就是数",
+                "id": "7721582825304083520"
+              },
+              {
+                "author": "领•视觉",
+                "desc": "九点多了！这是在干嘛？ 继孤勇者和中国人会飞又流行这个了吗？有点像小时候的打宝，",
+                "id": "7715435929053419456"
+              }
+            ],
+            "status": 200,
+            "statusCode": 0,
+            "statusMsg": null
+          },
+          "finishedAt": 1798627233631,
+          "folderId": "7706577855416948507",
+          "folderIdSource": "collects_id_str",
+          "folderItems": {
+            "cursor": "0",
+            "error": null,
+            "folderId": "7706577855416948507",
+            "hasMore": 0,
+            "items": 7,
+            "length": 616845,
+            "ms": 451,
+            "ok": true,
+            "status": 200,
+            "statusCode": 0,
+            "statusMsg": null
+          },
+          "folders": {
+            "cursor": "20",
+            "error": null,
+            "folders": 20,
+            "hasMore": true,
+            "length": 30563,
+            "ms": 293,
+            "ok": true,
+            "precisionLoss": true,
+            "sample": [
+              {
+                "count": null,
+                "id": "7706577855416949000",
+                "idStr": "7706577855416948507",
+                "name": "臀"
+              },
+              {
+                "count": null,
+                "id": "7701696949375998000",
+                "idStr": "7701696949375997747",
+                "name": "关于健身"
+              },
+              {
+                "count": null,
+                "id": "7709881982305688000",
+                "idStr": "7709881982305687331",
+                "name": "壁纸"
+              }
+            ],
+            "status": 200,
+            "statusCode": 0,
+            "statusMsg": null
+          },
+          "href": "https://www.douyin.com/user/self?showTab=like",
+          "inFlight": null,
+          "likesPages": {
+            "duplicates": 0,
+            "ok": true,
+            "pages": [
+              {
+                "cursor": "1798471234000",
+                "error": null,
+                "hasMore": 1,
+                "items": 20,
+                "length": 1692346,
+                "ms": 784,
+                "page": 1,
+                "status": 200,
+                "statusCode": 0,
+                "statusMsg": null,
+                "uniqueTotal": 20
+              },
+              {
+                "cursor": "1798266879000",
+                "error": null,
+                "hasMore": 1,
+                "items": 19,
+                "length": 1141935,
+                "ms": 572,
+                "page": 2,
+                "status": 200,
+                "statusCode": 0,
+                "statusMsg": null,
+                "uniqueTotal": 39
+              },
+              {
+                "cursor": "1798049351000",
+                "error": null,
+                "hasMore": 1,
+                "items": 19,
+                "length": 1312987,
+                "ms": 773,
+                "page": 3,
+                "status": 200,
+                "statusCode": 0,
+                "statusMsg": null,
+                "uniqueTotal": 58
+              }
+            ],
+            "uniqueTotal": 58
+          },
+          "mixId": "7651803722292398134",
+          "mixIdJsonType": "string",
+          "mixItems": {
+            "cursor": "15",
+            "error": null,
+            "hasMore": 1,
+            "items": 15,
+            "length": 1732160,
+            "mixId": "7651803722292398134",
+            "ms": 737,
+            "ok": true,
+            "sample": [
+              {
+                "author": "戏京同志",
+                "desc": "特朗普80大寿，美伊停战贺礼凑，马斯克、美股送祝福 #全球创作者计划  #全球深",
+                "id": "7651938014590930222"
+              },
+              {
+                "author": "戏京同志",
+                "desc": "现在真的有很多印度人进入国内务工吗？看看美国英国情况是什么 #零基础看懂全球  ",
+                "id": "7653045956132244790"
+              }
+            ],
+            "status": 200,
+            "statusCode": 0,
+            "statusMsg": null
+          },
+          "mixList": {
+            "cursor": "15",
+            "error": null,
+            "hasMore": 1,
+            "length": 166537,
+            "mixes": 15,
+            "ms": 216,
+            "ok": true,
+            "sample": [
+              {
+                "episodes": 40,
+                "id": "7651803722292398134",
+                "name": "关注我｜挑战100部视频看懂时政财经"
+              },
+              {
+                "episodes": 201,
+                "id": "7655758702175062056",
+                "name": "猪肉类馅料"
+              }
+            ],
+            "status": 200,
+            "statusCode": 0,
+            "statusMsg": null
+          },
+          "readyState": "complete",
+          "riskAfter": {
+            "captcha": false,
+            "challengeUrl": false,
+            "hiddenDialogCandidates": 0,
+            "hiddenWidgetCandidates": 1,
+            "href": "https://www.douyin.com/user/self?showTab=like",
+            "matchedDialogs": [],
+            "matchedWidgets": []
+          },
+          "riskBefore": {
+            "captcha": false,
+            "challengeUrl": false,
+            "hiddenDialogCandidates": 0,
+            "hiddenWidgetCandidates": 1,
+            "href": "https://www.douyin.com/user/self?showTab=like",
+            "matchedDialogs": [],
+            "matchedWidgets": []
+          },
+          "running": false,
+          "sampleDesc": "数学大一统！匿名仓库完成近百年最重磅数学成果 今天刚聊完北大刘吉豪打穿函数域朗兰兹、下一站直指数域巅峰，话音还没落，下午",
+          "sampleWorkId": "7724752144720465186",
+          "secUid": "MS4wLjABAAAAMijWDeUvSps9sr1Uh2zeJ70615Yez7_ZYugf-W47G72VzxMI0lcPGeXBGiQXIHqE",
+          "self": {
+            "error": null,
+            "length": 19294,
+            "ms": 304,
+            "nickname": "扣一让锑消失",
+            "ok": true,
+            "secUid": "MS4wLjABAAAAMijWDeUvSps9sr1Uh2zeJ70615Yez7_ZYugf-W47G72VzxMI0lcPGeXBGiQXIHqE",
+            "status": 200,
+            "statusCode": 0,
+            "statusMsg": null
+          },
+          "startedAt": 1798627220227,
+          "steps": [
+            {
+              "ms": 304,
+              "name": "self",
+              "note": null,
+              "ok": true,
+              "status": 200,
+              "statusCode": 0
+            },
+            {
+              "ms": null,
+              "name": "likesPages",
+              "note": null,
+              "ok": true,
+              "status": null,
+              "statusCode": null
+            },
+            {
+              "ms": 668,
+              "name": "favorites",
+              "note": null,
+              "ok": true,
+              "status": 200,
+              "statusCode": 0
+            },
+            {
+              "ms": 293,
+              "name": "folders",
+              "note": null,
+              "ok": true,
+              "status": 200,
+              "statusCode": 0
+            },
+            {
+              "ms": 451,
+              "name": "folderItems",
+              "note": null,
+              "ok": true,
+              "status": 200,
+              "statusCode": 0
+            },
+            {
+              "ms": 216,
+              "name": "mixList",
+              "note": null,
+              "ok": true,
+              "status": 200,
+              "statusCode": 0
+            },
+            {
+              "ms": 737,
+              "name": "mixItems",
+              "note": null,
+              "ok": true,
+              "status": 200,
+              "statusCode": 0
+            },
+            {
+              "ms": 461,
+              "name": "detail",
+              "note": null,
+              "ok": true,
+              "status": 200,
+              "statusCode": 0
+            },
+            {
+              "ms": 366,
+              "name": "comments",
+              "note": null,
+              "ok": true,
+              "status": 200,
+              "statusCode": 0
+            },
+            {
+              "ms": 257,
+              "name": "commentReplies",
+              "note": null,
+              "ok": true,
+              "status": 200,
+              "statusCode": 0
+            },
+            {
+              "ms": 96,
+              "name": "danmaku",
+              "note": null,
+              "ok": true,
+              "status": 200,
+              "statusCode": 0
+            }
+          ],
+          "videoDurationMs": 143616
+        },
+        "riskAfter": false,
+        "rustAborts": 0,
+        "skipped": 0,
+        "timedOut": false,
+        "total": 11
+      },
+      "ok": true
+    },
+    "douyin": {
+      "at": "2026-12-30T10:40:17.890Z",
+      "detail": {
+        "bodyTextLength": 1350,
+        "cookieLength": 5408,
+        "href": "https://www.douyin.com/user/self?showTab=like",
+        "ok": true,
+        "readyState": "complete",
+        "running": false,
+        "title": "扣一让锑消失的抖音 - 抖音",
+        "userAgent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/159.0.0.0 Safari/537.36 Edg/159.0.0.0"
+      },
+      "ok": true
+    },
+    "env": {
+      "at": "2026-12-30T10:40:12.305Z",
+      "detail": {
+        "deviceMemory": 16,
+        "hardwareConcurrency": 20,
+        "language": "zh-CN",
+        "location": "http://tauri.localhost/",
+        "platform": "Win32",
+        "tauriGlobal": true,
+        "userAgent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/159.0.0.0 Safari/537.36 Edg/159.0.0.0"
+      },
+      "ok": true
+    },
+    "isolation": {
+      "at": "2026-12-30T10:40:36.609Z",
+      "detail": {
+        "main": {
+          "cookieLength": 5476,
+          "length": 19294,
+          "nickname": "扣一让锑消失",
+          "running": false,
+          "secUid": "MS4wLjABAAAAMijWDeUvSps9sr1Uh2zeJ70615Yez7_ZYugf-W47G72VzxMI0lcPGeXBGiQXIHqE",
+          "startedAt": 1798627236053,
+          "status": 200,
+          "statusCode": 0,
+          "statusMsg": null
+        },
+        "mainLoggedIn": true,
+        "ok": true,
+        "sameAccount": false,
+        "second": {
+          "cookieLength": 4932,
+          "length": 15485,
+          "nickname": "i miss you",
+          "running": false,
+          "secUid": "MS4wLjABAAAAlnGW-zZFQjxBBQk7djxjGIrvgEsFo1JMJW_IkPK4x0L5iB6Y6-EMkVZ4K2a_c8Zt",
+          "startedAt": 1798627236071,
+          "status": 200,
+          "statusCode": 0,
+          "statusMsg": null
+        },
+        "secondLoggedIn": true
+      },
+      "ok": true
+    },
+    "likes": {
+      "at": "2026-12-30T10:40:20.181Z",
+      "detail": {
+        "businessOk": true,
+        "finished": true,
+        "httpOk": true,
+        "loggedIn": true,
+        "ok": true,
+        "page": {
+          "bodyTextLength": 1350,
+          "cookieLength": 5453,
+          "cookieNames": [
+            "douyin.com",
+            "device_web_cpu_core",
+            "device_web_memory_size",
+            "architecture",
+            "enter_pc_once",
+            "UIFID_TEMP",
+            "gfkadpd",
+            "bd_ticket_guard_consumer_version",
+            "s_v_web_id",
+            "bd_ticket_guard_core_version",
+            "home_can_add_dy_2_desktop",
+            "dy_swidth",
+            "dy_sheight",
+            "fpk1",
+            "fpk2",
+            "my_rd",
+            "bd_ticket_guard_did",
+            "passport_csrf_token",
+            "passport_csrf_token_default",
+            "bd_ticket_guide_tool",
+            "UIFID",
+            "bd_ticket_guard_regenerate_keys_time",
+            "passport_assist_user",
+            "_bd_ticket_crypt_cookie",
+            "bd_ticket_guard_ticket",
+            "bd_ticket_guard_pubKey",
+            "bd_ticket_guard_tssign",
+            "login_time",
+            "PhoneResumeUidCacheV1",
+            "publish_badge_show_info",
+            "bd-ticket-guard-request-tlb-group",
+            "hevc_supported",
+            "is_dash_user",
+            "FOLLOW_NUMBER_YELLOW_POINT_INFO",
+            "is_dbsc",
+            "gulu_source_res",
+            "__ac_nonce",
+            "__ac_signature",
+            "sdk_source_info",
+            "bit_env",
+            "passport_auth_mix_state",
+            "__security_mc_1_s_sdk_crypt_sdk",
+            "__security_mc_1_s_sdk_cert_key",
+            "__security_mc_1_s_sdk_sign_data_key_web_protect",
+            "bd-web-sign-page-guard",
+            "uc_secure_consumer_sign_status",
+            "is_support_rtm_web_ts",
+            "IsDouyinActive",
+            "stream_recommend_feed_params",
+            "FOLLOW_LIVE_POINT_INFO",
+            "bdtg_rcpt"
+          ],
+          "href": "https://www.douyin.com/user/self?showTab=like",
+          "ready": true,
+          "readyState": "complete",
+          "title": "扣一让锑消失的抖音 - 抖音",
+          "userAgent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/159.0.0.0 Safari/537.36 Edg/159.0.0.0"
+        },
+        "pipelineOk": true,
+        "resourceTiming": [
+          {
+            "duration": 283,
+            "initiator": "xmlhttprequest",
+            "name": "https://www.douyin.com/aweme/v1/web/social/count",
+            "size": 688,
+            "status": 200
+          },
+          {
+            "duration": 270,
+            "initiator": "xmlhttprequest",
+            "name": "https://www.douyin.com/aweme/v1/web/multicast/query/",
+            "size": 432,
+            "status": 200
+          },
+          {
+            "duration": 931,
+            "initiator": "xmlhttprequest",
+            "name": "https://www.douyin.com/aweme/v1/web/solution/resource/list/",
+            "size": 336,
+            "status": 200
+          },
+          {
+            "duration": 620,
+            "initiator": "xmlhttprequest",
+            "name": "https://www.douyin.com/aweme/v1/web/page/turn/offline",
+            "size": 333,
+            "status": 200
+          },
+          {
+            "duration": 907,
+            "initiator": "xmlhttprequest",
+            "name": "https://www.douyin.com/aweme/v1/web/get/user/settings/",
+            "size": 424,
+            "status": 200
+          },
+          {
+            "duration": 720,
+            "initiator": "xmlhttprequest",
+            "name": "https://www.douyin.com/aweme/v1/web/emoji/list",
+            "size": 34532,
+            "status": 200
+          },
+          {
+            "duration": 1001,
+            "initiator": "xmlhttprequest",
+            "name": "https://www.douyin.com/aweme/v1/web/user/settings/",
+            "size": 2579,
+            "status": 200
+          },
+          {
+            "duration": 818,
+            "initiator": "xmlhttprequest",
+            "name": "https://www.douyin.com/aweme/v1/web/douyin/select/study/ai_assistant/note/list",
+            "size": 385,
+            "status": 200
+          },
+          {
+            "duration": 813,
+            "initiator": "xmlhttprequest",
+            "name": "https://www.douyin.com/aweme/v1/web/seo/inner/link/",
+            "size": 2388,
+            "status": 200
+          },
+          {
+            "duration": 991,
+            "initiator": "xmlhttprequest",
+            "name": "https://www.douyin.com/aweme/v1/web/user/dashboard",
+            "size": 359,
+            "status": 200
+          },
+          {
+            "duration": 960,
+            "initiator": "xmlhttprequest",
+            "name": "https://www.douyin.com/aweme/v1/web/app/installed/",
+            "size": 392,
+            "status": 200
+          }
+        ],
+        "result": {
+          "fetchWrapped": true,
+          "finishedAt": 1798627219752,
+          "href": "https://www.douyin.com/user/self?showTab=like",
+          "likes": {
+            "error": null,
+            "errorName": null,
+            "hasMore": 1,
+            "itemCount": 20,
+            "length": 1692506,
+            "maxCursor": "1798471234000",
+            "ms": 980,
+            "ok": true,
+            "sample": [
+              {
+                "author": "老于观察",
+                "awemeType": 0,
+                "desc": "数学大一统！匿名仓库完成近百年最重磅数学成果 今天刚聊完北大刘吉豪打穿函数域朗兰兹、下一站直指数域巅峰，话音还没落，下午",
+                "id": "7724752144720465186",
+                "images": 0
+              },
+              {
+                "author": "Laget_om_ka",
+                "awemeType": 0,
+                "desc": "#功能性训练 #下肢力量",
+                "id": "7724708180487544905",
+                "images": 0
+              },
+              {
+                "author": "Freshman",
+                "awemeType": 0,
+                "desc": "codex做了个软件，赋予我两百多的贝琪三角钢琴的音色 #钢琴 #lonelychristmas #codex",
+                "id": "7724742153980939641",
+                "images": 0
+              }
+            ],
+            "status": 200,
+            "statusCode": 0,
+            "statusMsg": null
+          },
+          "readyState": "complete",
+          "running": false,
+          "self": {
+            "error": null,
+            "errorName": null,
+            "hasSecUid": true,
+            "hasUser": true,
+            "length": 19294,
+            "ms": 852,
+            "nickname": "扣一让锑消失",
+            "ok": true,
+            "status": 200,
+            "statusCode": 0,
+            "statusMsg": null
+          },
+          "startedAt": 1798627217902,
+          "visibility": "visible",
+          "xhrWrapped": true
+        },
+        "selfOk": true,
+        "timedOut": false
+      },
+      "ok": true
+    },
+    "range": {
+      "at": "2026-12-30T10:40:12.378Z",
+      "detail": {
+        "acceptRanges": "bytes",
+        "bytesMatch": true,
+        "contentLength": "100",
+        "contentRange": "bytes 100-199/65536",
+        "fullBytes": 65536,
+        "fullStatus": 200,
+        "ok": true,
+        "outOfRangeStatus": 416,
+        "partialStatus": 206,
+        "receivedBytes": 100
+      },
+      "ok": true
+    },
+    "sqlite": {
+      "at": "2026-12-30T10:40:12.367Z",
+      "detail": {
+        "accounts": 2,
+        "ok": true,
+        "sourcePath": "C:\\Users\\zwy0824\\AppData\\Roaming\\MyLikeElectron\\mylike.sqlite",
+        "sourceSizeBytes": 42590208,
+        "sqliteVersion": "3.55.0",
+        "tableCount": 46,
+        "tables": [
+          {
+            "rows": 16711,
+            "table": "account_items"
+          },
+          {
+            "rows": 2,
+            "table": "accounts"
+          },
+          {
+            "rows": 0,
+            "table": "ai_assignments"
+          },
+          {
+            "rows": 0,
+            "table": "author_id_refresh_tasks"
+          },
+          {
+            "rows": 2,
+            "table": "checkpoints"
+          },
+          {
+            "rows": 6,
+            "table": "collection_cursors"
+          },
+          {
+            "rows": 2,
+            "table": "collection_tasks"
+          },
+          {
+            "rows": 2363,
+            "table": "cover_refresh_completed"
+          },
+          {
+            "rows": 0,
+            "table": "cover_refresh_tasks"
+          },
+          {
+            "rows": 1,
+            "table": "duration_refresh_tasks"
+          },
+          {
+            "rows": 3598,
+            "table": "favorite_default_overrides"
+          },
+          {
+            "rows": 36,
+            "table": "favorite_drawer_members"
+          },
+          {
+            "rows": 6,
+            "table": "favorite_drawer_sources"
+          },
+          {
+            "rows": 11,
+            "table": "favorite_drawers"
+          },
+          {
+            "rows": 194,
+            "table": "favorite_folder_links"
+          },
+          {
+            "rows": 0,
+            "table": "favorite_folder_overrides"
+          },
+          {
+            "rows": 5824,
+            "table": "favorite_member_overrides"
+          },
+          {
+            "rows": 3405,
+            "table": "favorite_write_ops"
+          },
+          {
+            "rows": 19660,
+            "table": "liked_fallback_keys"
+          },
+          {
+            "rows": 16091,
+            "table": "liked_order"
+          },
+          {
+            "rows": 2,
+            "table": "liked_order_progress"
+          },
+          {
+            "rows": 6,
+            "table": "liked_order_tail_confirmed"
+          },
+          {
+            "rows": 0,
+            "table": "liked_order_tail_extra"
+          },
+          {
+            "rows": 0,
+            "table": "liked_order_tail_tasks"
+          },
+          {
+            "rows": 224,
+            "table": "liked_order_unfillable"
+          },
+          {
+            "rows": 0,
+            "table": "local_books"
+          },
+          {
+            "rows": 845,
+            "table": "local_works"
+          },
+          {
+            "rows": 71,
+            "table": "playback_items"
+          },
+          {
+            "rows": 2,
+            "table": "playback_queues"
+          },
+          {
+            "rows": 125,
+            "table": "saved_cursors"
+          },
+          {
+            "rows": 194,
+            "table": "saved_folders"
+          },
+          {
+            "rows": 0,
+            "table": "saved_item_scans"
+          },
+          {
+            "rows": 7877,
+            "table": "saved_items"
+          },
+          {
+            "rows": 123,
+            "table": "saved_job_meta"
+          },
+          {
+            "rows": 123,
+            "table": "saved_jobs"
+          },
+          {
+            "rows": 7760,
+            "table": "saved_members"
+          },
+          {
+            "rows": 6914,
+            "table": "saved_scan_members"
+          },
+          {
+            "rows": 2,
+            "table": "saved_task_meta"
+          },
+          {
+            "rows": 2,
+            "table": "saved_tasks"
+          },
+          {
+            "rows": 1,
+            "table": "saved_update_cursors"
+          },
+          {
+            "rows": 2,
+            "table": "saved_updates"
+          },
+          {
+            "rows": 12,
+            "table": "settings"
+          },
+          {
+            "rows": 0,
+            "table": "unavailable_refresh_tasks"
+          },
+          {
+            "rows": 415,
+            "table": "unlike_items"
+          },
+          {
+            "rows": 366,
+            "table": "unlike_tasks"
+          },
+          {
+            "rows": 19459,
+            "table": "works"
+          }
+        ],
+        "works": 19459
+      },
+      "ok": true
+    },
+    "write": {
+      "at": "2026-12-30T10:41:33.256Z",
+      "detail": {
+        "failed": [
+          {
+            "ms": 355,
+            "name": "favoriteAdd",
+            "note": null,
+            "ok": false,
+            "status": 200,
+            "statusCode": 0,
+            "verified": false
+          },
+          {
+            "ms": 249,
+            "name": "folderAdd",
+            "note": null,
+            "ok": false,
+            "status": 200,
+            "statusCode": 0,
+            "verified": false
+          }
+        ],
+        "finished": true,
+        "loggedIn": true,
+        "ok": false,
+        "page": {
+          "bodyTextLength": 577,
+          "cookieLength": 4932,
+          "cookieNames": [
+            "douyin.com",
+            "device_web_cpu_core",
+            "device_web_memory_size",
+            "architecture",
+            "__ac_nonce",
+            "__ac_signature",
+            "enter_pc_once",
+            "UIFID_TEMP",
+            "gfkadpd",
+            "s_v_web_id",
+            "hevc_supported",
+            "bd_ticket_guard_core_version",
+            "my_rd",
+            "home_can_add_dy_2_desktop",
+            "dy_swidth",
+            "dy_sheight",
+            "fpk1",
+            "fpk2",
+            "bd_ticket_guard_did",
+            "bd_ticket_guard_regenerate_keys_time",
+            "passport_csrf_token",
+            "passport_csrf_token_default",
+            "bd_ticket_guide_tool",
+            "passport_assist_user",
+            "_bd_ticket_crypt_cookie",
+            "bd_ticket_guard_ticket",
+            "bd_ticket_guard_pubKey",
+            "bd_ticket_guard_tssign",
+            "login_time",
+            "UIFID",
+            "publish_badge_show_info",
+            "bd-ticket-guard-request-tlb-group",
+            "is_dbsc",
+            "is_dash_user",
+            "sdk_source_info",
+            "bit_env",
+            "gulu_source_res",
+            "passport_auth_mix_state",
+            "__security_mc_1_s_sdk_crypt_sdk",
+            "__security_mc_1_s_sdk_cert_key",
+            "__security_mc_1_s_sdk_sign_data_key_web_protect",
+            "bd-web-sign-page-guard",
+            "is_support_rtm_web_ts",
+            "IsDouyinActive",
+            "stream_recommend_feed_params"
+          ],
+          "href": "https://www.douyin.com/user/self?showTab=like",
+          "ready": true,
+          "readyState": "interactive",
+          "title": "i miss you的抖音 - 抖音",
+          "userAgent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/159.0.0.0 Safari/537.36 Edg/159.0.0.0"
+        },
+        "passed": 7,
+        "result": {
+          "candidate": "7587495734237269297",
+          "candidateCollectBefore": "0",
+          "candidateLikedBefore": "1",
+          "candidateType": "0",
+          "favoriteAdd": {
+            "collectAfter": "0",
+            "error": null,
+            "ms": 355,
+            "ok": false,
+            "preview": null,
+            "status": 200,
+            "statusCode": 0,
+            "statusMsg": null,
+            "verified": false,
+            "verifyTries": 8,
+            "workId": "7587495734237269297"
+          },
+          "favoriteRemove": {
+            "collectAfter": "0",
+            "error": null,
+            "ms": 244,
+            "ok": true,
+            "preview": null,
+            "status": 200,
+            "statusCode": 0,
+            "statusMsg": null,
+            "verified": true,
+            "verifyTries": 1,
+            "workId": "7587495734237269297"
+          },
+          "finishedAt": 1798627292750,
+          "folderAdd": {
+            "error": null,
+            "folderId": "7725039561558251304",
+            "folderItemsAfter": [],
+            "ms": 249,
+            "ok": false,
+            "preview": null,
+            "status": 200,
+            "statusCode": 0,
+            "statusMsg": "",
+            "verified": false,
+            "verifyTries": 8,
+            "workId": "7587495734237269297"
+          },
+          "folderCreate": {
+            "collectsIdStr": "7725039561558251304",
+            "error": null,
+            "folderId": "7725039561558251304",
+            "folderStatus": "1",
+            "ms": 379,
+            "name": "rs-probe-w",
+            "ok": true,
+            "preview": null,
+            "secretForRename": "0",
+            "status": 200,
+            "statusCode": 0,
+            "statusMsg": "",
+            "verified": true,
+            "verifyTries": 1
+          },
+          "folderCreatedAt": 1798627247072,
+          "folderDelete": {
+            "error": null,
+            "folderId": "7725039561558251304",
+            "folderStillListed": false,
+            "ms": 357,
+            "ok": true,
+            "rawPreview": null,
+            "status": 200,
+            "statusCode": 0,
+            "statusMsg": "",
+            "verified": true,
+            "verifyTries": 1
+          },
+          "folderId": null,
+          "folderName": "整理夹二",
+          "folderRemove": {
+            "error": null,
+            "folderId": "7725039561558251304",
+            "folderItemsAfter": [],
+            "ms": 317,
+            "ok": true,
+            "preview": null,
+            "status": 200,
+            "statusCode": 0,
+            "statusMsg": "",
+            "verified": true,
+            "verifyTries": 1,
+            "workId": "7587495734237269297"
+          },
+          "folderRename": {
+            "error": null,
+            "folderId": "7725039561558251304",
+            "from": "rs-probe-w",
+            "ms": 304,
+            "nameAfter": "整理夹二",
+            "ok": true,
+            "preview": null,
+            "status": 200,
+            "statusCode": 0,
+            "statusMsg": "",
+            "to": "整理夹二",
+            "verified": true,
+            "verifyTries": 1,
+            "waitedMs": 32240
+          },
+          "folderSecret": "0",
+          "folderStatus": "1",
+          "folderTouchedAt": 1798627255101,
+          "href": "https://www.douyin.com/user/self?showTab=like",
+          "inFlight": null,
+          "loggedIn": true,
+          "nickname": "i miss you",
+          "readyState": "interactive",
+          "running": false,
+          "secUid": "MS4wLjABAAAAlnGW-zZFQjxBBQk7djxjGIrvgEsFo1JMJW_IkPK4x0L5iB6Y6-EMkVZ4K2a_c8Zt",
+          "self": {
+            "error": null,
+            "ms": 443,
+            "nickname": "i miss you",
+            "ok": true,
+            "secUid": "MS4wLjABAAAAlnGW-zZFQjxBBQk7djxjGIrvgEsFo1JMJW_IkPK4x0L5iB6Y6-EMkVZ4K2a_c8Zt",
+            "status": 200,
+            "statusCode": 0,
+            "statusMsg": null
+          },
+          "snapshot": {
+            "candidate": "7587495734237269297",
+            "candidateCollectBefore": "0",
+            "candidateLikedBefore": "1",
+            "candidateType": "0",
+            "favorites": {
+              "items": 3,
+              "ms": 287,
+              "statusCode": 0
+            },
+            "folders": {
+              "count": 1,
+              "existingTestFolder": false,
+              "ms": 228,
+              "statusCode": 0
+            },
+            "likes": {
+              "items": 18,
+              "ms": 1145,
+              "statusCode": 0
+            },
+            "ok": true,
+            "triedDetails": 1,
+            "unlikeTarget": "7699453259714576794"
+          },
+          "startedAt": 1798627236637,
+          "steps": [
+            {
+              "ms": 443,
+              "name": "self",
+              "note": null,
+              "ok": true,
+              "status": 200,
+              "statusCode": 0,
+              "verified": null
+            },
+            {
+              "ms": null,
+              "name": "snapshot",
+              "note": null,
+              "ok": true,
+              "status": null,
+              "statusCode": null,
+              "verified": null
+            },
+            {
+              "ms": 355,
+              "name": "favoriteAdd",
+              "note": null,
+              "ok": false,
+              "status": 200,
+              "statusCode": 0,
+              "verified": false
+            },
+            {
+              "ms": 379,
+              "name": "folderCreate",
+              "note": null,
+              "ok": true,
+              "status": 200,
+              "statusCode": 0,
+              "verified": true
+            },
+            {
+              "ms": 249,
+              "name": "folderAdd",
+              "note": null,
+              "ok": false,
+              "status": 200,
+              "statusCode": 0,
+              "verified": false
+            },
+            {
+              "ms": 317,
+              "name": "folderRemove",
+              "note": null,
+              "ok": true,
+              "status": 200,
+              "statusCode": 0,
+              "verified": true
+            },
+            {
+              "ms": 304,
+              "name": "folderRename",
+              "note": null,
+              "ok": true,
+              "status": 200,
+              "statusCode": 0,
+              "verified": true
+            },
+            {
+              "ms": 357,
+              "name": "folderDelete",
+              "note": null,
+              "ok": true,
+              "status": 200,
+              "statusCode": 0,
+              "verified": true
+            },
+            {
+              "ms": 244,
+              "name": "favoriteRemove",
+              "note": null,
+              "ok": true,
+              "status": 200,
+              "statusCode": 0,
+              "verified": true
+            },
+            {
+              "ms": null,
+              "name": "unlike",
+              "note": "skip unlike (MYLIKE_SPIKE_SKIP_UNLIKE=1)",
+              "ok": false,
+              "status": null,
+              "statusCode": null,
+              "verified": null
+            }
+          ],
+          "unlike": {
+            "note": "skip unlike (MYLIKE_SPIKE_SKIP_UNLIKE=1)",
+            "ok": false
+          },
+          "unlikeTarget": "7699453259714576794",
+          "visibility": "visible"
+        },
+        "rustAborts": 0,
+        "skipped": 1,
+        "skippedReason": null,
+        "total": 10
+      },
+      "ok": false
+    }
+  },
+  "finishedAt": "2026-12-30T10:41:33.257Z",
+  "startedAt": "2026-12-30T10:40:12.232Z"
+}

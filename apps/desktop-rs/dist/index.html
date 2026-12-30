@@ -1,0 +1,457 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>MyLike · Rust/Tauri 可行性探针</title>
+<style>
+  :root { color-scheme: dark; }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0; padding: 22px 26px 34px; background: #14161c; color: #e7e9ee;
+    font: 14px/1.55 "Segoe UI", "Microsoft YaHei", system-ui, sans-serif;
+  }
+  header { display: flex; align-items: baseline; gap: 12px; margin-bottom: 6px; }
+  header h1 { font-size: 20px; margin: 0; font-weight: 650; letter-spacing: .2px; }
+  .sub { color: #8a91a3; font-size: 12.5px; }
+  .meta { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px 18px; margin: 14px 0 18px; }
+  .meta div { background: #1b1e27; border: 1px solid #262a36; border-radius: 8px; padding: 8px 12px; font-size: 12px; color: #aab1c2; overflow-wrap: anywhere; }
+  .meta b { color: #dfe3ec; font-weight: 600; }
+  .cards { display: grid; gap: 14px; }
+  .card { background: #181b23; border: 1px solid #262a36; border-radius: 12px; padding: 16px 18px; }
+  .card h2 { margin: 0 0 4px; font-size: 15px; font-weight: 650; display: flex; align-items: center; gap: 10px; }
+  .badge { font-size: 11.5px; padding: 2px 9px; border-radius: 999px; font-weight: 600; letter-spacing: .2px; }
+  .badge.idle { background: #262b38; color: #9aa3b7; }
+  .badge.running { background: #1f3654; color: #8ec5ff; }
+  .badge.ok { background: #1c3a2b; color: #7fe0a8; }
+  .badge.fail { background: #44222a; color: #ff9dae; }
+  .desc { color: #8f96a8; font-size: 12.5px; margin-bottom: 10px; }
+  pre { margin: 0; background: #101218; border: 1px solid #232733; border-radius: 8px; padding: 10px 12px; font: 12px/1.5 Consolas, "Cascadia Mono", monospace; color: #c7cddb; max-height: 190px; overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere; }
+  .row { display: flex; align-items: center; gap: 10px; margin-top: 10px; }
+  button { background: #2a3040; color: #dfe4ef; border: 1px solid #3a4358; border-radius: 8px; padding: 6px 14px; font-size: 12.5px; cursor: pointer; }
+  button:hover { background: #333b50; }
+  button:disabled { opacity: .45; cursor: default; }
+  .primary { background: #2f5ea8; border-color: #3d73c8; color: #fff; }
+  .primary:hover { background: #376bc0; }
+  .hint { color: #6f7789; font-size: 12px; }
+  footer { margin-top: 18px; display: flex; align-items: center; gap: 12px; }
+  #summary { color: #9aa3b7; font-size: 12.5px; }
+</style>
+</head>
+<body>
+  <header>
+    <h1>MyLike · Rust/Tauri 可行性探针</h1>
+    <span class="sub">Tauri 2 + WebView2，验证重构前最不确定的四件事</span>
+  </header>
+  <div class="meta" id="meta"></div>
+  <div class="cards">
+    <section class="card" id="card-sqlite">
+      <h2>1. 旧数据兼容：用 Rust 读现有 SQLite <span class="badge idle">待运行</span></h2>
+      <div class="desc">复制 <code>%APPDATA%\MyLikeElectron\mylike.sqlite</code> 到临时目录，用 rusqlite 打开并统计表行数（不触碰原库）。</div>
+      <pre>—</pre>
+    </section>
+    <section class="card" id="card-range">
+      <h2>2. 本地媒体流：自定义协议 + Range <span class="badge idle">待运行</span></h2>
+      <div class="desc">页面用 <code>fetch('http://mylike.localhost/media/range-test', { headers: { Range: 'bytes=100-199' } })</code> 请求 Rust 注册的协议，校验 206、Content-Range 与字节内容。</div>
+      <pre>—</pre>
+    </section>
+    <section class="card" id="card-douyin">
+      <h2>3. 抖音页面自动化：独立 WebView2 配置目录 + executeScript <span class="badge idle">待运行</span></h2>
+      <div class="desc">用独立 data_directory 打开抖音「我的喜欢」页，在页面上下文执行脚本并取回结果。这是 Electron 主进程里最核心的能力。</div>
+      <div class="row">
+        <button class="primary" id="btn-douyin">运行探针（会打开抖音窗口）</button>
+        <span class="hint">不登录也可验证脚本注入</span>
+      </div>
+      <pre style="margin-top:10px">—</pre>
+    </section>
+    <section class="card" id="card-env">
+      <h2>4. WebView2 环境 <span class="badge idle">—</span></h2>
+      <div class="desc">当前 WebView2 的 UA 与运行时信息，确认和 Electron 内置 Chromium 的差异。</div>
+      <pre>—</pre>
+    </section>
+    <section class="card" id="card-likes">
+      <h2>5. 真实请求：在 WebView2 页面里拉一页喜欢列表 <span class="badge idle">待运行</span></h2>
+      <div class="desc">复用已打开的抖音窗口，等 DOM 就绪后把 <code>page-request.ts</code> 的 likes 请求在页面上下文执行（结果写 <code>window.__mylikeProbe</code> 再轮询，因为 WebView2 的 ExecuteScript 不 await Promise）。</div>
+      <div class="row">
+        <button class="primary" id="btn-likes">运行探针（需要已打开抖音窗口）</button>
+        <span class="hint">未登录时身份接口返回 status_code=8；喜欢列表接口在未登录会话会挂起，登录后才能验证端到端</span>
+      </div>
+      <pre style="margin-top:10px">—</pre>
+    </section>
+    <section class="card" id="card-collection">
+      <h2>6. 其余只读接口 + 连续分页（风控观察） <span class="badge idle">待运行</span></h2>
+      <div class="desc">同一个抖音窗口里顺序跑：身份 → 喜欢列表连续 3 页（观察分页去重与验证码）→ 收藏列表（POST）→ 收藏夹 → 收藏夹内容 → 收藏合集 → 合集作品 → 作品详情 → 评论 → 评论回复 → 弹幕。全部只读，不改任何云端数据。</div>
+      <div class="row">
+        <button class="primary" id="btn-collection">运行探针（需要已登录的抖音窗口）</button>
+        <span class="hint">11 步约 13 个请求，间隔 600ms；若出现验证页会记录在 riskAfter</span>
+      </div>
+      <pre style="margin-top:10px">—</pre>
+    </section>
+    <section class="card" id="card-hang" style="display:none">
+      <h2>7. 挂起超时兜底：Rust 侧墙钟 abort <span class="badge idle">待运行</span></h2>
+      <div class="desc">页面脚本不设任何定时器，只请求一个会挂起的 URL；Rust 每 500ms 轮询、15s 时 eval 触发 <code>__mylikeProbeAbort</code>，验证脚本能在 ~15s 结束，而不是被平台挂到 80 多秒。</div>
+      <pre>—</pre>
+    </section>
+    <section class="card" id="card-isolation">
+      <h2>8. 多账号隔离：两个独立 profile 同时在线 <span class="badge idle">待运行</span></h2>
+      <div class="desc">同时打开两个使用不同 WebView2 data_directory 的抖音窗口（<code>douyin-probe</code> 主号 / <code>douyin-probe-2</code> 小号），各自请求 <code>profile/self</code>，确认 Cookie 互不干扰、账号不同。</div>
+      <div class="row">
+        <button id="btn-open-account2">打开小号窗口（扫码登录）</button>
+        <button class="primary" id="btn-isolation">运行隔离探针</button>
+      </div>
+      <pre style="margin-top:10px">—</pre>
+    </section>
+    <section class="card" id="card-write">
+      <h2>9. 写操作（仅小号）：收藏 / 收藏夹 / 取消点赞 <span class="badge idle">待运行</span></h2>
+      <div class="desc">在 <code>douyin-probe-2</code> 小号窗口里按序执行并逐步读回校验：收藏 → 新建收藏夹 → 重命名 → 移入 → 移出 → 删除收藏夹 → 取消收藏 → 取消点赞（最后一步不可逆）。</div>
+      <div class="row">
+        <button class="primary" id="btn-write">运行写操作探针</button>
+        <span class="hint">会改动小号的收藏/点赞数据；不要在主号窗口运行</span>
+      </div>
+      <pre style="margin-top:10px">—</pre>
+    </section>
+  </div>
+  <footer>
+    <button id="btn-save">保存探针报告</button>
+    <span id="summary">等待探针运行…</span>
+  </footer>
+
+<script>
+  window.__spikeErrors = [];
+  window.addEventListener('error', (e) => { window.__spikeErrors.push(String(e.message || e.error)); });
+  window.addEventListener('unhandledrejection', (e) => { window.__spikeErrors.push('unhandled: ' + String(e.reason)); });
+  const invoke = window.__TAURI__ && window.__TAURI__.core && window.__TAURI__.core.invoke;
+  const log = (message) => { try { invoke('spike_log', { message: String(message) }); } catch (e) {} };
+  const $ = (sel) => document.querySelector(sel);
+  const results = { startedAt: new Date().toISOString(), checks: {} };
+  const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+
+  function setCard(id, state, detail) {
+    const card = document.getElementById('card-' + id);
+    const badge = card.querySelector('.badge');
+    badge.className = 'badge ' + state;
+    badge.textContent = ({ idle: '待运行', running: '运行中', ok: '通过', fail: '失败' })[state] || '—';
+    if (detail !== undefined) {
+      const pre = card.querySelector('pre');
+      pre.textContent = typeof detail === 'string' ? detail : JSON.stringify(detail, null, 2);
+    }
+  }
+  function updateSummary() {
+    const vals = Object.values(results.checks);
+    const ok = vals.filter((c) => c.ok === true).length;
+    const fail = vals.filter((c) => c.ok === false).length;
+    $('#summary').textContent = `已完成 ${vals.length} 项：通过 ${ok}，失败 ${fail}`;
+  }
+  function record(name, ok, detail) {
+    results.checks[name] = { ok, at: new Date().toISOString(), detail };
+    updateSummary();
+  }
+
+  async function probeEnv() {
+    const env = {
+      userAgent: navigator.userAgent,
+      platform: navigator.platform,
+      language: navigator.language,
+      hardwareConcurrency: navigator.hardwareConcurrency,
+      deviceMemory: navigator.deviceMemory,
+      tauriGlobal: !!window.__TAURI__,
+      location: location.href
+    };
+    setCard('env', 'ok', env);
+    record('env', true, env);
+  }
+
+  async function probeSqlite() {
+    setCard('sqlite', 'running', '正在读取…');
+    try {
+      const r = await invoke('probe_sqlite');
+      setCard('sqlite', r.ok ? 'ok' : 'fail', r);
+      record('sqlite', !!r.ok, r);
+    } catch (e) {
+      setCard('sqlite', 'fail', String(e));
+      record('sqlite', false, { error: String(e) });
+    }
+  }
+
+  async function probeRange() {
+    setCard('range', 'running', '正在请求 Range…');
+    try {
+      const url = 'http://mylike.localhost/media/range-test';
+      log('range: fetch partial start');
+      const partial = await fetch(url, { headers: { Range: 'bytes=100-199' }, signal: AbortSignal.timeout(8000) });
+      log('range: partial status ' + partial.status);
+      const buf = new Uint8Array(await partial.arrayBuffer());
+      const expected = Array.from({ length: 100 }, (_, i) => (100 + i) % 251);
+      const bytesMatch = buf.length === 100 && expected.every((v, i) => buf[i] === v);
+      const full = await fetch(url, { signal: AbortSignal.timeout(8000) });
+      log('range: full status ' + full.status);
+      const fullBuf = new Uint8Array(await full.arrayBuffer());
+      const bad = await fetch(url, { headers: { Range: 'bytes=999999-' }, signal: AbortSignal.timeout(8000) });
+      log('range: bad status ' + bad.status);
+      const detail = {
+        partialStatus: partial.status,
+        contentRange: partial.headers.get('content-range'),
+        contentLength: partial.headers.get('content-length'),
+        acceptRanges: partial.headers.get('accept-ranges'),
+        receivedBytes: buf.length,
+        bytesMatch,
+        fullStatus: full.status,
+        fullBytes: fullBuf.length,
+        outOfRangeStatus: bad.status
+      };
+      const ok = partial.status === 206 && detail.contentRange === 'bytes 100-199/65536' &&
+        detail.contentLength === '100' && bytesMatch && full.status === 200 &&
+        fullBuf.length === 65536 && bad.status === 416;
+      detail.ok = ok;
+      setCard('range', ok ? 'ok' : 'fail', detail);
+      record('range', ok, detail);
+    } catch (e) {
+      setCard('range', 'fail', String(e && e.stack || e));
+      record('range', false, { error: String(e) });
+    }
+  }
+
+  async function probeDouyin() {
+    const btn = $('#btn-douyin');
+    btn.disabled = true;
+    setCard('douyin', 'running', '等待抖音页面加载并执行脚本…');
+    try {
+      await invoke('probe_douyin', { account: 'probe' });
+      let result = null;
+      for (let i = 0; i < 60; i++) {
+        await sleep(1000);
+        const r = await invoke('probe_douyin_result');
+        if (r && r.running === false) { result = r; break; }
+      }
+      if (!result) {
+        const timeout = { ok: false, error: '等待页面加载超时（60s），可能网络慢或未加载完成', running: false };
+        setCard('douyin', 'fail', timeout);
+        record('douyin', false, timeout);
+      } else {
+        const ok = !!result.ok && typeof result.href === 'string' && result.href.includes('douyin.com');
+        result.ok = ok;
+        setCard('douyin', ok ? 'ok' : 'fail', result);
+        record('douyin', ok, result);
+      }
+    } catch (e) {
+      setCard('douyin', 'fail', String(e));
+      record('douyin', false, { error: String(e) });
+    } finally {
+      btn.disabled = false;
+    }
+  }
+
+  async function probeLikes() {
+    const btn = $('#btn-likes');
+    btn.disabled = true;
+    setCard('likes', 'running', '等待页面就绪并请求喜欢列表…');
+    try {
+      const r = await invoke('probe_likes');
+      setCard('likes', r.ok ? 'ok' : 'fail', r);
+      record('likes', !!r.ok, r);
+    } catch (e) {
+      setCard('likes', 'fail', String(e));
+      record('likes', false, { error: String(e) });
+    } finally {
+      btn.disabled = false;
+    }
+  }
+
+  async function probeCollection() {
+    const btn = $('#btn-collection');
+    btn.disabled = true;
+    setCard('collection', 'running', '顺序请求收藏/收藏夹/详情/评论，并翻 3 页喜欢列表…');
+    try {
+      const r = await invoke('probe_collection');
+      const brief = {
+        ok: r.ok,
+        finished: r.finished,
+        loggedIn: r.loggedIn,
+        passed: r.passed,
+        total: r.total,
+        skipped: r.skipped,
+        failed: r.failed,
+        riskAfter: r.riskAfter,
+        rustAborts: r.rustAborts,
+        abortReasons: r.result && r.result.abortReasons,
+        steps: r.result && r.result.steps,
+        likesPages: r.result && r.result.likesPages,
+        favorites: r.result && r.result.favorites,
+        folders: r.result && r.result.folders,
+        folderItems: r.result && r.result.folderItems,
+        mixList: r.result && r.result.mixList,
+        mixItems: r.result && r.result.mixItems,
+        detail: r.result && r.result.detail,
+        comments: r.result && r.result.comments,
+        commentReplies: r.result && r.result.commentReplies,
+        danmaku: r.result && r.result.danmaku
+      };
+      setCard('collection', r.ok ? 'ok' : 'fail', brief);
+      record('collection', !!r.ok, r);
+    } catch (e) {
+      setCard('collection', 'fail', String(e));
+      record('collection', false, { error: String(e) });
+    } finally {
+      btn.disabled = false;
+    }
+  }
+
+  async function probeHang(url) {
+    $('#card-hang').style.display = '';
+    setCard('hang', 'running', '挂起 ' + url + '，等待 Rust 15s 超时兜底…');
+    try {
+      const r = await invoke('probe_hang', { url });
+      setCard('hang', r.ok ? 'ok' : 'fail', r);
+      record('hang', !!r.ok, r);
+    } catch (e) {
+      setCard('hang', 'fail', String(e));
+      record('hang', false, { error: String(e) });
+    }
+  }
+
+  async function openAccount2() {
+    try {
+      const r = await invoke('open_account2');
+      setCard('isolation', 'idle', '小号窗口已打开：' + (r.profileDir || '') + '\n请在该窗口扫码登录小号，完成后点「运行隔离探针」。');
+    } catch (e) {
+      setCard('isolation', 'fail', String(e));
+    }
+  }
+
+  async function probeIsolation() {
+    const btn = $('#btn-isolation');
+    btn.disabled = true;
+    setCard('isolation', 'running', '对比两个 profile 的登录身份…');
+    try {
+      const r = await invoke('probe_isolation');
+      const brief = {
+        ok: r.ok,
+        mainLoggedIn: r.mainLoggedIn,
+        secondLoggedIn: r.secondLoggedIn,
+        sameAccount: r.sameAccount,
+        main: r.main && { nickname: r.main.nickname, secUidPrefix: r.main.secUid ? String(r.main.secUid).slice(0, 14) + '…' : null, cookieLength: r.main.cookieLength },
+        second: r.second && { nickname: r.second.nickname, secUidPrefix: r.second.secUid ? String(r.second.secUid).slice(0, 14) + '…' : null, cookieLength: r.second.cookieLength }
+      };
+      setCard('isolation', r.ok ? 'ok' : 'fail', brief);
+      record('isolation', !!r.ok, r);
+    } catch (e) {
+      setCard('isolation', 'fail', String(e));
+      record('isolation', false, { error: String(e) });
+    } finally {
+      btn.disabled = false;
+    }
+  }
+
+  async function probeWrite() {
+    const btn = $('#btn-write');
+    btn.disabled = true;
+    setCard('write', 'running', '在小号窗口里执行写操作并逐步读回校验…');
+    try {
+      const r = await invoke('probe_write');
+      const brief = {
+        ok: r.ok,
+        finished: r.finished,
+        loggedIn: r.loggedIn,
+        passed: r.passed,
+        total: r.total,
+        skipped: r.skipped,
+        failed: r.failed,
+        rustAborts: r.rustAborts,
+        skippedReason: r.skippedReason,
+        nickname: r.result && r.result.nickname,
+        steps: r.result && r.result.steps,
+        favoriteAdd: r.result && r.result.favoriteAdd,
+        folderCreate: r.result && r.result.folderCreate,
+        folderRename: r.result && r.result.folderRename,
+        folderAdd: r.result && r.result.folderAdd,
+        folderRemove: r.result && r.result.folderRemove,
+        folderDelete: r.result && r.result.folderDelete,
+        favoriteRemove: r.result && r.result.favoriteRemove,
+        unlike: r.result && r.result.unlike
+      };
+      setCard('write', r.ok ? 'ok' : 'fail', brief);
+      record('write', !!r.ok, r);
+    } catch (e) {
+      setCard('write', 'fail', String(e));
+      record('write', false, { error: String(e) });
+    } finally {
+      btn.disabled = false;
+    }
+  }
+
+  async function saveReport() {
+    results.finishedAt = new Date().toISOString();
+    try {
+      const path = await invoke('save_report', { report: results });
+      $('#summary').textContent = '报告已保存：' + path;
+    } catch (e) {
+      $('#summary').textContent = '保存失败：' + e;
+    }
+  }
+
+  $('#btn-douyin').addEventListener('click', async () => {
+    await probeDouyin();
+  });
+  $('#btn-likes').addEventListener('click', async () => {
+    await probeLikes();
+  });
+  $('#btn-collection').addEventListener('click', async () => {
+    await probeCollection();
+  });
+  $('#btn-open-account2').addEventListener('click', async () => {
+    await openAccount2();
+  });
+  $('#btn-isolation').addEventListener('click', async () => {
+    await probeIsolation();
+  });
+  $('#btn-write').addEventListener('click', async () => {
+    await probeWrite();
+  });
+  $('#btn-save').addEventListener('click', saveReport);
+
+  (async () => {
+    log('boot start');
+    let flags = { auto: false };
+    try { flags = await invoke('probe_flags'); } catch (e) { log('probe_flags failed: ' + e); }
+    log('flags: ' + JSON.stringify(flags));
+    const meta = $('#meta');
+    meta.innerHTML = `
+      <div><b>数据目录：</b>${flags.profileDir || '—'}</div>
+      <div><b>小号目录：</b>${flags.account2ProfileDir || '—'}</div>
+      <div><b>报告路径：</b>${flags.reportPath || '—'}</div>
+      <div><b>旧库路径：</b>${flags.dbPath || '—'}</div>
+      <div><b>自动模式：</b>${flags.auto ? '是（启动后自动运行全部探针）' : '否'}</div>`;
+    await probeEnv();
+    await probeSqlite();
+    log('before range');
+    await probeRange();
+    log('after range');
+    if (flags.auto) {
+      log('auto: douyin probe start');
+      await probeDouyin();
+      log('auto: douyin probe done');
+      log('auto: likes probe start');
+      await probeLikes();
+      log('auto: likes probe done');
+      log('auto: collection probe start');
+      await probeCollection();
+      log('auto: collection probe done');
+      if (flags.hangUrl) {
+        log('auto: hang probe start');
+        await probeHang(flags.hangUrl);
+        log('auto: hang probe done');
+      }
+      if (flags.write) {
+        log('auto: isolation probe start');
+        await probeIsolation();
+        log('auto: isolation probe done');
+        log('auto: write probe start');
+        await probeWrite();
+        log('auto: write probe done');
+      }
+      await saveReport();
+    }
+  })();
+</script>
+</body>
+</html>

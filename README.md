@@ -10,9 +10,10 @@
 
 上游原版的收藏夹与云端保持一致；本仓库新增了只保存在本机的收藏夹，可按需写回抖音，并提供 AI 自动分类。
 
+> **v2.4.0 起使用 Rust / Tauri 新外壳**：登录态无法从旧版 Electron 迁移，首次启动请在「账号」里重新扫码登录；本地数据库、已缓存的封面与下载的文件都不受影响。
+
 [![Release](https://img.shields.io/github/v/release/hqing8156-prog/douyin-favorite-MyLike?style=flat-square&color=ff5c8a)](https://github.com/hqing8156-prog/douyin-favorite-MyLike/releases/latest)
 [![Windows x64](https://img.shields.io/badge/Windows-x64-5865f2?style=flat-square)](https://github.com/hqing8156-prog/douyin-favorite-MyLike/releases/latest)
-[![Build](https://github.com/hqing8156-prog/douyin-favorite-MyLike/actions/workflows/desktop.yml/badge.svg?branch=main)](https://github.com/hqing8156-prog/douyin-favorite-MyLike/actions/workflows/desktop.yml)
 [![License: MIT](https://img.shields.io/badge/License-MIT-6bb99b?style=flat-square)](LICENSE)
 
 [![Stars](https://img.shields.io/github/stars/hqing8156-prog/douyin-favorite-MyLike?style=flat-square&logo=github&label=Stars&color=f5c451)](https://github.com/hqing8156-prog/douyin-favorite-MyLike/stargazers)

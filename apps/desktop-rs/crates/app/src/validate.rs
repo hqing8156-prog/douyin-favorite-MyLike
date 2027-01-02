@@ -95,6 +95,21 @@ fn is_author_id(value: &str) -> bool {
             .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
 }
 
+/// `openExternalUrl.url`: `max(4096)` + `^https?:\/\/[^\s]+$` (scheme case-insensitive).
+pub(crate) fn is_external_url(value: &str) -> bool {
+    if value.chars().count() > 4096 {
+        return false;
+    }
+    let lower = value.to_ascii_lowercase();
+    let rest = lower
+        .strip_prefix("https://")
+        .or_else(|| lower.strip_prefix("http://"));
+    match rest {
+        Some(rest) => !rest.is_empty() && !value.chars().any(is_js_whitespace),
+        None => false,
+    }
+}
+
 /// `authorUrl`: `max(2048)` + `^https:\/\/[^\s]+$`.
 fn is_author_url(value: &str) -> bool {
     if value.chars().count() > 2048 {
@@ -1247,6 +1262,12 @@ pub fn validate(command: &str, input: &Value) -> Result<Value, AppError> {
         "copyText" => {
             reader.sized("text", 0, 1024)?;
         }
+        "openExternalUrl" => {
+            let value = reader.sized("url", 1, 4096)?;
+            if !is_external_url(&value) {
+                return Err(invalid());
+            }
+        }
         "openAuthorProfile" => {
             reader.uuid("accountId")?;
             let mut has_target = false;
@@ -1964,5 +1985,29 @@ mod tests {
                 "accountId": ACCOUNT, "title": "😀".repeat(31), "private": false
             }),
         );
+    }
+
+    #[test]
+    fn open_external_url_accepts_only_http_and_https_links() {
+        let parsed = parse(
+            "openExternalUrl",
+            json!({ "url": "https://cdn.jx3box.com/upload/post/2025/6/5/115555_7394854.pdf" }),
+        )
+        .unwrap();
+        assert_eq!(
+            parsed["url"],
+            "https://cdn.jx3box.com/upload/post/2025/6/5/115555_7394854.pdf"
+        );
+        parse("openExternalUrl", json!({ "url": "http://example.com/a?b=1" })).unwrap();
+        parse("openExternalUrl", json!({ "url": "HTTPS://EXAMPLE.COM/a" })).unwrap();
+
+        rejects("openExternalUrl", json!({}));
+        rejects("openExternalUrl", json!({ "url": "" }));
+        rejects("openExternalUrl", json!({ "url": "javascript:alert(1)" }));
+        rejects("openExternalUrl", json!({ "url": "file:///C:/Windows/win.ini" }));
+        rejects("openExternalUrl", json!({ "url": "ftp://example.com/a" }));
+        rejects("openExternalUrl", json!({ "url": "https://example.com/a b" }));
+        rejects("openExternalUrl", json!({ "url": "mailto:someone@example.com" }));
+        rejects("openExternalUrl", json!({ "url": format!("https://example.com/{}", "a".repeat(4096)) }));
     }
 }

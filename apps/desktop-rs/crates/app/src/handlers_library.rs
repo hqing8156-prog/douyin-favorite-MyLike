@@ -68,6 +68,17 @@ impl AppState {
                 app.active(&account_id).await?;
                 let result = app.store.call(&command, request)?;
                 if command != "queueProgress" {
+                    // The media cache only keeps what playback still needs: the
+                    // current work and the next one. Advancing to C drops B.
+                    if let Some(cache) = &app.media_cache {
+                        cache.retain_works(queued_work_ids(&result));
+                        let cache = cache.clone();
+                        if let Ok(handle) = tokio::runtime::Handle::try_current() {
+                            handle.spawn(async move {
+                                cache.prune_unretained().await;
+                            });
+                        }
+                    }
                     if command == "queueCreate" || command == "queueDismiss" {
                         app.bump_media_epoch();
                     }
@@ -666,6 +677,23 @@ async fn remote_media_branch(
     Ok(media)
 }
 
+/// Works whose cached media playback still needs: the current work, plus the
+/// next one while the queue is not completed.
+fn queued_work_ids(queue: &Value) -> Vec<String> {
+    let mut ids = Vec::new();
+    if let Some(work_id) = queue["work"]["id"].as_str() {
+        ids.push(work_id.to_string());
+    }
+    if !queue["completed"].as_bool().unwrap_or(false) {
+        if let Some(next_id) = queue["next"]["id"].as_str() {
+            if !ids.iter().any(|id| id == next_id) {
+                ids.push(next_id.to_string());
+            }
+        }
+    }
+    ids
+}
+
 /// `encodeURIComponent` for the local protocol path segments.
 fn encode_uri_component(value: &str) -> String {
     let mut out = String::with_capacity(value.len());
@@ -699,5 +727,21 @@ mod tests {
         assert_eq!(encode_uri_component("local-abc"), "local-abc");
         assert_eq!(encode_uri_component("a b"), "a%20b");
         assert_eq!(encode_uri_component("a/b"), "a%2Fb");
+    }
+
+    #[test]
+    fn queued_work_ids_keep_the_current_and_next_work_only() {
+        let playing = json!({ "work": { "id": "B" }, "next": { "id": "C" }, "completed": false });
+        assert_eq!(queued_work_ids(&playing), vec!["B", "C"]);
+
+        let last = json!({ "work": { "id": "D" }, "next": Value::Null, "completed": false });
+        assert_eq!(queued_work_ids(&last), vec!["D"]);
+
+        let completed = json!({ "work": { "id": "C" }, "next": { "id": "D" }, "completed": true });
+        assert_eq!(queued_work_ids(&completed), vec!["C"]);
+
+        // A single-work queue never lists the current work twice.
+        let single = json!({ "work": { "id": "A" }, "next": Value::Null, "completed": false });
+        assert_eq!(queued_work_ids(&single), vec!["A"]);
     }
 }

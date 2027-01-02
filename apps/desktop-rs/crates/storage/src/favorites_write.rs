@@ -1605,6 +1605,149 @@ fn delete_local_media_drawer(
     delete_local_media_folders(st, account_id, &ids)
 }
 
+/// Container drawers own the local-only folder created for them (new local
+/// drawers and collection-link imports). Deleting such a drawer removes that
+/// folder with the works it imported: works no other folder still holds lose
+/// their favorite mark and are dropped once nothing else references them.
+/// Child folders only lose their grouping and keep their own works.
+fn delete_drawer_container(st: &Storage, account_id: &str, drawer_id: &str) -> Result<(), AppError> {
+    let work_ids: Vec<String> = query_rows(
+        &st.conn,
+        "SELECT workId FROM saved_members WHERE accountId=? AND folderId=?",
+        params![account_id, drawer_id],
+    )?
+    .into_iter()
+    .filter_map(|row| row["workId"].as_str().map(String::from))
+    .collect();
+    st.conn
+        .execute(
+            "DELETE FROM favorite_drawers WHERE accountId=? AND folderId=?",
+            params![account_id, drawer_id],
+        )
+        .map_err(sql_err)?;
+    for sql in [
+        "DELETE FROM favorite_drawer_members WHERE accountId=? AND drawerId=?",
+        "DELETE FROM favorite_drawer_sources WHERE accountId=? AND drawerId=?",
+        "DELETE FROM favorite_write_ops WHERE accountId=? AND folderId=?",
+        "DELETE FROM favorite_folder_overrides WHERE accountId=? AND folderId=?",
+        "DELETE FROM favorite_member_overrides WHERE accountId=? AND folderId=?",
+        "DELETE FROM favorite_folder_links WHERE accountId=? AND localId=?",
+        "DELETE FROM saved_members WHERE accountId=? AND folderId=?",
+        "DELETE FROM saved_folders WHERE accountId=? AND id=?",
+    ] {
+        st.conn
+            .execute(sql, params![account_id, drawer_id])
+            .map_err(sql_err)?;
+    }
+    purge_works(st, &work_ids)?;
+    Ok(())
+}
+
+/// Drops the given works from every table that references them: likes, favorite
+/// folders, saved markers, playback queues, cover refresh bookkeeping and local
+/// indexes. Deleting a drawer deletes its works outright, even when they also
+/// live in the likes list or another folder.
+fn purge_works(st: &Storage, work_ids: &[String]) -> Result<(), AppError> {
+    if work_ids.is_empty() {
+        return Ok(());
+    }
+    let doomed: std::collections::HashSet<&str> =
+        work_ids.iter().map(String::as_str).collect();
+    // Read the affected queues first so positions and currentIndex can be
+    // rebuilt after the rows disappear.
+    let mut queue_ids: Vec<String> = Vec::new();
+    for work_id in work_ids {
+        for row in query_rows(
+            &st.conn,
+            "SELECT DISTINCT queueId FROM playback_items WHERE workId=?",
+            [work_id],
+        )? {
+            if let Some(id) = row["queueId"].as_str() {
+                if !queue_ids.iter().any(|q| q == id) {
+                    queue_ids.push(id.to_string());
+                }
+            }
+        }
+    }
+    let mut queues: Vec<(String, Vec<(i64, String)>, usize)> = Vec::new();
+    for queue_id in queue_ids {
+        let items: Vec<(i64, String)> = query_rows(
+            &st.conn,
+            "SELECT rowid AS rid, workId FROM playback_items WHERE queueId=? ORDER BY position",
+            [&queue_id],
+        )?
+        .iter()
+        .map(|row| {
+            (
+                row["rid"].as_i64().unwrap_or(0),
+                row["workId"].as_str().unwrap_or("").to_string(),
+            )
+        })
+        .collect();
+        let current_index = query_opt(
+            &st.conn,
+            "SELECT currentIndex FROM playback_queues WHERE id=?",
+            [&queue_id],
+        )?
+        .and_then(|row| row["currentIndex"].as_i64())
+        .unwrap_or(0)
+        .max(0) as usize;
+        queues.push((queue_id, items, current_index));
+    }
+    for work_id in work_ids {
+        for sql in [
+            "DELETE FROM playback_items WHERE workId=?",
+            "DELETE FROM favorite_member_overrides WHERE workId=?",
+            "DELETE FROM saved_members WHERE workId=?",
+            "DELETE FROM saved_items WHERE workId=?",
+            "DELETE FROM liked_order WHERE workId=?",
+            "DELETE FROM account_items WHERE workId=?",
+            "DELETE FROM cover_refresh_completed WHERE workId=?",
+            "DELETE FROM local_works WHERE workId=?",
+            "DELETE FROM works WHERE id=?",
+        ] {
+            st.conn.execute(sql, [work_id]).map_err(sql_err)?;
+        }
+    }
+    for (queue_id, items, current_index) in queues {
+        let current_work = items.get(current_index).map(|(_, work)| work.clone());
+        let kept: Vec<(i64, String)> = items
+            .into_iter()
+            .filter(|(_, work)| !doomed.contains(work.as_str()))
+            .collect();
+        for (index, (rid, _)) in kept.iter().enumerate() {
+            st.conn
+                .execute(
+                    "UPDATE playback_items SET position=? WHERE rowid=?",
+                    params![-(index as i64) - 1, rid],
+                )
+                .map_err(sql_err)?;
+        }
+        for (index, (rid, _)) in kept.iter().enumerate() {
+            st.conn
+                .execute(
+                    "UPDATE playback_items SET position=? WHERE rowid=?",
+                    params![index as i64, rid],
+                )
+                .map_err(sql_err)?;
+        }
+        let next_index = match current_work {
+            Some(work) => kept
+                .iter()
+                .position(|(_, kept_work)| *kept_work == work)
+                .unwrap_or_else(|| current_index.min(kept.len().saturating_sub(1))),
+            None => 0,
+        };
+        st.conn
+            .execute(
+                "UPDATE playback_queues SET currentIndex=?, total=?, updatedAt=? WHERE id=?",
+                params![next_index as i64, kept.len() as i64, now_ms(), &queue_id],
+            )
+            .map_err(sql_err)?;
+    }
+    Ok(())
+}
+
 pub fn drawer_delete(st: &mut Storage, input: &Value) -> Result<Value, AppError> {
     let account_id = s(input, "accountId")?.to_string();
     let drawer_id = s(input, "drawerId")?.to_string();
@@ -1614,6 +1757,20 @@ pub fn drawer_delete(st: &mut Storage, input: &Value) -> Result<Value, AppError>
         };
         if bool_of(&drawer, "localMedia") {
             delete_local_media_drawer(st, &account_id, &drawer_id)?;
+            return Ok(json!({ "drawerId": drawer_id, "title": drawer["title"] }));
+        }
+        let container = query_opt(
+            &st.conn,
+            "SELECT container FROM favorite_drawers WHERE accountId=? AND folderId=?",
+            params![&account_id, &drawer_id],
+        )?
+        .map(|row| row["container"].as_i64().unwrap_or(0))
+        .unwrap_or(0);
+        let owned_folder = find_folder(st, &account_id, &drawer_id, true)?
+            .map(|folder| bool_of(&folder, "managedLocally") && bool_of(&folder, "localOnly"))
+            .unwrap_or(false);
+        if container == 1 && owned_folder {
+            delete_drawer_container(st, &account_id, &drawer_id)?;
             return Ok(json!({ "drawerId": drawer_id, "title": drawer["title"] }));
         }
         st.conn

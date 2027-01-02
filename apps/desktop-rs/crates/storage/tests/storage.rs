@@ -172,6 +172,66 @@ fn rejects_newer_database_version() {
 }
 
 #[test]
+fn rewrites_legacy_local_cover_urls_for_the_http_origin() {
+    let dir = temp_dir("local-cover-url");
+    let file = dir.join("db.sqlite");
+    {
+        let st = Storage::open(&file, ResourceOrigin::Scheme).unwrap();
+        for (id, cover) in [
+            ("local-legacy", "mylike://local/cover/local-legacy"),
+            (
+                "local-http",
+                "http://mylike.localhost/local/cover/local-http",
+            ),
+            ("remote", "https://p3.douyinpic.com/cover.jpg"),
+        ] {
+            st.conn()
+                .execute(
+                    "INSERT INTO works(id,title,author,publishedAt,coverUrl,mediaType,isLive) VALUES(?,?,?,?,?,?,0)",
+                    rusqlite::params![id, "t", "a", 1700000000i64, cover, "video"],
+                )
+                .unwrap();
+        }
+    }
+    let cover_of = |st: &Storage, id: &str| -> Option<String> {
+        st.conn()
+            .query_row("SELECT coverUrl FROM works WHERE id=?", [id], |r| r.get(0))
+            .unwrap()
+    };
+
+    // The Electron origin keeps its stored addresses.
+    let scheme = Storage::open(&file, ResourceOrigin::Scheme).unwrap();
+    assert_eq!(
+        cover_of(&scheme, "local-legacy").as_deref(),
+        Some("mylike://local/cover/local-legacy")
+    );
+    drop(scheme);
+
+    // Opening under the WebView2 origin rewrites only the legacy local covers.
+    let st = Storage::open(&file, ResourceOrigin::HttpLocalhost).unwrap();
+    assert_eq!(
+        cover_of(&st, "local-legacy").as_deref(),
+        Some("http://mylike.localhost/local/cover/local-legacy")
+    );
+    assert_eq!(
+        cover_of(&st, "local-http").as_deref(),
+        Some("http://mylike.localhost/local/cover/local-http")
+    );
+    assert_eq!(
+        cover_of(&st, "remote").as_deref(),
+        Some("https://p3.douyinpic.com/cover.jpg")
+    );
+    drop(st);
+
+    // Reopening is a no-op.
+    let again = Storage::open(&file, ResourceOrigin::HttpLocalhost).unwrap();
+    assert_eq!(
+        cover_of(&again, "local-legacy").as_deref(),
+        Some("http://mylike.localhost/local/cover/local-legacy")
+    );
+}
+
+#[test]
 fn migrates_v1_database_and_writes_backups() {
     let dir = temp_dir("v1");
     let file = dir.join("db.sqlite");
@@ -294,6 +354,25 @@ fn accounts_and_preferences() {
         "desc"
     );
     let read_back = call(&mut st, "appPreferences", json!({}));
+    assert_eq!(
+        read_back["librarySort"]["drawer:local-a"]["sort"],
+        "collected"
+    );
+    // A later partial update for another list must keep the drawer scope.
+    let with_likes_sort = call(
+        &mut st,
+        "appPreferences",
+        json!({ "preferences": { "librarySort": {
+            "likes": { "sort": "digg", "directions": { "digg": "asc" } }
+        } } }),
+    );
+    assert_eq!(with_likes_sort["librarySort"]["likes"]["sort"], "digg");
+    assert_eq!(
+        with_likes_sort["librarySort"]["drawer:local-a"]["sort"],
+        "collected"
+    );
+    let read_back = call(&mut st, "appPreferences", json!({}));
+    assert_eq!(read_back["librarySort"]["likes"]["sort"], "digg");
     assert_eq!(
         read_back["librarySort"]["drawer:local-a"]["sort"],
         "collected"

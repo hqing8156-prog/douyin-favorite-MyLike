@@ -272,6 +272,44 @@ it('evicts the least recently played works when the cache exceeds the limit', as
   }
 })
 
+it('keeps only the retained current and next works on disk', async () => {
+  const routes: Record<string, { bytes: Buffer; type: string }> = {}
+  const medias: Media[] = []
+  for (const id of ['1', '2', '3', '4']) {
+    const url = `https://v.douyinvod.com/${id}.mp4`
+    routes[url] = { bytes: Buffer.alloc(20, Number(id)), type: 'video/mp4' }
+    medias.push({ work: work(id, 'video'), videos: [url], images: [], music: null })
+  }
+  const { userData, cache } = setup({}, routes)
+  const root = join(userData, 'media-cache')
+  try {
+    // Watching 1 caches 1 and prefetches 2.
+    cache.retainWorks(['1', '2'])
+    await cache.cacheWork('account', medias[0]!)
+    await cache.cacheWork('account', medias[1]!)
+    expect(existsSync(join(root, '1'))).toBe(true)
+    expect(existsSync(join(root, '2'))).toBe(true)
+
+    // Watching 2 prefetches 3 and drops 1's cache.
+    cache.retainWorks(['2', '3'])
+    await cache.cacheWork('account', medias[2]!)
+    await new Promise((resolve) => setTimeout(resolve, 30))
+    expect(existsSync(join(root, '1'))).toBe(false)
+    expect(existsSync(join(root, '2'))).toBe(true)
+    expect(existsSync(join(root, '3'))).toBe(true)
+
+    // Watching 3 prefetches 4 and drops 2's cache.
+    cache.retainWorks(['3', '4'])
+    await cache.cacheWork('account', medias[3]!)
+    await new Promise((resolve) => setTimeout(resolve, 30))
+    expect(existsSync(join(root, '2'))).toBe(false)
+    expect(existsSync(join(root, '3'))).toBe(true)
+    expect(existsSync(join(root, '4'))).toBe(true)
+  } finally {
+    rmSync(userData, { recursive: true, force: true })
+  }
+})
+
 it('migrates cached works to a new directory and clears only cache directories', async () => {
   const url = 'https://v.douyinvod.com/v.mp4'
   const { userData, cache, setPreferences } = setup(

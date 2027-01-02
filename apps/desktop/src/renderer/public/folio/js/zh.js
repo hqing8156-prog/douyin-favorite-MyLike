@@ -10,6 +10,38 @@ const DICT = {
   'Search in this book': '在本书中搜索',
   'Contents and notes': '目录与笔记',
   'Arrange the shelf': '整理书架',
+  'Group': '分组',
+  'Order': '排序',
+  'None': '不分组',
+  'Added': '添加时间',
+  'Letter': '首字母',
+  'Status': '阅读状态',
+  'My shelves': '我的书架',
+  'Recently read': '最近阅读',
+  'Progress': '阅读进度',
+  'Most marked': '批注最多',
+  'My order': '我的顺序',
+  // 分组标题（书架下方与整理书架提示里的全大写短标签）
+  'FULL LIBRARY': '全部书籍',
+  'BY AUTHOR': '按作者',
+  'A–Z': '按首字母',
+  'BY STATUS': '按阅读状态',
+  'MY SHELVES': '我的书架',
+  'ADDED': '添加时间',
+  'RECENT': '最近阅读',
+  'TITLE': '书名',
+  'AUTHOR': '作者',
+  'COLOUR': '颜色',
+  'SIZE': '字号',
+  'PROGRESS': '阅读进度',
+  'MARKED': '批注最多',
+  'MY ORDER': '我的顺序',
+  // 书架分区（分组标题与书单）
+  'Reading now': '在读',
+  'Not started': '尚未开始',
+  'Finished': '已读完',
+  'No author': '未知作者',
+  'Not on a shelf': '不在任何书架',
   'Type': '版式',
   'About this book': '书籍信息',
   'Light and room': '灯光与房间',
@@ -289,7 +321,12 @@ const RULES = [
   [/^Go on reading at page (.+)$/, '继续阅读，第 $1 页'],
   [/^Go to page (.+)$/, '跳转到第 $1 页'],
   [/^Page (.+)$/, '第 $1 页'],
-  [/^Arrange the shelf: (.+)$/, '整理书架：$1'],
+  [/^Arrange the shelf: (.+)$/, (_, rest) => `整理书架：${translate(rest)}`],
+  [/^(.+) ↓$/, (_, label) => `${translate(label)} ↓`],
+  [/^(.+), reversed: tap to turn round$/, (_, label) => `${translate(label)}（倒序）：再点一次切换`],
+  [/^(.+): tap to turn round$/, (_, label) => `${translate(label)}：再点一次切换`],
+  [/^(.+): up$/, (_, label) => `${translate(label)}：上移`],
+  [/^(.+): down$/, (_, label) => `${translate(label)}：下移`],
   [/^Highlight, (.+)$/, '高亮，$1'],
   [/^Put back: (.+)$/, '放回：$1'],
   [/^candle, (.+) minutes? left$/, '蜡烛，还剩 $1 分钟'],
@@ -320,7 +357,10 @@ function translate(text) {
   const direct = DICT[trimmed]
   if (direct !== undefined) return text.replace(trimmed, direct)
   for (const [re, to] of RULES) {
-    if (re.test(trimmed)) return text.replace(trimmed, trimmed.replace(re, to))
+    if (re.test(trimmed)) {
+      const next = trimmed.replace(re, to)
+      return text.replace(trimmed, next)
+    }
   }
   // 以 " · " 拼接的书目行（作者 · 语言 · 译者 · 卷次 · 年份）：逐段翻译
   const parts = trimmed.split(' · ')

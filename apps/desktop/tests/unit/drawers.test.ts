@@ -2,6 +2,7 @@ import { afterEach, it, expect } from 'vitest'
 import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join, resolve, dirname, basename } from 'node:path'
+import { DatabaseSync } from 'node:sqlite'
 import { Store } from '../../src/main/storage/database'
 import type { FavoritesTask, Work } from '../../src/shared/contracts'
 
@@ -30,7 +31,8 @@ const query = {
 function setup() {
   const root = mkdtempSync(join(tmpdir(), 'mylike-drawers-test-'))
   roots.push(root)
-  const store = new Store(join(root, 'mylike.sqlite'))
+  const file = join(root, 'mylike.sqlite')
+  const store = new Store(file)
   stores.push(store)
   store.call('createAccount', { id: 'a', name: 'A' })
   store.call('bindAccount', {
@@ -39,7 +41,7 @@ function setup() {
     nickname: '抖音A',
     avatarUrl: null
   })
-  return { store }
+  return { store, file }
 }
 function save(
   store: Store,
@@ -643,4 +645,71 @@ it('rejects importing into a missing drawer, a cloud drawer or a duplicated titl
     })
   ).toThrow(/收藏夹已变化|抽屉已变化/)
   expect(store.call('favoriteDrawers', { accountId: 'a' })).toHaveLength(1)
+})
+
+it('deleting an imported collection drawer deletes all its works, even shared ones', () => {
+  const { store, file } = setup()
+  store.call('favoriteLocalFolderCreate', {
+    accountId: 'a',
+    remoteId: 'remote-a',
+    id: 'local-keep',
+    title: '保留',
+    private: true,
+    queueWrite: false
+  })
+  store.call('favoriteConfirm', {
+    accountId: 'a',
+    remoteId: 'remote-a',
+    work: work('7'),
+    folder: {
+      id: 'local-keep',
+      title: '保留',
+      remoteId: null,
+      localOnly: true,
+      managedLocally: true,
+      remoteCount: 0,
+      localCount: 0,
+      private: true
+    }
+  })
+  const imported = store.call('favoriteDrawerImport', {
+    accountId: 'a',
+    remoteId: 'remote-a',
+    title: '合集 206755',
+    source: { kind: 'mix', id: '7705370644599048232' },
+    works: [work('9000000000000000001'), work('7')]
+  })
+  expect(imported.drawer.container).toBe(true)
+  expect(imported.drawer.ownCount).toBe(2)
+
+  store.call('favoriteDrawerDelete', { accountId: 'a', drawerId: imported.drawer.id })
+
+  expect(store.call('favoriteDrawers', { accountId: 'a' })).toEqual([])
+  const folders = store.call('favoriteFolders', { accountId: 'a' })
+  expect(folders.some((folder) => folder.id === imported.drawer.id)).toBe(false)
+  // The unrelated folder stays, but its shared work is gone too.
+  const keep = folders.find((folder) => folder.id === 'local-keep')
+  expect(keep?.localCount).toBe(0)
+  expect(
+    store.call('query', { ...query, source: 'favorites', folderId: 'local-keep' }).items
+  ).toEqual([])
+
+  const db = new DatabaseSync(file, { readOnly: true })
+  const works = db
+    .prepare("SELECT id FROM works WHERE id IN ('9000000000000000001','7') ORDER BY id")
+    .all() as { id: string }[]
+  const items = db
+    .prepare("SELECT workId FROM saved_items WHERE workId IN ('9000000000000000001','7') ORDER BY workId")
+    .all() as { workId: string }[]
+  const members = db
+    .prepare('SELECT count(*) AS n FROM saved_members WHERE folderId=?')
+    .get(imported.drawer.id) as { n: number }
+  const folder = db
+    .prepare('SELECT count(*) AS n FROM saved_folders WHERE id=?')
+    .get(imported.drawer.id) as { n: number }
+  db.close()
+  expect(works).toEqual([])
+  expect(items).toEqual([])
+  expect(members.n).toBe(0)
+  expect(folder.n).toBe(0)
 })

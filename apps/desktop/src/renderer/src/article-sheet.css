@@ -150,8 +150,14 @@
   padding: 24px 16px;
 }
 .article-link {
-  color: #8ab4ff;
+  color: var(--accent);
   text-decoration: underline dotted;
+  text-underline-offset: 2px;
+  overflow-wrap: anywhere;
+  cursor: pointer;
+}
+.article-link:hover {
+  text-decoration-style: solid;
 }
 .article-empty {
   color: var(--player-muted);

@@ -289,6 +289,7 @@ impl AppState {
             "copyText" => self.handle_copy_text(&input).await,
             "openProject" => self.handle_open_project().await,
             "openReleases" => self.handle_open_releases().await,
+            "openExternalUrl" => self.handle_open_external_url(&input).await,
 
             other => {
                 debug_assert!(false, "command {other} has no handler");

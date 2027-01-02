@@ -757,6 +757,164 @@ function watchAuthor() {
 }
 watchAuthor()
 
+// —— Links written in the article body: Ctrl+Click opens them in the system
+// browser, like MyLike's single-page reader. Folio's pages are plain 3D
+// leaves, so the URL under the pointer is found through the page's own text
+// layer (the same layer the author name uses above).
+const LINK_STOP = '\\s<>"\'`，。；：！？、（）【】《》「」『』〈〉〔〕“”‘’…'
+const PAGE_URL = new RegExp(`(?:https?:\\/\\/|www\\.)[^${LINK_STOP}]+`, 'gi')
+const LINK_TRAILING = /[.,;:!?'"”’]/
+
+function trimLink(raw) {
+  let end = raw.length
+  while (end > 0) {
+    const c = raw[end - 1]
+    if (LINK_TRAILING.test(c)) {
+      end--
+      continue
+    }
+    if (c === ')' || c === ']' || c === '}') {
+      const open = c === ')' ? '(' : c === ']' ? '[' : '{'
+      let n = 0
+      for (let i = 0; i < end; i++) if (raw[i] === open) n++
+      else if (raw[i] === c) n--
+      if (n < 0) {
+        end--
+        continue
+      }
+    }
+    break
+  }
+  return raw.slice(0, end)
+}
+
+function linkTarget(raw) {
+  const text = trimLink(String(raw || '').trim())
+  if (!/^(?:https?:\/\/|www\.)/i.test(text)) return null
+  try {
+    const url = new URL(/^https?:\/\//i.test(text) ? text : `https://${text}`)
+    if (url.protocol !== 'http:' && url.protocol !== 'https:') return null
+    if (!url.hostname || url.username || url.password) return null
+    return url.href.length <= 4096 ? url.href : null
+  } catch {
+    return null
+  }
+}
+
+/** Where each letter of a page sits in the URL-free text: soft-hyphen line breaks are stitched back. */
+const pageLinks = new WeakMap()
+function linksOfPage(t) {
+  const known = pageLinks.get(t)
+  if (known) return known
+  const raw = String(t.str || '')
+  let norm = ''
+  const at = new Int32Array(raw.length + 1)
+  for (let i = 0; i < raw.length; i++) {
+    at[i] = norm.length
+    if (raw[i] === '\u00ad' && raw[i + 1] === '\n') {
+      i++
+      at[i] = norm.length
+      continue
+    }
+    norm += raw[i]
+  }
+  at[raw.length] = norm.length
+  const found = []
+  for (const m of norm.matchAll(PAGE_URL)) {
+    if (m.index > 0 && /[A-Za-z0-9_@./-]/.test(norm[m.index - 1])) continue
+    const text = trimLink(m[0])
+    const url = linkTarget(text)
+    if (url) found.push({ start: m.index, end: m.index + text.length, url })
+  }
+  const entry = { found, at }
+  pageLinks.set(t, entry)
+  return entry
+}
+
+function linkAt(reader, x, y) {
+  if (!reader || !reader.isOpen || reader.phase !== 'reading') return null
+  const hit = reader.hitPage ? reader.hitPage(x, y) : null
+  if (!hit) return null
+  const t = reader.text && reader.text.words(hit.page)
+  if (!t || !t.str || !t.lines || !t.xs) return null
+  const where = letterAt(t, hit.u, hit.v, 0.5)
+  if (!where) return null
+  const { found, at } = linksOfPage(t)
+  const index = at[Math.min(Math.max(where.i, 0), at.length - 1)]
+  const link = found.find((l) => l.start <= index && index < l.end)
+  return link ? link.url : null
+}
+
+let linkPress = null
+let lastPoint = null
+function setLinkHover(on) {
+  document.documentElement.classList.toggle('mylike-link-hover', on)
+}
+function watchLinks() {
+  const style = document.createElement('style')
+  style.textContent = 'html.mylike-link-hover canvas { cursor: pointer !important; }'
+  document.head.appendChild(style)
+  window.addEventListener(
+    'pointerdown',
+    (event) => {
+      linkPress = null
+      if (event.button !== 0 || (!event.ctrlKey && !event.metaKey)) return
+      const app = window.folio
+      const url = app && app.reader ? linkAt(app.reader, event.clientX, event.clientY) : null
+      if (!url) return
+      // this press opens the link, it does not start a text selection or page turn
+      event.stopImmediatePropagation()
+      event.preventDefault()
+      linkPress = { id: event.pointerId, x: event.clientX, y: event.clientY, url }
+    },
+    true
+  )
+  window.addEventListener(
+    'pointerup',
+    (event) => {
+      const press = linkPress
+      if (!press || press.id !== event.pointerId) return
+      linkPress = null
+      event.stopImmediatePropagation()
+      if (Math.hypot(event.clientX - press.x, event.clientY - press.y) <= 10) {
+        post({ type: 'mylike:link', url: press.url })
+      }
+    },
+    true
+  )
+  window.addEventListener('pointercancel', () => (linkPress = null), true)
+  window.addEventListener(
+    'pointermove',
+    (event) => {
+      lastPoint = { x: event.clientX, y: event.clientY }
+      const modified = event.ctrlKey || event.metaKey
+      const app = window.folio
+      const url = modified && app && app.reader ? linkAt(app.reader, event.clientX, event.clientY) : null
+      setLinkHover(!!url)
+    },
+    true
+  )
+  window.addEventListener(
+    'keydown',
+    (event) => {
+      if ((event.key !== 'Control' && event.key !== 'Meta') || !lastPoint) return
+      const app = window.folio
+      const url = app && app.reader ? linkAt(app.reader, lastPoint.x, lastPoint.y) : null
+      setLinkHover(!!url)
+    },
+    true
+  )
+  window.addEventListener(
+    'keyup',
+    (event) => {
+      if (event.key === 'Control' || event.key === 'Meta') setLinkHover(false)
+    },
+    true
+  )
+  window.addEventListener('blur', () => setLinkHover(false))
+}
+watchLinks()
+
 // The iframe stays alive across works, so open requests can arrive while an
 // earlier book is still importing or opening. Keep only the latest one waiting
 // and let a superseded open stop as soon as it notices.
@@ -774,7 +932,7 @@ let shelfOpen = false
  * `ids`: only the books of that drawer are stood on the shelf. The host's own
  * bar carries “返回列表”.
  */
-async function showShelf(ids, canAdd) {
+async function showShelf(ids, canAdd, works) {
   shelfOpen = true
   nextBook = null
   // 本地视频夹的书架保留 Folio 的“添加书籍”；其余书架精简掉它（mylike-chrome.js 的样式）。
@@ -791,7 +949,8 @@ async function showShelf(ids, canAdd) {
   // An instant close skips setReading(false) (that path belongs to the closing
   // animation); the body must still go back to Folio's shelf mode.
   if (app.ui && typeof app.ui.setReading === 'function') app.ui.setReading(false)
-  if (typeof app.setShelfScope === 'function') app.setShelfScope(Array.isArray(ids) ? ids : null)
+  if (typeof app.setShelfScope === 'function')
+    app.setShelfScope(Array.isArray(ids) ? ids : null, Array.isArray(works) ? works : [])
   app.arrange()
   app.invalidate && app.invalidate()
   post({ type: 'mylike:shelf-shown', count: app.shelf.entries.length })
@@ -868,7 +1027,11 @@ window.addEventListener('message', (event) => {
   if (data.type === 'mylike:open') {
     requestOpen(data.book)
   } else if (data.type === 'mylike:shelf') {
-    void showShelf(Array.isArray(data.ids) ? data.ids : null, !!data.canAdd)
+    void showShelf(
+      Array.isArray(data.ids) ? data.ids : null,
+      !!data.canAdd,
+      Array.isArray(data.works) ? data.works : []
+    )
   } else if (data.type === 'mylike:park') {
     parkBook()
   } else if (data.type === 'mylike:ping') {

@@ -503,9 +503,10 @@ pub type CacheImageFn =
 pub type PreferencesFn =
     Arc<dyn Fn() -> Result<mylike_core::AppPreferences, AppError> + Send + Sync>;
 
-/// Keeps the current (and next) work's media on disk so switching works can
-/// read from local files. Writes are serialized, the least recently played
-/// works are evicted when the configured size limit is exceeded.
+/// Keeps the queue's current and next work's media on disk so switching works
+/// can read from local files. Once the queue restricts the cache to a set of
+/// works (current + next), previously watched works are removed as soon as the
+/// queue advances; the configured size limit is still enforced on top.
 pub struct MediaCache {
     user_data: String,
     origin: ResourceOrigin,
@@ -515,6 +516,7 @@ pub struct MediaCache {
     clock: Arc<dyn Clock>,
     root_override: Mutex<Option<PathBuf>>,
     generation: AtomicU64,
+    retained: Mutex<Option<Vec<String>>>,
     write_lock: tokio::sync::Mutex<()>,
 }
 
@@ -536,7 +538,46 @@ impl MediaCache {
             clock,
             root_override: Mutex::new(None),
             generation: AtomicU64::new(0),
+            retained: Mutex::new(None),
             write_lock: tokio::sync::Mutex::new(()),
+        }
+    }
+
+    /// Restricts the cache to `work_ids` (the queue's current work and, when
+    /// there is one, its next work). Other cached works are deleted by
+    /// [`Self::prune_unretained`] and after the next cache write.
+    pub fn retain_works(&self, work_ids: Vec<String>) {
+        *self.retained.lock().unwrap_or_else(|p| p.into_inner()) = Some(work_ids);
+    }
+
+    /// Deletes cached works outside the retained set. Serialized with cache
+    /// writes so a work being downloaded is never removed mid-write.
+    pub async fn prune_unretained(&self) {
+        let _guard = self.write_lock.lock().await;
+        let preferences = match (self.get_preferences)() {
+            Ok(preferences) => preferences,
+            Err(_) => return,
+        };
+        if !preferences.media_cache_enabled {
+            return;
+        }
+        self.prune_unretained_locked(&preferences);
+    }
+
+    fn prune_unretained_locked(&self, preferences: &mylike_core::AppPreferences) {
+        let retained = self
+            .retained
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .clone();
+        let Some(retained) = retained else {
+            return;
+        };
+        let root = self.root_for(preferences);
+        for (work_id, directory, _, _, _) in self.scan(&root) {
+            if !retained.iter().any(|kept| kept == &work_id) {
+                let _ = std::fs::remove_dir_all(&directory);
+            }
         }
     }
 
@@ -579,6 +620,7 @@ impl MediaCache {
         let generation = self.generation.load(Ordering::SeqCst);
         self.store(account_id, media, &preferences, generation)
             .await;
+        self.prune_unretained_locked(&preferences);
         self.enforce_limit(&preferences).await;
     }
 
@@ -1574,6 +1616,78 @@ mod tests {
         assert!(!root.join("1").exists());
         assert!(root.join("2").exists());
         assert!(root.join("3").exists());
+    }
+
+    #[tokio::test]
+    async fn keeps_only_the_retained_current_and_next_works() {
+        let routes = routes_of(&[
+            ("https://v.douyinvod.com/A.mp4", vec![1u8; 20], "video/mp4"),
+            ("https://v.douyinvod.com/B.mp4", vec![2u8; 20], "video/mp4"),
+            ("https://v.douyinvod.com/C.mp4", vec![3u8; 20], "video/mp4"),
+            ("https://v.douyinvod.com/D.mp4", vec![4u8; 20], "video/mp4"),
+        ]);
+        let (user_data, cache) = setup(json!({}), routes, None);
+        let root = user_data.path().join("media-cache");
+        let media = |id: &str| {
+            json!({
+                "work": work(id, "video"),
+                "videos": [format!("https://v.douyinvod.com/{id}.mp4")],
+                "images": [],
+                "music": Value::Null
+            })
+        };
+        let retain = |ids: &[&str]| {
+            cache.retain_works(ids.iter().map(|id| id.to_string()).collect());
+        };
+
+        // Watching A: cache A while prefetching B.
+        retain(&["A", "B"]);
+        cache.cache_work("account", &media("A")).await;
+        cache.cache_work("account", &media("B")).await;
+        assert!(root.join("A").exists());
+        assert!(root.join("B").exists());
+
+        // Watching B: cache C; A is dropped as soon as playback moves on.
+        retain(&["B", "C"]);
+        cache.prune_unretained().await;
+        assert!(!root.join("A").exists());
+        assert!(root.join("B").exists());
+        cache.cache_work("account", &media("C")).await;
+        assert!(root.join("B").exists());
+        assert!(root.join("C").exists());
+
+        // Watching C: B is dropped, even when a stale work is cached outside
+        // the retained set (it is removed right after being written).
+        retain(&["C", "D"]);
+        cache.prune_unretained().await;
+        assert!(!root.join("B").exists());
+        assert!(root.join("C").exists());
+        cache.cache_work("account", &media("B")).await;
+        assert!(!root.join("B").exists());
+        cache.cache_work("account", &media("D")).await;
+        assert!(root.join("C").exists());
+        assert!(root.join("D").exists());
+
+        // The last work keeps only itself when the queue is completed.
+        retain(&["D"]);
+        cache.prune_unretained().await;
+        assert!(!root.join("C").exists());
+        assert!(root.join("D").exists());
+    }
+
+    #[tokio::test]
+    async fn prune_unretained_keeps_the_cache_when_caching_is_off() {
+        let url = "https://v.douyinvod.com/A.mp4";
+        let (user_data, cache) = setup(
+            json!({ "mediaCacheEnabled": false }),
+            routes_of(&[(url, vec![1u8; 20], "video/mp4")]),
+            None,
+        );
+        let root = user_data.path().join("media-cache");
+        std::fs::create_dir_all(root.join("A")).unwrap();
+        cache.retain_works(vec!["B".to_string()]);
+        cache.prune_unretained().await;
+        assert!(root.join("A").exists());
     }
 
     #[tokio::test]

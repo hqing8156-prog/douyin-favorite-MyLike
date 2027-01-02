@@ -745,6 +745,26 @@ impl AppState {
         })?;
         Ok(Value::Null)
     }
+
+    /// `openExternalUrl`: open a link found in a work (article body or
+    /// caption) in the system browser. Only http/https targets are accepted;
+    /// the input validator rejects anything else before this runs.
+    pub(crate) async fn handle_open_external_url(
+        self: &Arc<Self>,
+        input: &Value,
+    ) -> Result<Value, AppError> {
+        let url = text(input, "url");
+        if !crate::validate::is_external_url(&url) {
+            return Err(AppError::new("INVALID_INPUT", "操作参数无效。"));
+        }
+        self.os.open_url(&url).map_err(|_| {
+            AppError::new(
+                "OPEN_BROWSER_FAILED",
+                "无法打开链接，请检查默认浏览器设置后重试。",
+            )
+        })?;
+        Ok(Value::Null)
+    }
 }
 
 /// `process.platform` value expected by the desktop spec: this app only ships
@@ -962,6 +982,36 @@ mod tests {
                 &source.path().to_string_lossy()
             ),
             0
+        );
+    }
+
+    #[tokio::test]
+    async fn open_external_url_opens_work_links_in_the_browser() {
+        let harness = crate::testing::build();
+        harness
+            .app
+            .dispatch(
+                "openExternalUrl",
+                json!({ "url": "https://mapp.api.weibo.cn/fx/50cbcb47c0a05aae501d8e8adebec9ef.html" }),
+            )
+            .await
+            .unwrap();
+        assert_eq!(
+            harness.os.urls.lock().unwrap().clone(),
+            vec!["https://mapp.api.weibo.cn/fx/50cbcb47c0a05aae501d8e8adebec9ef.html"]
+        );
+
+        // Non-http(s) links never reach the shell.
+        let rejected = harness
+            .app
+            .dispatch("openExternalUrl", json!({ "url": "javascript:alert(1)" }))
+            .await
+            .expect_err("must reject non-http schemes");
+        assert_eq!(rejected.code(), "INVALID_INPUT");
+        assert_eq!(
+            harness.os.urls.lock().unwrap().len(),
+            1,
+            "rejected link must not be opened"
         );
     }
 

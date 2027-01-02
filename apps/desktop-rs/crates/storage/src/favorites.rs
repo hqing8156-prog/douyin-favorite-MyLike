@@ -290,6 +290,7 @@ pub fn drawers(st: &Storage, account_id: &str) -> Result<Value, AppError> {
         &st.conn,
         "SELECT d.folderId AS id, coalesce(l.localTitle,f.title) AS title,
         d.localMedia AS localMedia,
+        d.container AS container,
         s.kind AS sourceKind, s.sourceId AS sourceId,
         (SELECT w.title FROM saved_members m JOIN works w ON w.id=m.workId
           WHERE m.accountId=d.accountId AND m.folderId=d.folderId AND w.mediaType='text'
@@ -392,6 +393,7 @@ pub fn drawers(st: &Storage, account_id: &str) -> Result<Value, AppError> {
             "totalCount": total_count,
             "source": source,
             "importedContent": imported,
+            "container": row["container"].as_i64().unwrap_or(0) != 0,
             "localMedia": row["localMedia"].as_i64().unwrap_or(0) != 0,
             "textCover": text_cover,
             "children": children,

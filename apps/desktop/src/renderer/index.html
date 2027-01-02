@@ -8,6 +8,11 @@
       content="default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' mylike: http://mylike.localhost https: data: blob:; media-src 'self' mylike: http://mylike.localhost https: blob:; connect-src 'self' mylike: http://mylike.localhost https: ws://localhost:* http://localhost:*; font-src 'self'; worker-src 'self'; object-src 'none'; base-uri 'none'; frame-src 'self'"
     />
     <meta name="color-scheme" content="dark light" />
+    <!-- The UI origin (mylike:// or http://mylike.localhost) is meaningless to
+         Douyin's CDN and trips its hotlink check; Electron replaces the Referer
+         in onBeforeSendHeaders and the Tauri shell does the same in WebView2,
+         while this keeps the synthetic origin from ever being sent. -->
+    <meta name="referrer" content="no-referrer" />
     <title>MyLike</title>
   </head>
   <body>

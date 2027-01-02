@@ -1276,7 +1276,25 @@ impl AppState {
             }),
         );
         self.with_state(|state| state.local_import_running = false);
-        result?;
+        let synced = result?;
+        // New or re-grouped videos need fresh thumbnails; the shell queues
+        // them after the cards on screen, like an Electron rescan did.
+        if let Some(local_covers) = &self.local_covers {
+            local_covers.retry();
+            for cover in synced
+                .get("covers")
+                .and_then(Value::as_array)
+                .into_iter()
+                .flatten()
+            {
+                if let (Some(work_id), Some(source_path)) = (
+                    cover.get("workId").and_then(Value::as_str),
+                    cover.get("sourcePath").and_then(Value::as_str),
+                ) {
+                    local_covers.prefetch(work_id, source_path);
+                }
+            }
+        }
         self.library_changed();
         Ok(json!({ "started": true }))
     }

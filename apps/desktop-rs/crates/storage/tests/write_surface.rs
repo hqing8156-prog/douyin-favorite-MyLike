@@ -475,3 +475,85 @@ fn startup_recovery_marks_interrupted_task_and_records_event() {
         "喜欢采集因上次应用中断而暂停，已恢复已保存进度；未确认写入不会自动重发。"
     );
 }
+
+#[test]
+fn deleting_imported_collection_drawer_drops_its_works() {
+    let (_dir, mut st) = open_with_account("drawer-del");
+    // A work that the user also keeps in another folder.
+    call(
+        &mut st,
+        "favoriteLocalFolderCreate",
+        json!({
+            "accountId": ACC, "remoteId": "remote-a", "id": "local-keep",
+            "title": "保留", "private": true, "queueWrite": false
+        }),
+    );
+    call(
+        &mut st,
+        "favoriteConfirm",
+        json!({
+            "accountId": ACC, "remoteId": "remote-a",
+            "work": work("100000000000000007", "同时在别的收藏夹"),
+            "folder": {
+                "id": "local-keep", "title": "保留", "remoteId": null, "localOnly": true,
+                "managedLocally": true, "remoteCount": 0, "localCount": 0, "private": true
+            }
+        }),
+    );
+    let imported = call(
+        &mut st,
+        "favoriteDrawerImport",
+        json!({
+            "accountId": ACC,
+            "remoteId": "remote-a",
+            "title": "合集 206755",
+            "source": { "kind": "mix", "id": "7705370644599048232" },
+            "works": [
+                work("100000000000000011", "云健身分享作品"),
+                work("100000000000000007", "同时在别的收藏夹")
+            ]
+        }),
+    );
+    let drawer_id = imported["drawer"]["id"].as_str().unwrap().to_string();
+    assert_eq!(imported["drawer"]["container"], true);
+    assert_eq!(imported["drawer"]["ownCount"], 2);
+
+    call(
+        &mut st,
+        "favoriteDrawerDelete",
+        json!({ "accountId": ACC, "drawerId": drawer_id }),
+    );
+    assert_eq!(call(&mut st, "favoriteDrawers", json!({ "accountId": ACC })), json!([]));
+    // The unrelated folder stays, but it is empty: shared works are deleted too.
+    let folders = call(&mut st, "favoriteFolders", json!({ "accountId": ACC }));
+    assert_eq!(folders.as_array().unwrap().len(), 1);
+    assert_eq!(folders[0]["id"], "local-keep");
+    assert_eq!(folders[0]["localCount"], 0);
+    assert_eq!(
+        call(
+            &mut st,
+            "favoriteDrawerSource",
+            json!({ "accountId": ACC, "drawerId": drawer_id })
+        ),
+        Value::Null
+    );
+    // Neither imported works remains in likes, folders, or works.
+    assert_eq!(
+        call(
+            &mut st,
+            "favoriteStatus",
+            json!({ "accountId": ACC, "workId": "100000000000000011" })
+        )["collected"],
+        false
+    );
+    assert_eq!(
+        call(
+            &mut st,
+            "favoriteStatus",
+            json!({ "accountId": ACC, "workId": "100000000000000007" })
+        )["collected"],
+        false
+    );
+    let overview = call(&mut st, "libraryOverview", json!({ "accountId": ACC }));
+    assert_eq!(overview["favorites"], 0);
+}

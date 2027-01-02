@@ -340,6 +340,7 @@ pub fn request_quit(shell: &Arc<Shell>) {
         if trace() {
             eprintln!("[mylike] quit: renderer flushed, closing app state");
         }
+        shell.local_covers.close();
         shell.app.close().await;
         if trace() {
             eprintln!("[mylike] quit: app state closed, saving window state");

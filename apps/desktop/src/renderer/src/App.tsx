@@ -24,8 +24,10 @@ import type {
   TextPlaybackState
 } from './text-chrome'
 import { useTextNeighbors } from './useTextNeighbors'
+import { loadFolioShelfWorks, type FolioShelfWork } from './folio-shelf'
 
 import { call, CommandError, type Tab } from './api'
+import { openExternalLink } from './open-link'
 import type { ExportTaskState } from './export-task'
 import { Sidebar } from './Sidebar'
 import { LibraryView } from './LibraryView'
@@ -76,16 +78,21 @@ export function App() {
   // A drawer's shelf carries the drawer's works only (`folioShelfIds`); null = every book.
   const [folioShelf, setFolioShelf] = useState(false)
   const [folioShelfIds, setFolioShelfIds] = useState<string[] | null>(null)
+  // Lightweight works of the narrowed shelf: Folio stands a book for each, even
+  // ones it has never opened and therefore has no book for in its library.
+  const [folioShelfWorks, setFolioShelfWorks] = useState<FolioShelfWork[] | null>(null)
   // A local-media drawer's shelf keeps Folio's own “Add books”; other shelves drop it.
   const [folioShelfCanAdd, setFolioShelfCanAdd] = useState(false)
-  const openFolioShelf = (workIds?: string[], canAdd = false) => {
+  const openFolioShelf = (workIds?: string[], canAdd = false, works?: FolioShelfWork[]) => {
     setFolioShelfIds(workIds ?? null)
+    setFolioShelfWorks(works ?? null)
     setFolioShelfCanAdd(canAdd)
     setFolioShelf(true)
   }
   const closeFolioShelf = () => {
     setFolioShelf(false)
     setFolioShelfIds(null)
+    setFolioShelfWorks(null)
     setFolioShelfCanAdd(false)
   }
   const exportTaskRef = useRef<ExportTaskState | null>(null)
@@ -359,6 +366,7 @@ export function App() {
     if (playback.view && folioShelf) {
       setFolioShelf(false)
       setFolioShelfIds(null)
+      setFolioShelfWorks(null)
       setFolioShelfCanAdd(false)
     }
   }, [playback.view, folioShelf])
@@ -398,14 +406,21 @@ export function App() {
   const login = () =>
     accountId &&
     void perform('打开抖音窗口', async () => {
-      await call(window.mylike.invoke('login', { accountId }))
-      setNotice('完成登录后，抖音窗口会自动收起。')
+      const result = await call(window.mylike.invoke('login', { accountId }))
+      setNotice(
+        result?.status === 'valid'
+          ? '当前登录有效，无需打开抖音窗口。'
+          : '完成登录后，抖音窗口会自动收起。'
+      )
     })
   const copyAuthor = (author: string) => {
     void call(window.mylike.invoke('copyText', { text: author }))
       .then(() => setNotice(`作者“${author}”已复制。`))
       .catch((e) => setError(`复制作者失败：${e instanceof Error ? e.message : String(e)}`))
   }
+  // Ctrl+Click on a link inside a work (article body or caption): the browser
+  // opens it, the app window stays where it is.
+  const openLink = (url: string) => openExternalLink(url, setError)
   const openAuthor = (
     authorId: string | null,
     author: string,
@@ -528,6 +543,7 @@ export function App() {
     } catch (error) {
       setFolioShelf(false)
       setFolioShelfIds(null)
+      setFolioShelfWorks(null)
       setFolioShelfCanAdd(false)
       throw error
     }
@@ -1232,7 +1248,15 @@ export function App() {
             })()}
             copyAuthor={copyAuthor}
             openAuthor={openAuthor}
-            onOpenShelf={() => openFolioShelf()}
+            onOpenShelf={() => {
+              // The shelf carries only the 文字 works of the current scope (this
+              // like list, this favorite folder or the default favorites).
+              void loadFolioShelfWorks(library.filter).then(
+                (works) => openFolioShelf(works.map((work) => work.id), false, works),
+                (error) =>
+                  setError(error instanceof Error ? error.message : '无法展开文字书架。')
+              )
+            }}
             unlike={() => {
               setError('')
               if (accountId)
@@ -1420,9 +1444,11 @@ export function App() {
           accountId={playback.view?.queue.accountId ?? null}
           openAuthor={openAuthor}
           copyAuthor={copyAuthor}
+          openLink={openLink}
           onBack={back}
           shelf={folioShelf && !playback.view}
           shelfIds={folioShelfIds}
+          shelfWorks={folioShelfWorks}
           shelfCanAdd={folioShelfCanAdd}
           onShelfBack={closeFolioShelf}
           chrome={folioChrome}
@@ -1447,6 +1473,7 @@ export function App() {
                   accountId={playback.view.queue.accountId}
                   openAuthor={openAuthor}
                   copyAuthor={copyAuthor}
+                  openLink={openLink}
                 />
               ) : undefined
             }
@@ -1462,6 +1489,7 @@ export function App() {
             login={login}
             openAuthor={openAuthor}
             copyAuthor={copyAuthor}
+            openLink={openLink}
             unlikeBusy={!!operation || unliking}
             unlikeTask={snapshot?.unlike ?? null}
             reportError={setError}

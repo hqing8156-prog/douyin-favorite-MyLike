@@ -1361,6 +1361,19 @@ impl AppState {
                         break;
                     }
                     task["nextIndex"] = json!(index + 1);
+                    // The snapshot reads the live task stored in state, so mirror
+                    // the counters as they move; only the counters are touched to
+                    // avoid cloning the whole works list on every item.
+                    app.with_state(|state| {
+                        if let Some(live) = state.cover_refresh_task.as_mut() {
+                            if live["accountId"] == task["accountId"] {
+                                live["nextIndex"] = task["nextIndex"].clone();
+                                live["updated"] = task["updated"].clone();
+                                live["failed"] = task["failed"].clone();
+                                live["lastRequestAt"] = task["lastRequestAt"].clone();
+                            }
+                        }
+                    });
                     app.changed();
                     save(&task)?;
                     index += 1;

@@ -548,6 +548,7 @@ pub fn build_with_account(active: &str) -> TestApp {
         printer: printer.clone(),
         covers: Some(covers.clone()),
         media_cache: None,
+        local_covers: None,
         identity: None,
         config,
     };

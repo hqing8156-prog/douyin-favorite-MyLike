@@ -10,6 +10,7 @@ import {
   type ReactNode
 } from 'react'
 import { AuthorName } from './AuthorName'
+import { LinkifiedText } from './LinkifiedText'
 import type { MediaChapter } from '../../shared/contracts'
 
 const rates = [0.75, 1, 1.25, 1.5, 1.75, 2, 3]
@@ -333,6 +334,7 @@ export function MediaCaption({
   hint,
   openAuthor,
   copyAuthor,
+  openLink,
   togglePlay,
   notice
 }: {
@@ -362,6 +364,8 @@ export function MediaCaption({
     authorUrl?: string | null
   ) => void
   copyAuthor: (author: string) => void
+  /** Ctrl+Click on a link in the caption opens it in the system browser. */
+  openLink?: (url: string) => void
   /** Clicking the caption itself toggles playback; the resize column keeps its own gestures. */
   togglePlay?: () => void
   notice?: ReactNode
@@ -571,7 +575,7 @@ export function MediaCaption({
         title={overlayExpanded ? '长按「图文」上下拖动调高度，长按右侧「收起」列左右调宽度' : undefined}
       >
         <p ref={text} id={id}>
-          {title || '未命名作品'}
+          <LinkifiedText text={title || '未命名作品'} onOpenLink={openLink} />
         </p>
         {!readerMode && (
           <div

@@ -3,7 +3,9 @@ import { ChevronLeft, Download } from 'lucide-react'
 import { isLocalWorkId, type FolioDownloadProgress, type Media, type Work } from '../../shared/contracts'
 import { call } from './api'
 import { cachedCoverUrl } from './CoverImage'
+import { openExternalLink } from './open-link'
 import type { FolioChromeAction, FolioChromeState } from './text-chrome'
+import type { FolioShelfWork } from './folio-shelf'
 import './article.css'
 
 type Props = {
@@ -36,6 +38,8 @@ type Props = {
     authorUrl?: string | null
   ) => void
   copyAuthor?: (author: string) => void
+  /** Open a link from the article in the system browser (Ctrl+Click in Folio). */
+  openLink?: (url: string) => void
   onBack: () => void
   /**
    * Showing Folio's own 3D shelf over the whole window (no work open): the warm
@@ -44,6 +48,8 @@ type Props = {
   shelf?: boolean
   /** A drawer's shelf: only these works' books stand on it (null/omitted: the whole shelf). */
   shelfIds?: string[] | null
+  /** The scope's works themselves: Folio stands a book for each, including ones it never opened. */
+  shelfWorks?: FolioShelfWork[] | null
   /** A local-media drawer's shelf keeps Folio's own “Add books” button; other shelves drop it. */
   shelfCanAdd?: boolean
   /** The shelf's back button / Escape: leave the shelf for the list. */
@@ -102,6 +108,8 @@ type BridgeMessage =
     }
   | { type: 'mylike:back' }
   | { type: 'mylike:author'; action: 'open' | 'copy' }
+  /** Ctrl+Click on a URL in the page text: open it in the system browser. */
+  | { type: 'mylike:link'; url: string }
   | { type: 'mylike:action'; workId?: string; action: string; value?: number }
   | { type: 'mylike:error'; workId?: string; message: string }
   /** Folio's own book list (the shelf panel): open that work through the app instead of locally. */
@@ -131,9 +139,11 @@ export function ArticleView({
   accountId,
   openAuthor,
   copyAuthor,
+  openLink,
   onBack,
   shelf = false,
   shelfIds = null,
+  shelfWorks = null,
   shelfCanAdd = false,
   onShelfBack,
   chrome,
@@ -170,6 +180,8 @@ export function ArticleView({
   workRef.current = work
   const authorApiRef = useRef({ accountId: accountId ?? null, openAuthor, copyAuthor })
   authorApiRef.current = { accountId: accountId ?? null, openAuthor, copyAuthor }
+  const openLinkRef = useRef(openLink)
+  openLinkRef.current = openLink
   const onBackRef = useRef(onBack)
   onBackRef.current = onBack
   // Folio's own 3D shelf shown over the window (list's “文字” pressed again):
@@ -178,6 +190,8 @@ export function ArticleView({
   shelfRef.current = shelf
   const shelfIdsRef = useRef(shelfIds)
   shelfIdsRef.current = shelfIds
+  const shelfWorksRef = useRef(shelfWorks)
+  shelfWorksRef.current = shelfWorks
   const shelfCanAddRef = useRef(shelfCanAdd)
   shelfCanAddRef.current = shelfCanAdd
   const onShelfBackRef = useRef(onShelfBack)
@@ -335,7 +349,15 @@ export function ArticleView({
     const frame = frameRef.current?.contentWindow
     if (!shelfRef.current || !frame || !bridgeReady.current || shelfSent.current) return
     shelfSent.current = true
-    frame.postMessage({ type: 'mylike:shelf', ids: shelfIdsRef.current, canAdd: shelfCanAddRef.current }, '*')
+    frame.postMessage(
+      {
+        type: 'mylike:shelf',
+        ids: shelfIdsRef.current,
+        works: shelfWorksRef.current,
+        canAdd: shelfCanAddRef.current
+      },
+      '*'
+    )
   }, [])
   useEffect(() => {
     if (!shelf) {
@@ -379,6 +401,12 @@ export function ArticleView({
         if (message.action === 'copy') api.copyAuthor?.(w.author)
         else if (!isLocalWorkId(w.id))
           api.openAuthor?.(w.authorId ?? null, w.author, w.id, api.accountId, w.authorUrl ?? null)
+      } else if (message.type === 'mylike:link') {
+        const url = typeof message.url === 'string' ? message.url : ''
+        if (/^https?:\/\/[^\s]+$/i.test(url)) {
+          if (openLinkRef.current) openLinkRef.current(url)
+          else openExternalLink(url)
+        }
       } else if (message.type === 'mylike:action') {
         if (!forCurrent(message.workId)) return
         if (typeof message.action !== 'string') return

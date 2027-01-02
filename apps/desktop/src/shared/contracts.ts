@@ -418,6 +418,8 @@ export const commands = {
     }),
   copyDiagnostics: z.object({}),
   openReleases: z.object({}),
+  openExternalUrl: z
+    .object({ url: z.string().min(1).max(4096).regex(/^https?:\/\/[^\s]+$/i) }),
   checkUpdate: z.object({}),
   downloadUpdate: z.object({}),
   backup: z.object({}),
@@ -1167,6 +1169,8 @@ export interface FavoriteDrawer {
   source?: { kind: 'mix'; id: string } | null
   /** Contains works imported from a Douyin collection (drawer import). */
   importedContent?: boolean
+  /** Local-only container created for the drawer itself (new drawer or link import). */
+  container?: boolean
   /** Drawer created from local folders; hides cloud-only actions such as downloads. */
   localMedia?: boolean
   /** First text work of the drawer folder itself, when it has no picture cover. */
@@ -1246,6 +1250,7 @@ export interface Outputs {
   openAuthorProfile: null
   copyDiagnostics: null
   openReleases: null
+  openExternalUrl: null
   checkUpdate: AppUpdateInfo
   downloadUpdate: null
   favoritesStart: FavoritesTask
@@ -1393,7 +1398,7 @@ export interface Outputs {
   renameAccount: Account
   logoutAccount: null
   removeAccount: null
-  login: null
+  login: { status: 'valid' | 'window' } | null
   probe: Account
   releaseEngine: null
   collectPage: PageResult

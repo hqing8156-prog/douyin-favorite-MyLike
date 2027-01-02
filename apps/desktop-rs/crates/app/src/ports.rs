@@ -370,6 +370,16 @@ impl AppLane for DirectAppLane {
     }
 }
 
+/// Local video cover production owned by the shell (thumbnail queue for
+/// local works). `mylike-app` only reports rescans; the shell decides how
+/// covers are produced and cached.
+pub trait LocalCoverService: Send + Sync {
+    /// Forgets remembered failures after a rescan so covers are tried again.
+    fn retry(&self);
+    /// Queues a cover for a work whose first video file changed.
+    fn prefetch(&self, work_id: &str, source_path: &str);
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

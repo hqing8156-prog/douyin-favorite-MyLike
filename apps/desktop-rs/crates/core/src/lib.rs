@@ -658,6 +658,20 @@ impl AppPreferences {
         let mut merged = current.as_object().cloned().unwrap_or_default();
         let patch_obj = patch.as_object().ok_or_else(AppError::invalid_input)?;
         for (k, v) in patch_obj {
+            // `librarySort` is a per-list map sent as partial updates: merge by
+            // scope so writing one list never drops another list's preference.
+            if k == "librarySort" {
+                if let (Some(Value::Object(existing)), Value::Object(incoming)) =
+                    (merged.get(k).cloned(), v)
+                {
+                    let mut scopes = existing;
+                    for (scope, preference) in incoming {
+                        scopes.insert(scope.clone(), preference.clone());
+                    }
+                    merged.insert(k.clone(), Value::Object(scopes));
+                    continue;
+                }
+            }
             merged.insert(k.clone(), v.clone());
         }
         Self::parse(&Value::Object(merged))
@@ -740,6 +754,27 @@ mod tests {
         }))
         .is_err());
         assert!(AppPreferences::parse(&json!({ "librarySort": "nope" })).is_err());
+
+        // Partial librarySort patches merge by scope instead of replacing the map.
+        let merged = AppPreferences::patch(
+            &json!({
+                "librarySort": {
+                    "drawer:local-a": { "sort": "digg", "directions": { "digg": "asc" } },
+                    "likes": { "sort": "published" }
+                }
+            }),
+            &json!({ "librarySort": { "likes": { "sort": "duration" } } }),
+        )
+        .unwrap();
+        assert_eq!(merged.library_sort["drawer:local-a"].sort, "digg");
+        assert_eq!(merged.library_sort["drawer:local-a"].directions.digg, "asc");
+        assert_eq!(merged.library_sort["likes"].sort, "duration");
+        // A non-object patch is still rejected rather than silently ignored.
+        assert!(AppPreferences::patch(
+            &json!({ "librarySort": { "likes": { "sort": "published" } } }),
+            &json!({ "librarySort": "nope" }),
+        )
+        .is_err());
     }
 
     #[test]

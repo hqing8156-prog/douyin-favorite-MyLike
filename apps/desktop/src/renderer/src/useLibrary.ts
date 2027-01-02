@@ -97,6 +97,11 @@ export function useLibrary(
   const toggleSortDirection = (target: Filter['sort']) => flipDirection(target)
   /** Picking the current month again flips the direction; a new month starts descending. */
   const setMonth = (next: number | null) => {
+    // Clearing the month is a filter reset, not a sort action: never flip the direction.
+    if (next === null) {
+      setMonthState(null)
+      return
+    }
     if (next === month) flipDirection()
     else {
       setMonthState(next)
@@ -133,7 +138,7 @@ export function useLibrary(
   const originKey = JSON.stringify(origin ?? null)
   useEffect(() => {
     setYear(null)
-    setMonth(null)
+    setMonthState(null)
   }, [accountId, originKey])
   // Revision refreshes wait while the view is hidden (another tab, the player,
   // settings) and apply once it is visible again. Each refresh re-reads the
@@ -428,6 +433,8 @@ export function useLibrary(
     toggleSortDirection,
     page,
     paginated,
+    /** The data revision this view last refreshed to, for scope-level probes. */
+    dataRevision: queryRevision,
     querying,
     loadError,
     retry: () => setRetryToken((n) => n + 1),

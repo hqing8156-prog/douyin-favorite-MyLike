@@ -129,12 +129,20 @@ function notify(): void {
   for (const listener of [...listeners]) listener()
 }
 
-/** Persist the full per-scope sort map through AppPreferences, serialized to keep order. */
-function persist(): void {
+/**
+ * Persist only the given scopes; the storage layer merges them into the stored
+ * map. Sending the full in-memory map would erase scopes that have not been
+ * loaded in this session (e.g. a drawer list the user has not opened yet).
+ */
+function persist(scopes: Iterable<string>): void {
   const invoke = window.mylike?.invoke
   if (typeof invoke !== 'function') return
   const librarySort: Record<string, LibrarySortPreference> = {}
-  for (const [scope, preference] of states) librarySort[scope] = preference
+  for (const scope of scopes) {
+    const preference = states.get(scope)
+    if (preference) librarySort[scope] = preference
+  }
+  if (!Object.keys(librarySort).length) return
   writeQueue = writeQueue
     .then(() => invoke('appPreferences', { preferences: { librarySort } }))
     .catch(() => {
@@ -156,12 +164,10 @@ export function hydrateLibrarySortPreferences(stored: unknown): void {
       ? (stored as Record<string, unknown>)
       : {}
   let changed = false
-  let needsUpload = false
+  /** Only scopes this session changed, or migrated from legacy localStorage, are uploaded. */
+  const uploadScopes = new Set<string>(dirtyScopes)
   for (const [scope, value] of Object.entries(remote)) {
-    if (dirtyScopes.has(scope)) {
-      needsUpload = true
-      continue
-    }
+    if (dirtyScopes.has(scope)) continue
     const next = normalizePreference(value)
     const previous = states.get(scope)
     if (!previous || !samePreference(previous, next)) {
@@ -171,10 +177,7 @@ export function hydrateLibrarySortPreferences(stored: unknown): void {
     writeLocalStorage(scope, next)
   }
   for (const [scope, raw] of Object.entries(readLegacyEntries())) {
-    if (dirtyScopes.has(scope)) {
-      needsUpload = true
-      continue
-    }
+    if (dirtyScopes.has(scope)) continue
     if (scope in remote) continue
     let parsed: unknown
     try {
@@ -188,11 +191,10 @@ export function hydrateLibrarySortPreferences(stored: unknown): void {
       changed = true
     }
     // Migrate the entry into SQLite so the other shell sees it too.
-    needsUpload = true
+    uploadScopes.add(scope)
   }
-  if (dirtyScopes.size) needsUpload = true
   if (changed) notify()
-  if (needsUpload) persist()
+  if (uploadScopes.size) persist(uploadScopes)
 }
 
 /** Update one list's sort choice and persist it so the next launch restores it. */
@@ -206,7 +208,7 @@ export function updateLibrarySortPreference(
   states.set(scope, next)
   dirtyScopes.add(scope)
   writeLocalStorage(scope, next)
-  persist()
+  persist([scope])
   notify()
 }
 

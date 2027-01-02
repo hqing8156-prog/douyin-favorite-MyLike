@@ -1,4 +1,4 @@
-//! `mylike-app`: the application layer of the Rust port — the 133-command
+//! `mylike-app`: the application layer of the Rust port — the 134-command
 //! dispatcher, the global gates, `snapshot()` and the progress events
 //! (`src/main/application.ts` + the `index.ts` request entry).
 //!

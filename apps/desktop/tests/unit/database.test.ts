@@ -1584,3 +1584,38 @@ it('reverses every sort mode when direction is asc and keeps unknown values last
   const likedAsc = { ...asc, sort: 'liked' as const }
   expect(store.call('query', likedAsc).items.map((work) => work.id)).toEqual(['1', '4', '2', '3'])
 })
+
+it('merges partial librarySort updates by scope so other lists keep their sort', () => {
+  const { store } = setup()
+  const pref = (
+    sort: 'published' | 'collected' | 'liked' | 'digg' | 'duration' | 'name',
+    directions: Partial<Record<'published' | 'collected' | 'liked' | 'digg' | 'duration' | 'name', 'asc' | 'desc'>> = {}
+  ) => ({
+    sort,
+    directions: {
+      published: 'desc' as const,
+      collected: 'desc' as const,
+      liked: 'desc' as const,
+      digg: 'desc' as const,
+      duration: 'desc' as const,
+      name: 'desc' as const,
+      ...directions
+    }
+  })
+  const saved = store.call('appPreferences', {
+    preferences: {
+      librarySort: {
+        'drawer:local-a': pref('digg', { digg: 'asc' }),
+        likes: pref('published')
+      }
+    }
+  })
+  expect(saved.librarySort['drawer:local-a']?.sort).toBe('digg')
+  const partial = store.call('appPreferences', {
+    preferences: { librarySort: { likes: pref('duration') } }
+  })
+  expect(partial.librarySort.likes?.sort).toBe('duration')
+  expect(partial.librarySort['drawer:local-a']?.sort).toBe('digg')
+  expect(partial.librarySort['drawer:local-a']?.directions.digg).toBe('asc')
+  expect(store.call('appPreferences', {}).librarySort['drawer:local-a']?.sort).toBe('digg')
+})

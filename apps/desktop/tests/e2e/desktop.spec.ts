@@ -1360,7 +1360,11 @@ test('organizes favorite folders into cabinets with drawers, folder links and me
   await expect(drawerCard).toContainText('0 个收藏夹 · 共 1 条')
   await drawerCard.click()
   await expect(page.getByRole('heading', { name: '核心', exact: true })).toBeVisible()
-  // A drawer holding only videos does not offer the 图集 / 文字 filters.
+  // A drawer holding only videos shows only the “视频” block, not 全部内容 / 图集 / 文字.
+  await expect(page.locator('.cabinet-filter-bar .segmented button')).toHaveCount(1)
+  await expect(
+    page.locator('.cabinet-filter-bar .segmented button', { hasText: '视频' })
+  ).toBeVisible()
   await expect(page.getByRole('button', { name: '图集', exact: true })).toHaveCount(0)
   await expect(page.getByRole('button', { name: '文字', exact: true })).toHaveCount(0)
   expect(
@@ -6037,8 +6041,10 @@ test('automatically appends likes, favorites and folder pages without rereading 
             source: string
             folderId?: string | null
             offset: number
+            limit?: number
           }[]
         )
+          .filter((row) => row.limit !== 1)
           .filter((row) => row.source === source && (row.folderId ?? null) === folderId)
           .map((row) => row.offset),
       { source, folderId }
@@ -6090,7 +6096,8 @@ test('switches content lists between paged and continuous scroll', async ({}, in
   await prepareScrollableLibrary()
   const likesOffsets = () =>
     app.evaluate(() =>
-      ((globalThis as any).__libraryQueries as { source: string; offset: number }[])
+      ((globalThis as any).__libraryQueries as { source: string; offset: number; limit?: number }[])
+        .filter((row) => row.limit !== 1)
         .filter((row) => row.source === 'likes')
         .map((row) => row.offset)
     )
@@ -9631,10 +9638,11 @@ test('imports a local folder’s text file as a text work read in the Folio read
   const drawerCard = page.getByRole('button', { name: '打开抽屉 本地书夹', exact: true })
   await expect(drawerCard).toBeVisible()
   await drawerCard.click()
-  // The local folder's filter bar offers the text kind too; pressing it again
-  // once selected opens Folio's 3D shelf over the whole window.
+  // The local folder holds only text works, so its filter bar shows only that
+  // single format block; pressing the selected “文字” opens Folio's 3D shelf.
   const drawerTextFilter = page.getByRole('button', { name: '文字', exact: true })
   await expect(drawerTextFilter).toBeVisible()
+  await expect(page.locator('.cabinet-filter-bar .segmented button')).toHaveCount(1)
   await drawerTextFilter.click()
   await expect(drawerTextFilter).toHaveAttribute('aria-pressed', 'true')
   await expect(page.locator('.work-card')).toHaveCount(1)
@@ -9659,6 +9667,22 @@ test('imports a local folder’s text file as a text work read in the Folio read
         .catch(() => false)
     }, { timeout: 30000, intervals: [250, 500, 1000] })
     .toBe(true)
+  // The drawer's text work was never opened in Folio yet (so Folio has no book
+  // for it in its own library): the shelf still stands a book for it, from the
+  // scope the host sent, and not the empty notice.
+  await expect
+    .poll(
+      async () => {
+        const current = page.frames().find((candidate) => /\/folio\/index\.html/.test(candidate.url()))
+        if (!current) return []
+        return current
+          .evaluate(() => (window as any).folio?.shelf?.entries?.map((entry: any) => entry.meta.title) ?? [])
+          .catch(() => [])
+      },
+      { timeout: 30000, intervals: [250, 500, 1000] }
+    )
+    .toEqual(['长夜'])
+  await expect(page.locator('.folio-shelf-empty')).toHaveCount(0)
   await page.locator('.folio-shelf-back').click()
   await expect(shelfArticle).toHaveCount(0)
   await expect(page.getByRole('button', { name: '顺序播放', exact: true })).toBeVisible()
@@ -9960,6 +9984,8 @@ test('pressing the selected “文字” filter opens Folio’s 3D shelf and pic
   await drawerCard.click()
   const drawerText = page.locator('.cabinet-filter-bar .segmented button', { hasText: '文字' })
   await expect(drawerText).toBeVisible()
+  // A text-only drawer shows only the “文字” block, which is already highlighted.
+  await expect(page.locator('.cabinet-filter-bar .segmented button')).toHaveCount(1)
   await drawerText.click()
   await expect(drawerText).toHaveAttribute('aria-pressed', 'true')
   await expect(page.locator('.work-card')).toHaveCount(1)
@@ -9983,6 +10009,23 @@ test('pressing the selected “文字” filter opens Folio’s 3D shelf and pic
   await expect(page.locator('.article-view.is-shelf')).toHaveCount(0)
   await expect(page.getByRole('heading', { name: '仅第一本', exact: true })).toBeVisible()
   await expect(page.locator('.work-card')).toHaveCount(1)
+  // A favorite folder's shelf is scoped the same way: “仅第一本” holds only the
+  // first work, so its 文字 shelf stands only that book, never the other one.
+  await page.getByRole('button', { name: '收藏', exact: true }).click()
+  await chooseOption('收藏夹筛选', '仅第一本 · 1')
+  const favoriteText = page.locator('.filter-bar .segmented button', { hasText: '文字' })
+  await expect(favoriteText).toBeVisible()
+  await favoriteText.click()
+  await favoriteText.click()
+  await expect(page.locator('.article-view.is-shelf')).toBeVisible()
+  await expect.poll(() => frame.evaluate(() => document.body.dataset.mode)).toBe('shelf')
+  const favoriteShelf = await frame.evaluate(() => {
+    const app = (window as any).folio
+    return app.shelf.entries.map((entry: any) => entry.meta.title)
+  })
+  expect(favoriteShelf).toEqual([title])
+  await page.locator('.folio-shelf-back').click()
+  await expect(page.locator('.article-view.is-shelf')).toHaveCount(0)
 })
 
 test('unloads the Folio reader after leaving a text work and loads it again on demand', async () => {

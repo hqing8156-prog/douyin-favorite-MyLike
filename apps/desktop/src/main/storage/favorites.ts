@@ -551,6 +551,7 @@ export class FavoritesStore {
       .prepare(
         `SELECT d.folderId AS id, coalesce(l.localTitle,f.title) AS title,
         d.localMedia AS localMedia,
+        d.container AS container,
         s.kind AS sourceKind, s.sourceId AS sourceId,
         (SELECT w.title FROM saved_members m JOIN works w ON w.id=m.workId
           WHERE m.accountId=d.accountId AND m.folderId=d.folderId AND w.mediaType='text'
@@ -569,6 +570,7 @@ export class FavoritesStore {
       id: string
       title: string
       localMedia: number | null
+      container: number | null
       sourceKind: string | null
       sourceId: string | null
       textTitle: string | null
@@ -638,6 +640,7 @@ export class FavoritesStore {
         totalCount,
         source: row.sourceKind && row.sourceId ? { kind: row.sourceKind as 'mix', id: row.sourceId } : null,
         importedContent,
+        container: !!row.container,
         localMedia: !!row.localMedia,
         textCover: row.textTitle ? { title: row.textTitle, author: row.textAuthor ?? '' } : null,
         children
@@ -1256,12 +1259,93 @@ export class FavoritesStore {
       .get(input.accountId, input.drawerId) as { kind: string; sourceId: string } | undefined
     return row?.kind === 'mix' ? { kind: 'mix', id: row.sourceId } : null
   }
+  /**
+   * Removes a container drawer's own local folder and the works it imported.
+   * Works no other folder still holds lose their favorite mark and are dropped
+   * once nothing else references them; child folders only lose their grouping.
+   */
+  private deleteDrawerContainer(accountId: string, drawerId: string): void {
+    const workIds = (
+      this.db
+        .prepare('SELECT workId FROM saved_members WHERE accountId=? AND folderId=?')
+        .all(accountId, drawerId) as { workId: string }[]
+    ).map((row) => row.workId)
+    for (const sql of [
+      'DELETE FROM favorite_drawers WHERE accountId=? AND folderId=?',
+      'DELETE FROM favorite_drawer_members WHERE accountId=? AND drawerId=?',
+      'DELETE FROM favorite_drawer_sources WHERE accountId=? AND drawerId=?',
+      'DELETE FROM favorite_write_ops WHERE accountId=? AND folderId=?',
+      'DELETE FROM favorite_folder_overrides WHERE accountId=? AND folderId=?',
+      'DELETE FROM favorite_member_overrides WHERE accountId=? AND folderId=?',
+      'DELETE FROM favorite_folder_links WHERE accountId=? AND localId=?',
+      'DELETE FROM saved_members WHERE accountId=? AND folderId=?',
+      'DELETE FROM saved_folders WHERE accountId=? AND id=?'
+    ]) {
+      this.db.prepare(sql).run(accountId, drawerId)
+    }
+    // Deleting a drawer deletes its works outright, including copies that also
+    // appear in the likes list or in other folders.
+    if (workIds.length === 0) return
+    const doomed = new Set(workIds)
+    const placeholders = workIds.map(() => '?').join(',')
+    const queueIds = (
+      this.db
+        .prepare(`SELECT DISTINCT queueId FROM playback_items WHERE workId IN (${placeholders})`)
+        .all(...workIds) as { queueId: string }[]
+    ).map((row) => row.queueId)
+    const queues = queueIds.map((queueId) => {
+      const items = this.db
+        .prepare('SELECT rowid AS rid, workId FROM playback_items WHERE queueId=? ORDER BY position')
+        .all(queueId) as { rid: number; workId: string }[]
+      const current = this.db
+        .prepare('SELECT currentIndex FROM playback_queues WHERE id=?')
+        .get(queueId) as { currentIndex: number } | undefined
+      return { queueId, items, currentIndex: Math.max(0, current?.currentIndex ?? 0) }
+    })
+    for (const workId of workIds) {
+      for (const sql of [
+        'DELETE FROM playback_items WHERE workId=?',
+        'DELETE FROM favorite_member_overrides WHERE workId=?',
+        'DELETE FROM saved_members WHERE workId=?',
+        'DELETE FROM saved_items WHERE workId=?',
+        'DELETE FROM liked_order WHERE workId=?',
+        'DELETE FROM account_items WHERE workId=?',
+        'DELETE FROM cover_refresh_completed WHERE workId=?',
+        'DELETE FROM local_works WHERE workId=?',
+        'DELETE FROM works WHERE id=?'
+      ]) {
+        this.db.prepare(sql).run(workId)
+      }
+    }
+    for (const queue of queues) {
+      const currentWork = queue.items[queue.currentIndex]?.workId
+      const kept = queue.items.filter((item) => !doomed.has(item.workId))
+      kept.forEach((item, index) => {
+        this.db
+          .prepare('UPDATE playback_items SET position=? WHERE rowid=?')
+          .run(-index - 1, item.rid)
+      })
+      kept.forEach((item, index) => {
+        this.db.prepare('UPDATE playback_items SET position=? WHERE rowid=?').run(index, item.rid)
+      })
+      const found =
+        currentWork === undefined ? -1 : kept.findIndex((item) => item.workId === currentWork)
+      const nextIndex = found >= 0 ? found : Math.min(queue.currentIndex, Math.max(kept.length - 1, 0))
+      this.db
+        .prepare('UPDATE playback_queues SET currentIndex=?, total=?, updatedAt=? WHERE id=?')
+        .run(nextIndex, kept.length, Date.now(), queue.queueId)
+    }
+  }
   drawerDelete(input: { accountId: string; drawerId: string }): { drawerId: string; title: string } {
     return this.transaction(() => {
       const drawer = this.drawers(input.accountId).find((entry) => entry.id === input.drawerId)
       if (!drawer) throw new AppError('DRAWER_CHANGED', '抽屉已变化，请重新读取。')
       if (drawer.localMedia) {
         this.deleteLocalMediaDrawer(input.accountId, input.drawerId)
+        return { drawerId: input.drawerId, title: drawer.title }
+      }
+      if (drawer.container) {
+        this.deleteDrawerContainer(input.accountId, input.drawerId)
         return { drawerId: input.drawerId, title: drawer.title }
       }
       this.db

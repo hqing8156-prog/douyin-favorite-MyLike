@@ -2,7 +2,9 @@
 //! service graph built from injected ports.
 
 use crate::cover_precache::PrecacheState;
-use crate::ports::{AppLane, CoverCache, EngineAccounts, EngineAuthHost, EngineCloud, EnginePort};
+use crate::ports::{
+    AppLane, CoverCache, EngineAccounts, EngineAuthHost, EngineCloud, EnginePort, LocalCoverService,
+};
 use crate::progress::{DrawerImportProgress, ProgressEmitter};
 use crate::recovery::MaintenanceTask;
 use mylike_core::runtime_events::runtime_event_category;
@@ -117,6 +119,8 @@ pub struct AppDeps {
     /// `cacheCover` / `cachedCover`; `None` disables cover caching entirely.
     pub covers: Option<Arc<dyn CoverCache>>,
     pub media_cache: Option<Arc<MediaCache>>,
+    /// Local video thumbnail queue owned by the shell; `None` in tests.
+    pub local_covers: Option<Arc<dyn LocalCoverService>>,
     pub identity: Option<Arc<dyn Identity>>,
     pub config: AppConfig,
 }
@@ -338,8 +342,21 @@ impl AuthProbe for AppAuthProbe {
                 &check,
                 kind == InteractionKind::Login,
             )
-            .await
-            .map(|_| ())
+            .await?;
+            // `application.ts:283-288`: after an interactive auth probe seals a
+            // previously flagged health round, run `checkHealth` once the
+            // current lane call has returned.
+            let flagged = app.with_state(|state| state.health_after_auth.remove(account_id));
+            if flagged {
+                let worker = app.clone();
+                let account = account_id.to_string();
+                tokio::spawn(async move {
+                    let _ = worker
+                        .handle_check_health(&json!({ "accountId": account }))
+                        .await;
+                });
+            }
+            Ok(())
         })
     }
 }
@@ -382,6 +399,7 @@ pub struct AppState {
     pub(crate) printer: Arc<dyn PdfPrinter>,
     pub(crate) covers: Option<Arc<dyn CoverCache>>,
     pub(crate) media_cache: Option<Arc<MediaCache>>,
+    pub(crate) local_covers: Option<Arc<dyn LocalCoverService>>,
     pub(crate) config: AppConfig,
     pub(crate) collection: Arc<CollectionService>,
     pub(crate) favorites: Arc<FavoritesService>,
@@ -488,6 +506,7 @@ impl AppState {
             printer: deps.printer.clone(),
             covers: deps.covers.clone(),
             media_cache: deps.media_cache.clone(),
+            local_covers: deps.local_covers.clone(),
             config: deps.config,
             collection,
             favorites,

@@ -571,6 +571,11 @@ impl AppState {
 
     // ------------------------------------------------------------- connection
 
+    /// `login` — verify silently first: a session that still works must not
+    /// flash a Douyin window. Only when the silent probe says a person is
+    /// needed does the interactive window open (and then auto-hide after the
+    /// probe succeeds). Returns `{ "status": "valid" }` or
+    /// `{ "status": "window" }`.
     pub(crate) async fn handle_login(self: &Arc<Self>, input: &Value) -> Result<Value, AppError> {
         let account_id = input["accountId"].as_str().unwrap_or("").to_string();
         let app = self.clone();
@@ -590,15 +595,61 @@ impl AppState {
                         // A temporarily unavailable business API is not a
                         // captcha: only show the page.
                         app.engine.show(&account_id).await?;
-                        return Ok(Value::Null);
+                        return Ok(json!({ "status": "window" }));
                     }
                 }
-                let interaction = app
+                let existing = app
                     .authentication()
-                    .and_then(|authentication| authentication.snapshot());
-                let kind = match interaction {
-                    Some(snapshot) if snapshot.account_id == account_id => snapshot.kind,
-                    _ => {
+                    .and_then(|authentication| authentication.snapshot())
+                    .filter(|snapshot| snapshot.account_id == account_id);
+                check.call()?;
+                app.active(&account_id).await?;
+                check.call()?;
+                if existing.is_none() {
+                    match app.verify_access(&account_id, None, &check, true).await {
+                        Ok(_) => {
+                            check.call()?;
+                            let flagged = app.with_state(|state| {
+                                state.health_after_auth.remove(&account_id)
+                            });
+                            app.changed();
+                            app.sink.record(
+                                &account_id,
+                                json!({
+                                    "kind": "auth",
+                                    "message": "登录态静默核验成功，无需打开抖音窗口。"
+                                }),
+                            );
+                            if flagged {
+                                // The previous health round asked for a
+                                // re-check after auth; run it once this run
+                                // releases the account lane.
+                                let worker = app.clone();
+                                let account_for_health = account_id.clone();
+                                tokio::spawn(async move {
+                                    let _ = worker
+                                        .handle_check_health(
+                                            &json!({ "accountId": account_for_health }),
+                                        )
+                                        .await;
+                                });
+                            }
+                            return Ok(json!({ "status": "valid" }));
+                        }
+                        Err(error)
+                            if matches!(
+                                error.code,
+                                "CANCELLED" | "ACCOUNT_CHANGED" | "CLOSING" | "BUSY"
+                            ) =>
+                        {
+                            return Err(error);
+                        }
+                        Err(_) => {}
+                    }
+                }
+                let kind = match existing {
+                    Some(snapshot) => snapshot.kind,
+                    None => {
                         if app.engine.page_state(&account_id).await.captcha {
                             InteractionKind::Verification
                         } else {
@@ -607,14 +658,12 @@ impl AppState {
                     }
                 };
                 check.call()?;
-                app.active(&account_id).await?;
-                check.call()?;
                 if let Some(authentication) = app.authentication() {
                     authentication
                         .open(&account_id, kind, target, false)
                         .await?;
                 }
-                Ok(Value::Null)
+                Ok(json!({ "status": "window" }))
             })
         })
         .await

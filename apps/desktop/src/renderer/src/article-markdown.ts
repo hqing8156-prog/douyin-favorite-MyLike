@@ -1,4 +1,5 @@
 import { safeMediaUrl } from '../../shared/media-url'
+import { matchExternalLinkAt } from '../../shared/external-link'
 
 /**
  * The article body Douyin returns is markdown from
@@ -28,11 +29,12 @@ const HEADING_PATTERN = /^(#{1,6})\s+(.+?)\s*#*\s*$/
 const RULE_PATTERN = /^ {0,3}(?:(?:-\s*){3,}|(?:\*\s*){3,}|(?:_\s*){3,})$/
 const FENCE_PATTERN = /^```\w*\s*$/
 
-/** Only https links are kept; everything else degrades to plain text. */
+/** Only http(s) links are kept; everything else degrades to plain text. */
 function safeLinkUrl(value: string): string | null {
   try {
     const url = new URL(value)
-    return url.protocol === 'https:' && !url.username && !url.password ? url.href : null
+    if (url.protocol !== 'http:' && url.protocol !== 'https:') return null
+    return !url.username && !url.password ? url.href : null
   } catch {
     return null
   }
@@ -180,6 +182,21 @@ function parseInline(source: string): ArticleInline[] {
           index = end + 1
           continue
         }
+      }
+    }
+    if (char === 'h' || char === 'H' || char === 'w' || char === 'W') {
+      // Bare URLs written as plain text (e.g. "原文链接：https://…") become
+      // links too; the renderer opens them on Ctrl+Click instead of navigating.
+      const bare = matchExternalLinkAt(source, index)
+      if (bare) {
+        pushText()
+        nodes.push({
+          type: 'link',
+          href: bare.url,
+          children: [{ type: 'text', text: bare.text }]
+        })
+        index = bare.end
+        continue
       }
     }
     text += char

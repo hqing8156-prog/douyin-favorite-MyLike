@@ -237,7 +237,33 @@ impl Storage {
             storage.backup("before-v7").map_err(OpenError::Sqlite)?;
         }
         storage.migrate(version)?;
+        storage.normalize_local_cover_urls()?;
         Ok(storage)
+    }
+
+    /// Local works imported by the Electron shell stored their cover as
+    /// `mylike://local/cover/<id>`. WebView2 can only load the HTTP origin the
+    /// Rust shell serves, so rewrite those addresses for the running shell;
+    /// Electron never reopens the database after this has run.
+    fn normalize_local_cover_urls(&self) -> Result<(), OpenError> {
+        const LEGACY_PREFIX: &str = "mylike://local/cover/";
+        let current = self.origin.local_cover("");
+        if current == LEGACY_PREFIX {
+            return Ok(());
+        }
+        let has_legacy: bool = self.conn.query_row(
+            "SELECT EXISTS(SELECT 1 FROM works WHERE coverUrl LIKE 'mylike://local/cover/%')",
+            [],
+            |row| row.get(0),
+        )?;
+        if !has_legacy {
+            return Ok(());
+        }
+        self.conn.execute(
+            "UPDATE works SET coverUrl = ?1 || substr(coverUrl, ?2) WHERE coverUrl LIKE 'mylike://local/cover/%'",
+            rusqlite::params![current, LEGACY_PREFIX.len() as i64 + 1],
+        )?;
+        Ok(())
     }
 
     pub fn file(&self) -> &Path {

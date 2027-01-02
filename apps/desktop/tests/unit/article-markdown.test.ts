@@ -51,6 +51,81 @@ describe('article markdown', () => {
       { type: 'paragraph', children: [{ type: 'text', text: '说明' }] }
     ])
   })
+  it('turns bare URLs in plain text into links', () => {
+    expect(
+      parseArticleMarkdown(
+        '原文链接：\n\nhttps://cdn.jx3box.com/upload/post/2025/6/5/115555_7394854.pdf\n\n微博原文（https://mapp.api.weibo.cn/fx/50cbcb47c0a05aae501d8e8adebec9ef.html）'
+      )
+    ).toEqual([
+      { type: 'paragraph', children: [{ type: 'text', text: '原文链接：' }] },
+      {
+        type: 'paragraph',
+        children: [
+          {
+            type: 'link',
+            href: 'https://cdn.jx3box.com/upload/post/2025/6/5/115555_7394854.pdf',
+            children: [
+              {
+                type: 'text',
+                text: 'https://cdn.jx3box.com/upload/post/2025/6/5/115555_7394854.pdf'
+              }
+            ]
+          }
+        ]
+      },
+      {
+        type: 'paragraph',
+        children: [
+          { type: 'text', text: '微博原文（' },
+          {
+            type: 'link',
+            href: 'https://mapp.api.weibo.cn/fx/50cbcb47c0a05aae501d8e8adebec9ef.html',
+            children: [
+              {
+                type: 'text',
+                text: 'https://mapp.api.weibo.cn/fx/50cbcb47c0a05aae501d8e8adebec9ef.html'
+              }
+            ]
+          },
+          { type: 'text', text: '）' }
+        ]
+      }
+    ])
+    expect(parseArticleMarkdown('**https://example.com/a**')).toEqual([
+      {
+        type: 'paragraph',
+        children: [
+          {
+            type: 'strong',
+            children: [
+              {
+                type: 'link',
+                href: 'https://example.com/a',
+                children: [{ type: 'text', text: 'https://example.com/a' }]
+              }
+            ]
+          }
+        ]
+      }
+    ])
+  })
+  it('accepts http links and still rejects other schemes', () => {
+    expect(parseArticleMarkdown('[说明](http://example.com/a)')).toEqual([
+      {
+        type: 'paragraph',
+        children: [
+          {
+            type: 'link',
+            href: 'http://example.com/a',
+            children: [{ type: 'text', text: '说明' }]
+          }
+        ]
+      }
+    ])
+    expect(parseArticleMarkdown('javascript:alert(1)')).toEqual([
+      { type: 'paragraph', children: [{ type: 'text', text: 'javascript:alert(1)' }] }
+    ])
+  })
   it('groups lists, quotes, rules and fenced code', () => {
     expect(parseArticleMarkdown('- 甲\n- 乙\n\n1. 一\n2. 二\n\n> 引用\n\n---\n\n```\ncode\n```')).toEqual([
       {

@@ -36,6 +36,7 @@ import {
   type Work
 } from '../../shared/contracts'
 import { call, type Perform } from './api'
+import { loadFolioShelfWorks, type FolioShelfWork } from './folio-shelf'
 import { AuthorName } from './AuthorName'
 import { ConfirmDialog } from './ConfirmDialog'
 import { CoverImage } from './CoverImage'
@@ -178,7 +179,7 @@ export function CabinetsPage({
   /** Dismiss a finished batch import notice that is waiting for the user. */
   dismissDrawerImport?: () => void
   /** Pressing the selected “文字” filter again opens Folio's 3D shelf, standing only this drawer's works. */
-  onOpenShelf?: (workIds?: string[], canAdd?: boolean) => void
+  onOpenShelf?: (workIds?: string[], canAdd?: boolean, works?: FolioShelfWork[]) => void
 }) {
   const [drawers, setDrawers] = useState<FavoriteDrawer[]>([])
   const [loaded, setLoaded] = useState(false)
@@ -260,7 +261,9 @@ export function CabinetsPage({
     notice(
       drawer.localMedia
         ? `已移除本地视频夹“${drawer.title}”；磁盘上的原始文件保留。`
-        : `已删除抽屉“${drawer.title}”；收藏夹和作品仍保留。`
+        : drawer.container && drawer.ownCount > 0
+          ? `已删除抽屉“${drawer.title}”；其中导入的作品已从数据库删除。`
+          : `已删除抽屉“${drawer.title}”；收藏夹和作品仍保留。`
     )
   }
   const updateCollection = async (drawer: FavoriteDrawer) => {
@@ -524,6 +527,14 @@ export function CabinetsPage({
                 将从收藏柜移除本地视频夹“{deleting.title}”及其中记录的 {deleting.totalCount} 条本地内容。
                 <strong>不会删除磁盘上的原始文件。</strong>
               </>
+            ) : deleting.container && deleting.ownCount > 0 ? (
+              <>
+                将删除抽屉“{deleting.title}”及其中导入的 {deleting.ownCount}{' '}
+                条作品，并从数据库彻底删除这些作品。
+                <strong>即使这些作品同时出现在喜欢列表或其他收藏夹中，也会一并删除。</strong>
+                {deleting.children.length > 0 &&
+                  `子收藏夹（${deleting.children.length} 个）只解除归组，作品保留。`}
+              </>
             ) : (
               <>
                 将从收藏柜移除抽屉“{deleting.title}”及其 {deleting.children.length} 个子收藏夹的归组关系。
@@ -712,7 +723,7 @@ function DrawerDetail({
   drawerImport?: DrawerImportProgress | null
   onUpdateCollection: (drawer: FavoriteDrawer) => void | Promise<void>
   onUpdateLocal: (drawer: FavoriteDrawer) => void | Promise<void>
-  onOpenShelf?: (workIds?: string[], canAdd?: boolean) => void
+  onOpenShelf?: (workIds?: string[], canAdd?: boolean, works?: FolioShelfWork[]) => void
 }) {
   const [view, setView] = useState<DrawerView>('own')
   const [picked, setPicked] = useState<string[]>([])
@@ -1263,18 +1274,19 @@ function DrawerWorkGrid({
   emptyTitle: string
   emptyText: string
   /** Pressing the selected “文字” filter again opens Folio's shelf with this drawer's works. */
-  onOpenShelf?: (workIds?: string[], canAdd?: boolean) => void
+  onOpenShelf?: (workIds?: string[], canAdd?: boolean, works?: FolioShelfWork[]) => void
 }) {
   const library = useLibrary(accountId, true, revision, onError, origin, undefined, `drawer:${drawerId}`)
-  // A drawer only offers the “图集” / “文字” filters when it actually holds such works.
+  // A drawer only offers the format filters it actually holds.
   const originNow = useRef(origin)
   originNow.current = origin
   const originKey = JSON.stringify(origin)
-  const [kinds, setKinds] = useState<{ gallery: boolean; text: boolean } | null>(null)
+  type DrawerKind = 'video' | 'gallery' | 'text'
+  const [kinds, setKinds] = useState<Record<DrawerKind, boolean> | null>(null)
   useEffect(() => {
     if (!accountId) return
     let current = true
-    const exists = (mediaType: 'gallery' | 'text') =>
+    const exists = (mediaType: DrawerKind) =>
       call(
         window.mylike.invoke('query', {
           accountId,
@@ -1290,13 +1302,13 @@ function DrawerWorkGrid({
           offset: 0
         })
       ).then((page) => page.total > 0)
-    void Promise.all([exists('gallery'), exists('text')]).then(
-      ([gallery, text]) => {
-        if (current) setKinds({ gallery, text })
+    void Promise.all([exists('video'), exists('gallery'), exists('text')]).then(
+      ([video, gallery, text]) => {
+        if (current) setKinds({ video, gallery, text })
       },
       () => {
         // If the check fails, keep offering every filter rather than hiding one that works.
-        if (current) setKinds({ gallery: true, text: true })
+        if (current) setKinds({ video: true, gallery: true, text: true })
       }
     )
     return () => {
@@ -1305,10 +1317,20 @@ function DrawerWorkGrid({
   }, [accountId, revision, originKey])
   useEffect(() => {
     if (!kinds) return
-    if ((library.type === 'gallery' || library.type === 'text') && !kinds[library.type]) {
+    if (library.type !== 'all' && !kinds[library.type]) {
       library.setType('all')
     }
   }, [kinds, library.type, library.setType])
+  const kindLabels: Record<DrawerKind, string> = { video: '视频', gallery: '图集', text: '文字' }
+  // When the drawer holds a single format, show only that format's block.
+  const presentKinds = kinds ? (['video', 'gallery', 'text'] as const).filter((kind) => kinds[kind]) : null
+  const singleKind = presentKinds && presentKinds.length === 1 ? presentKinds[0] : null
+  const filterValues: ('all' | DrawerKind)[] = singleKind
+    ? [singleKind]
+    : presentKinds
+      ? ['all', ...presentKinds]
+      : ['all', 'video', 'gallery', 'text']
+  const filterLabel = (value: 'all' | DrawerKind) => (value === 'all' ? '全部内容' : kindLabels[value])
   const setLibrarySearch = library.setSearch
   useEffect(() => {
     setLibrarySearch(search)
@@ -1362,40 +1384,28 @@ function DrawerWorkGrid({
       )}
       <div className="filter-bar cabinet-filter-bar">
         <div className="segmented">
-          {(['all', 'video', 'gallery', 'text'] as const)
-            .filter((value) =>
-              value === 'gallery' || value === 'text' ? !kinds || kinds[value] : true
-            )
-            .map((value) => {
-            const selected = library.type === value
+          {filterValues.map((value) => {
+            const selected = singleKind ? value === singleKind : library.type === value
+            const active = library.type === value
             return (
               <button
                 key={value}
                 aria-pressed={selected}
                 className={selected ? 'selected' : ''}
-                title={value === 'text' && selected && onOpenShelf ? '再点一次展开书架' : undefined}
+                title={value === 'text' && active && onOpenShelf ? '再点一次展开书架' : undefined}
                 onClick={() => {
-                  if (value === 'text' && selected && onOpenShelf) {
+                  if (value === 'text' && active && onOpenShelf) {
                     // The shelf stands only the works of this drawer (the list's current scope).
                     const open = onOpenShelf
-                    void call(
-                      window.mylike.invoke('matchingIds', { ...library.filter, mediaType: 'text' })
-                    ).then(
+                    void loadFolioShelfWorks(library.filter).then(
                       // A local-media drawer (“本地视频夹”) keeps Folio's own Add-books button.
-                      (ids) => open(ids, localMedia),
-                      (error) =>
-                        onError(error instanceof Error ? error.message : '无法展开文字书架。')
+                      (works) => open(works.map((work) => work.id), localMedia, works),
+                      (error) => onError(error instanceof Error ? error.message : '无法展开文字书架。')
                     )
                   } else library.setType(value)
                 }}
               >
-                {value === 'all'
-                  ? '全部内容'
-                  : value === 'video'
-                    ? '视频'
-                    : value === 'gallery'
-                      ? '图集'
-                      : '文字'}
+                {filterLabel(value)}
               </button>
             )
           })}

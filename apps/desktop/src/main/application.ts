@@ -3389,6 +3389,16 @@ export class Application {
           throw new AppError('OPEN_BROWSER_FAILED', '无法打开系统默认浏览器，请稍后重试。')
         }
         return null
+      case 'openExternalUrl': {
+        const url = String(input.url ?? '')
+        if (!/^https?:\/\/[^\s]+$/i.test(url)) throw new AppError('INVALID_INPUT', '操作参数无效。')
+        try {
+          await shell.openExternal(url)
+        } catch {
+          throw new AppError('OPEN_BROWSER_FAILED', '无法打开链接，请检查默认浏览器设置后重试。')
+        }
+        return null
+      }
       case 'checkUpdate':
         return this.checkUpdate()
       case 'downloadUpdate':
@@ -4305,6 +4315,13 @@ export class Application {
           await this.active(input.accountId)
           const result = await this.database.call(command, input)
           if (command !== 'queueProgress') {
+            if (this.mediaCache) {
+              // Only what playback still needs stays cached: the current work
+              // plus the next one; the previous work is dropped on advance.
+              const keep: string[] = [result.work.id]
+              if (!result.completed && result.next?.id) keep.push(result.next.id)
+              this.mediaCache.retainWorks(keep)
+            }
             if (['queueCreate', 'queueDismiss'].includes(command)) this.mediaEpoch++
             const comments = this.activeComments
             if (

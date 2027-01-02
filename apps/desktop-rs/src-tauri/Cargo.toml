@@ -1,6 +1,6 @@
 [package]
 name = "mylike-desktop"
-version = "2.4.0"
+version = "2.4.1"
 edition = "2021"
 description = "MyLike desktop shell: Tauri 2 + WebView2 replacing the Electron main process"
 publish = false

@@ -103,6 +103,9 @@ class App {
     this.metas = [];
     // MyLike host narrowed the shelf to the works of one drawer (a Set of work ids); null = all books
     this.shelfScopeIds = null;
+    // The scope's works ({ id, title, author, addedAt }): stood as books even before Folio ever opened them
+    this.shelfScopeWorks = [];
+    this.shelfStubs = new Map();
     this.sort = ORDERS.some((o) => o.key === pref('sort', 'added')) ? pref('sort', 'added') : 'added';
     this.group = GROUPS.some((g) => g.key === pref('group', 'none')) ? pref('group', 'none') : 'none';
     this.reverse = pref('reverse', '0') === '1';
@@ -477,30 +480,83 @@ class App {
   }
 
   /**
-   * MyLike host 限定书架范围：传入作品 id 数组时只摆出这些作品的书（抽屉里打开的书架）；
+   * MyLike host 限定书架范围：传入作品 id 数组时只摆出这些作品的书（抽屉/喜欢/收藏夹里打开的书架）；
    * null 或空调用表示整个书架。
    */
-  setShelfScope(ids) {
+  setShelfScope(ids, works) {
     this.shelfScopeIds = Array.isArray(ids) ? new Set(ids.map(String)) : null;
+    this.shelfScopeWorks = Array.isArray(works) ? works : [];
+  }
+
+  /** A plain draft book for a work the scope holds but Folio has not imported yet. */
+  shelfStubMeta(work) {
+    const workId = String(work.id);
+    const title = String(work.title || '').trim() || '未命名作品';
+    const author = String(work.author || '').trim();
+    const addedAt = Number.isFinite(Number(work.addedAt)) ? Number(work.addedAt) : 0;
+    const key = `${title}\u0000${author}\u0000${addedAt}`;
+    const cached = this.shelfStubs.get(workId);
+    if (cached && cached.shelfKey === key) return cached;
+    const id = `mylike-shelf-${workId}`;
+    const meta = {
+      id,
+      // Same mylike:<workId>: prefix as a real book, so tapping it tells the host to open the work.
+      source: `mylike:${workId}:shelf`,
+      title,
+      author,
+      addedAt,
+      pages: 220,
+      aspect: 0.7,
+      look: chooseLook(id, title),
+      shelfStub: true,
+      shelfKey: key,
+    };
+    this.shelfStubs.set(workId, meta);
+    return meta;
+  }
+
+  /** 当前书架范围里的书：有范围时只留 mylike:<workId>:… 且 id 在范围内的书；范围内还没导入的书用临时书立着。 */
+  scopedMetas() {
+    if (!this.shelfScopeIds && !this.shelfScopeWorks.length) return this.metas;
+    const scope = this.shelfScopeIds;
+    const metas = scope
+      ? this.metas.filter((m) => {
+          const mine = typeof m.source === 'string' ? /^mylike:([^:]+):/.exec(m.source) : null;
+          return !!mine && scope.has(mine[1]);
+        })
+      : this.metas;
+    if (!this.shelfScopeWorks.length) return metas;
+    const have = new Set();
+    for (const m of metas) {
+      const mine = typeof m.source === 'string' ? /^mylike:([^:]+):/.exec(m.source) : null;
+      if (mine) have.add(mine[1]);
+    }
+    const out = [...metas];
+    for (const w of this.shelfScopeWorks) {
+      if (!w || typeof w.id !== 'string' || have.has(w.id)) continue;
+      if (scope && !scope.has(w.id)) continue;
+      out.push(this.shelfStubMeta(w));
+    }
+    return out;
   }
 
   /** Stand the books on the shelf as the current grouping and order say. */
   arrange(selectId = null, { animate = false } = {}) {
     if (EMBEDDED) {
-      // MyLike 的阅读 iframe 把库里的所有文字作品都摆上书架（和 Folio 原版一样：书脊朝外排成一行，
-      // 选中的那本正面朝外），选到哪一本就取下翻开哪一本。
-      // 从抽屉打开书架时只摆该抽屉里的作品（shelfScopeIds）。
-      const all = this.metas;
-      const metas = this.shelfScopeIds
-        ? all.filter((m) => {
-            const mine = typeof m.source === 'string' ? /^mylike:([^:]+):/.exec(m.source) : null;
-            return !!mine && this.shelfScopeIds.has(mine[1]);
-          })
-        : all;
-      const L = arrangeLayout(metas, { group: 'none', order: 'added', reverse: false, shelves: [], marks: this.marks || new Map() });
-      this.shelf.setLayout(L, selectId, { animate: false });
-      this.titles.set(metas);
+      // MyLike 的阅读 iframe：摆出当前范围（抽屉/喜欢/收藏夹或整库）里的文字作品；
+      // 分组与排序沿用 Folio 原版（作者/首字母/状态/书架，以及各种排序），点整理书架时书会跟着重新排。
+      const metas = this.scopedMetas();
+      const L = arrangeLayout(metas, {
+        group: this.group,
+        order: this.sort,
+        reverse: this.reverse,
+        shelves: this.shelves,
+        marks: this.marks || new Map(),
+      });
+      this.shelf.setLayout(L, selectId, { animate });
+      this.titles.set(this.shelf.entries.map((e) => e.meta));
       this.ui.setCount(metas.length);
+      this.ui.setSortLabel(this.arrangeLabel());
       this.invalidate();
       return;
     }
@@ -528,9 +584,13 @@ class App {
       setPref('group', this.group);
     }
     if (patch.order) {
-      if (patch.order === 'manual' && this.sort !== 'manual' && !this.metas.some((m) => m.order != null)) {
+      const shelfBooks = EMBEDDED ? this.scopedMetas() : this.metas;
+      const hasOrder = EMBEDDED ? shelfBooks.some((m) => m.order != null) : this.metas.some((m) => m.order != null);
+      if (patch.order === 'manual' && this.sort !== 'manual' && !hasOrder) {
         // "My order" starts from the order the shelf shows now
-        store.putBooks(seedManualOrder(sortBooks(this.metas, this.sort, this.reverse, this.marks))).catch((e) => console.warn('save order', e));
+        const seeded = seedManualOrder(sortBooks(shelfBooks, this.sort, this.reverse, this.marks));
+        const real = seeded.filter((m) => !m.shelfStub);
+        if (real.length) store.putBooks(real).catch((e) => console.warn('save order', e));
       }
       this.sort = patch.order;
       setPref('sort', this.sort);
@@ -836,6 +896,8 @@ class App {
   }
 
   sortedMetas() {
+    // 书架被限定在某个抽屉/喜欢/收藏夹时，Folio 自己的书单也只列这个范围里的书。
+    if (EMBEDDED) return sortBooks(this.scopedMetas(), this.sort, this.reverse, this.marks);
     return sortBooks(this.metas, this.sort, this.reverse, this.marks);
   }
 
@@ -900,6 +962,9 @@ class App {
       this.shelf.select(i);
       return;
     }
+    // A draft book (a work in scope Folio has not imported yet): do not open bare pages,
+    // let the host bring the real work, which then opens its own book here.
+    if (e.meta.shelfStub && this.notifyHostOpened(e)) return;
     this.reader.open(e);
     this.notifyHostOpened(e);
   }
@@ -1714,7 +1779,7 @@ class App {
       // from now on the shelf keeps the order you make; start from what it shows (with the move)
       const shown = [];
       for (const r of this.shelf.rows) for (const e of r.entries) shown.push(e.meta);
-      const rest = this.metas.filter((m) => !shown.includes(m));
+      const rest = (EMBEDDED ? this.scopedMetas() : this.metas).filter((m) => !shown.includes(m));
       changed = seedManualOrder([...shown, ...rest]);
       this.sort = 'manual';
       this.reverse = false;
@@ -1732,7 +1797,9 @@ class App {
       this.arrange(meta.id, { animate: true });
     }
     this.invalidate();
-    return store.putBooks(changed).catch((e) => console.warn('save order', e));
+    // A draft book (a work not imported into Folio) has nothing to save in Folio's own library.
+    const real = changed.filter((m) => !m.shelfStub);
+    return real.length ? store.putBooks(real).catch((e) => console.warn('save order', e)) : Promise.resolve();
   }
 
   shelfHover(x, y) {
@@ -1903,9 +1970,12 @@ class App {
       if (e && e.meta.id === this.pending.id && Math.abs(this.shelf.p - this.shelf.selected) < 0.02 && Math.abs(e.yaw) < 0.04) {
         const { at = null, animate } = this.pending;
         this.pending = null;
-        if (EMBEDDED && animate === false) this.reader.openInstant(e);
-        else this.reader.open(e, { at });
-        this.notifyHostOpened(e);
+        // A draft book (a work in scope Folio has not imported yet): the host opens the real work.
+        if (!(e.meta.shelfStub && this.notifyHostOpened(e))) {
+          if (EMBEDDED && animate === false) this.reader.openInstant(e);
+          else this.reader.open(e, { at });
+          this.notifyHostOpened(e);
+        }
       }
     }
 

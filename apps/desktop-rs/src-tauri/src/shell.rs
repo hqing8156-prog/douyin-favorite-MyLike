@@ -7,7 +7,7 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
-use mylike_app::ports::{CoverCache, DouyinEnginePort, EnginePort};
+use mylike_app::ports::{CoverCache, DouyinEnginePort, EnginePort, LocalCoverService};
 use mylike_app::{AppConfig, AppDeps, AppState, RuntimeInfo};
 use mylike_core::{uuid_v4, AppPreferences, ResourceOrigin};
 use mylike_douyin::webview::TauriHostFactory;
@@ -16,6 +16,7 @@ use mylike_services::ai_http::{FfmpegAiMedia, ReqwestLlmClient};
 use mylike_services::folio_resources::{inspect_folio_resources, resolve_folio_directory};
 use mylike_services::http::reqwest_client::ReqwestHttpClient;
 use mylike_services::http::CookieHttpClient;
+use mylike_services::local_covers::{find_sidecar_cover, CommitFn, LocalCoverQueue, ProduceFn};
 use mylike_services::media_cache::{CacheImageFn, FetchMediaFn, MediaCache, PreferencesFn};
 use mylike_services::traits::{
     Clock, CookieProvider, EventSink, HttpClient, OsServices, PdfPrinter, Store, SystemClock,
@@ -66,6 +67,8 @@ pub struct Shell {
     pub media_cache: Arc<MediaCache>,
     pub printer: Arc<dyn PdfPrinter>,
     pub print_documents: PrintDocuments,
+    /// Bounded queue that turns local video files into cached thumbnails.
+    pub local_covers: LocalCoverQueue,
     pub app: Arc<AppState>,
     pub dirs: Arc<DirCache>,
     pub quitting: Arc<AtomicBool>,
@@ -230,60 +233,11 @@ impl Shell {
         root
     }
 
-    /// Produces a local video thumbnail on demand and stores the resulting
-    /// path through the normal storage write surface.
+    /// Produces a local video thumbnail on demand through the shared queue,
+    /// which de-duplicates cards asking for the same work and keeps failures
+    /// from re-running ffmpeg on every request.
     pub async fn ensure_local_cover(&self, work_id: &str, source: &str) -> Option<String> {
-        if let Some(sidecar) = mylike_services::local_covers::find_sidecar_cover(source) {
-            return Some(sidecar.to_string_lossy().to_string());
-        }
-        let target = self
-            .user_data
-            .join("local-thumbs")
-            .join(format!("{work_id}.jpg"));
-        if target.is_file() {
-            return Some(target.to_string_lossy().to_string());
-        }
-        let _ = std::fs::create_dir_all(self.user_data.join("local-thumbs"));
-        let temporary = target.with_extension(format!("{}.jpg", uuid_v4()));
-        let result = tokio::process::Command::new("ffmpeg")
-            .args([
-                "-hide_banner",
-                "-loglevel",
-                "error",
-                "-ss",
-                "1",
-                "-i",
-                source,
-                "-vf",
-                "scale=480:-2",
-                "-frames:v",
-                "1",
-                "-q:v",
-                "3",
-                "-y",
-            ])
-            .arg(&temporary)
-            .output()
-            .await;
-        let produced =
-            matches!(&result, Ok(output) if output.status.success() && temporary.is_file());
-        if produced {
-            let _ = std::fs::rename(&temporary, &target);
-            let value = target.to_string_lossy().to_string();
-            let _ = self.store.call(
-                "localWorkCover",
-                json!({ "workId": work_id, "coverPath": value }),
-            );
-            return Some(value);
-        }
-        let _ = std::fs::remove_file(&temporary);
-        if std::env::var("MYLIKE_TRACE").as_deref() == Ok("1") {
-            eprintln!(
-                "[local] cover extraction failed for {work_id}: {:?}",
-                result.as_ref().map(|output| output.status)
-            );
-        }
-        None
+        self.local_covers.request(work_id, source).await
     }
 
     /// Renderer assets: embedded at build time, with a debug-only fallback to
@@ -304,6 +258,98 @@ impl Shell {
             }
         }
         None
+    }
+}
+
+/// A frame extracted from a local video becomes its thumbnail: a same-named
+/// sidecar image wins, then the cached JPEG, then ffmpeg.
+async fn produce_local_cover(
+    user_data: &Path,
+    work_id: &str,
+    source: &str,
+) -> Result<Option<String>, String> {
+    if let Some(sidecar) = find_sidecar_cover(source) {
+        return Ok(Some(sidecar.to_string_lossy().to_string()));
+    }
+    let directory = user_data.join("local-thumbs");
+    std::fs::create_dir_all(&directory).map_err(|error| error.to_string())?;
+    let target = directory.join(format!("{work_id}.jpg"));
+    if target.is_file() {
+        return Ok(Some(target.to_string_lossy().to_string()));
+    }
+    let temporary = directory.join(format!("{work_id}.{}.jpg", uuid_v4()));
+    let binary = std::env::var("MYLIKE_FFMPEG_BINARY").unwrap_or_else(|_| "ffmpeg".to_string());
+    // One second in skips dark intro frames; clips shorter than that have no
+    // frame there, so fall back to the very first frame.
+    for seek in ["1", "0"] {
+        let mut command = tokio::process::Command::new(&binary);
+        command.args([
+            "-hide_banner",
+            "-loglevel",
+            "error",
+            "-ss",
+            seek,
+            "-i",
+            source,
+            "-vf",
+            "scale=480:-2",
+            "-frames:v",
+            "1",
+            "-q:v",
+            "3",
+            "-y",
+        ]);
+        command.arg(&temporary);
+        // CREATE_NO_WINDOW: never flash a console for a background thumbnail.
+        #[cfg(windows)]
+        command.creation_flags(0x0800_0000);
+        match command.output().await {
+            Ok(output) if output.status.success() && temporary.is_file() => {
+                if std::fs::rename(&temporary, &target).is_err() {
+                    // The target may have appeared between the check and the
+                    // rename; keep that one instead of replacing it.
+                    let _ = std::fs::remove_file(&temporary);
+                    if target.is_file() {
+                        return Ok(Some(target.to_string_lossy().to_string()));
+                    }
+                    continue;
+                }
+                return Ok(Some(target.to_string_lossy().to_string()));
+            }
+            Ok(output) => {
+                let _ = std::fs::remove_file(&temporary);
+                if std::env::var("MYLIKE_TRACE").as_deref() == Ok("1") {
+                    eprintln!(
+                        "[local-media] cover extraction failed for {work_id}: {:?}",
+                        output.status
+                    );
+                }
+            }
+            Err(error) => {
+                let _ = std::fs::remove_file(&temporary);
+                // Missing ffmpeg affects every work, so report it only once.
+                static LOGGED: AtomicBool = AtomicBool::new(false);
+                if !LOGGED.swap(true, Ordering::SeqCst) {
+                    eprintln!(
+                        "[local-media] 无法运行 {binary} 生成本地视频缩略图：{error}（可安装 FFmpeg 或设置 MYLIKE_FFMPEG_BINARY）"
+                    );
+                }
+                return Ok(None);
+            }
+        }
+    }
+    Ok(None)
+}
+
+/// Shell adapter that lets `mylike-app` rescan hooks reach the cover queue.
+struct LocalCoverPort(LocalCoverQueue);
+
+impl LocalCoverService for LocalCoverPort {
+    fn retry(&self) {
+        self.0.retry(None);
+    }
+    fn prefetch(&self, work_id: &str, source_path: &str) {
+        self.0.prefetch(work_id, source_path);
     }
 }
 
@@ -491,6 +537,37 @@ pub fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
     ));
     media_cache.update_preferences(&preferences);
 
+    let produce_cover: ProduceFn = {
+        let user_data = user_data.clone();
+        Arc::new(move |work_id: String, source_path: String| {
+            let user_data = user_data.clone();
+            Box::pin(async move { produce_local_cover(&user_data, &work_id, &source_path).await })
+        })
+    };
+    let commit_cover: CommitFn = {
+        let store = store.clone();
+        Arc::new(move |work_id: String, cover_path: String| {
+            let store = store.clone();
+            Box::pin(async move {
+                store
+                    .call(
+                        "localWorkCover",
+                        json!({ "workId": work_id, "coverPath": cover_path }),
+                    )
+                    .map(|_| ())
+                    .map_err(|error| error.message)
+            })
+        })
+    };
+    let local_covers = LocalCoverQueue::new(
+        2,
+        produce_cover,
+        commit_cover,
+        Some(Arc::new(|work_id: &str, error: String| {
+            eprintln!("[local-media] cover failed work={work_id}: {error}");
+        })),
+    );
+
     let os: Arc<dyn OsServices> = Arc::new(Win32Os::new(handle.clone()));
     let print_documents: PrintDocuments = Arc::new(Mutex::new(HashMap::new()));
     let printer: Arc<dyn PdfPrinter> = Arc::new(WebView2PdfPrinter::new(
@@ -556,6 +633,7 @@ pub fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
         printer: printer.clone(),
         covers: Some(covers_port),
         media_cache: Some(media_cache.clone()),
+        local_covers: Some(Arc::new(LocalCoverPort(local_covers.clone()))),
         identity: None,
         config,
     });
@@ -574,6 +652,7 @@ pub fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
         media_cache,
         printer: printer.clone(),
         print_documents,
+        local_covers,
         app: app_state,
         dirs,
         quitting,
@@ -645,6 +724,13 @@ fn start_background_tasks(shell: &Arc<Shell>) {
 /// Rust launch tells the user once that every account needs a new QR scan.
 fn maybe_show_relogin_notice(shell: &Arc<Shell>) {
     if shell.headless {
+        return;
+    }
+    // The notice describes the upgrade of the real data directory copied from
+    // Electron. Isolated data directories (`MYLIKE_USER_DATA`, used by tests
+    // and repro scripts) start without any WebView2 profile by design and have
+    // nothing to "migrate", so they must never show it.
+    if std::env::var_os("MYLIKE_USER_DATA").is_some() {
         return;
     }
     let marker = shell.user_data.join(".tauri-relogin-notice");

@@ -70,6 +70,8 @@ type Props = {
     authorUrl?: string | null
   ) => void
   copyAuthor: (author: string) => void
+  /** Ctrl+Click on a link in the caption opens it in the system browser. */
+  openLink?: (url: string) => void
   unlike: (source?: 'likes' | 'favorites') => void
   unlikeBusy: boolean
   unlikeTask: UnlikeTask | null
@@ -139,6 +141,7 @@ export function Player({
   login,
   openAuthor,
   copyAuthor,
+  openLink,
   unlike,
   unlikeBusy,
   unlikeTask,
@@ -1700,6 +1703,7 @@ export function Player({
               hint="展开 / 收起文案"
               openAuthor={openAuthor}
               copyAuthor={copyAuthor}
+              openLink={openLink}
               notice={noticeInCaption ? playbackNotice : undefined}
             />
           )}
@@ -1791,6 +1795,7 @@ export function Player({
               hint="收起文案"
               openAuthor={openAuthor}
               copyAuthor={copyAuthor}
+              openLink={openLink}
               notice={noticeInCaption ? playbackNotice : undefined}
             />
           </aside>

@@ -1,4 +1,4 @@
-import { useEffect, type Dispatch, type SetStateAction } from 'react'
+import { useEffect, useRef, useState, type Dispatch, type SetStateAction } from 'react'
 import { useVirtualizer } from '@tanstack/react-virtual'
 import {
   ArrowRight,
@@ -27,6 +27,7 @@ import {
   type QueueState
 } from '../../shared/contracts'
 import type { Library } from './useLibrary'
+import { call } from './api'
 import { Select } from './Select'
 import { VideoDurationFilter } from './VideoDurationFilter'
 import { AuthorName } from './AuthorName'
@@ -180,6 +181,71 @@ export function LibraryView({
     selection,
     pendingChanges
   } = library
+  // The list only offers the format filters its scope actually holds; a list with a
+  // single format shows just that one format block.
+  const scopeFilter = library.filter
+  const scopeKey = JSON.stringify([
+    scopeFilter.accountId,
+    scopeFilter.source,
+    scopeFilter.folderId,
+    scopeFilter.folderIds,
+    scopeFilter.excludeFolderIds,
+    scopeFilter.intersectFolderIds,
+    scopeFilter.searchIncludesExcludedFolders
+  ])
+  const scopeRef = useRef(scopeFilter)
+  scopeRef.current = scopeFilter
+  const [kinds, setKinds] = useState<Record<'video' | 'gallery' | 'text', boolean> | null>(null)
+  useEffect(() => {
+    if (!scopeRef.current.accountId) {
+      setKinds(null)
+      return
+    }
+    let current = true
+    const exists = (mediaType: 'video' | 'gallery' | 'text') =>
+      call(
+        window.mylike.invoke('query', {
+          ...scopeRef.current,
+          search: '',
+          mediaType,
+          durationGreaterThanMs: null,
+          year: null,
+          month: null,
+          sort: 'published',
+          direction: 'desc',
+          limit: 1,
+          offset: 0
+        })
+      ).then((result) => result.total > 0)
+    void Promise.all([exists('video'), exists('gallery'), exists('text')]).then(
+      ([video, gallery, text]) => {
+        if (current) setKinds({ video, gallery, text })
+      },
+      () => {
+        // If the check fails, keep offering every filter rather than hiding one that works.
+        if (current) setKinds({ video: true, gallery: true, text: true })
+      }
+    )
+    return () => {
+      current = false
+    }
+  }, [scopeKey, library.dataRevision])
+  useEffect(() => {
+    if (!kinds) return
+    if (type !== 'all' && !kinds[type]) setType('all')
+  }, [kinds, type, setType])
+  const kindLabels: Record<'video' | 'gallery' | 'text', string> = {
+    video: '视频',
+    gallery: '图集',
+    text: '文字'
+  }
+  const presentKinds = kinds ? (['video', 'gallery', 'text'] as const).filter((kind) => kinds[kind]) : null
+  const singleKind = presentKinds && presentKinds.length === 1 ? presentKinds[0] : null
+  const filterValues: ('all' | 'video' | 'gallery' | 'text')[] = singleKind
+    ? [singleKind]
+    : presentKinds
+      ? ['all', ...presentKinds]
+      : ['all', 'video', 'gallery', 'text']
   const virtual = useVirtualizer({
     count: Math.ceil(page.items.length / columns),
     getScrollElement: () => scroll.current,
@@ -276,20 +342,20 @@ export function LibraryView({
       )}
       <div className="filter-bar">
         <div className="segmented">
-          {(['all', 'video', 'gallery', 'text'] as const).map((value, i) => {
-            const selected = type === value
+          {filterValues.map((value) => {
+            const selected = singleKind ? value === singleKind : type === value
             return (
               <button
                 key={value}
                 aria-pressed={selected}
                 className={selected ? 'selected' : ''}
-                title={value === 'text' && selected && onOpenShelf ? '再点一次展开书架' : undefined}
+                title={value === 'text' && type === 'text' && onOpenShelf ? '再点一次展开书架' : undefined}
                 onClick={() => {
-                  if (value === 'text' && selected && onOpenShelf) onOpenShelf()
+                  if (value === 'text' && type === 'text' && onOpenShelf) onOpenShelf()
                   else setType(value)
                 }}
               >
-                {['全部内容', '视频', '图集', '文字'][i]}
+                {value === 'all' ? '全部内容' : kindLabels[value]}
               </button>
             )
           })}

@@ -246,6 +246,9 @@ export class MediaCache {
   private running = false
   private generation = 0
   private rootOverride: string | null = null
+  /** Works playback still needs (current + next); others are pruned. */
+  private retained: string[] | null = null
+  private pruneChain: Promise<void> = Promise.resolve()
   private readonly now: () => number
 
   constructor(private readonly options: MediaCacheOptions) {
@@ -255,6 +258,33 @@ export class MediaCache {
   /** Caches the resolved root so media requests do not hit the database each time. */
   updatePreferences(preferences: AppPreferences): void {
     this.rootOverride = resolveMediaCacheDir(preferences.mediaCachePath, this.options.userData)
+  }
+
+  /**
+   * Restricts the cache to the queue's current and next works. Older works are
+   * deleted so the cache never grows past what playback still needs.
+   */
+  retainWorks(workIds: string[]): void {
+    this.retained = [...new Set(workIds)]
+    this.pruneChain = this.pruneChain
+      .then(() => this.pruneUnretained())
+      .catch((error) => console.warn(`[media-cache] prune: ${message(error)}`))
+  }
+
+  /** Deletes cached works outside the retained set. */
+  private async pruneUnretained(): Promise<void> {
+    const keep = this.retained
+    if (!keep) return
+    const preferences = await this.options.getPreferences()
+    if (!preferences.mediaCacheEnabled) return
+    for (const entry of await this.scan(this.root(preferences))) {
+      if (keep.includes(entry.workId)) continue
+      try {
+        await rm(entry.directory, { recursive: true, force: true })
+      } catch (error) {
+        console.warn(`[media-cache] prune ${entry.workId} failed: ${message(error)}`)
+      }
+    }
   }
 
   private async currentRoot(): Promise<string> {
@@ -320,6 +350,7 @@ export class MediaCache {
           if (preferences.mediaCacheEnabled && !this.taskStale(task)) {
             await this.store(task.accountId, task.media, preferences)
             await this.enforceLimit(preferences)
+            await this.pruneUnretained()
           }
         } catch (error) {
           console.warn(`[media-cache] ${task.media.work.id}: ${message(error)}`)

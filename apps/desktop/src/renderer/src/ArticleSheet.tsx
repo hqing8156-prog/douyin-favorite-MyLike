@@ -1,8 +1,9 @@
-import { useEffect, useMemo, useState, type ReactNode } from 'react'
+import { useEffect, useMemo, useState, type MouseEvent, type ReactNode } from 'react'
 import type { Work } from '../../shared/contracts'
 import { mediaUrlExpired } from '../../shared/media-url'
 import { AuthorName } from './AuthorName'
 import { cachedCoverUrl } from './CoverImage'
+import { isOpenLinkClick, openExternalLink, openLinkTitle } from './open-link'
 import { parseArticleMarkdown, type ArticleBlock, type ArticleInline } from './article-markdown'
 /*
  * Single-page text reader: the article sits on one paper sheet over the stage
@@ -28,6 +29,8 @@ type Props = {
     authorUrl?: string | null
   ) => void
   copyAuthor: (author: string) => void
+  /** Open a link from the article in the system browser (Ctrl+Click). */
+  openLink?: (url: string) => void
 }
 
 /** Douyin fills every article image's alt with a generic placeholder. */
@@ -92,33 +95,59 @@ function ArticleImage({
   )
 }
 
-function renderInline(nodes: ArticleInline[], prefix: string, accountId: string | null): ReactNode[] {
+function renderInline(
+  nodes: ArticleInline[],
+  prefix: string,
+  accountId: string | null,
+  openLink: (url: string) => void,
+  inLink = false
+): ReactNode[] {
   return nodes.map((node, index) => {
     const key = `${prefix}-${index}`
     switch (node.type) {
       case 'text':
         return node.text
       case 'strong':
-        return <strong key={key}>{renderInline(node.children, key, accountId)}</strong>
+        return <strong key={key}>{renderInline(node.children, key, accountId, openLink, inLink)}</strong>
       case 'em':
-        return <em key={key}>{renderInline(node.children, key, accountId)}</em>
+        return <em key={key}>{renderInline(node.children, key, accountId, openLink, inLink)}</em>
       case 'code':
         return <code key={key}>{node.text}</code>
-      case 'link':
-        // Links open pages from the whole internet; keep the label and expose
-        // the target on hover instead of navigating the app window.
+      case 'link': {
+        // Links open pages from the whole internet: the app window never
+        // navigates away. Ctrl+Click hands the address to the system browser.
+        const label = renderInline(node.children, key, accountId, openLink, true)
+        if (inLink) return <span key={key}>{label}</span>
+        const href = node.href
         return (
-          <span key={key} className="article-link" title={node.href}>
-            {renderInline(node.children, key, accountId)}
-          </span>
+          <a
+            key={key}
+            className="article-link"
+            href={href}
+            title={openLinkTitle(href)}
+            onClick={(event: MouseEvent<HTMLAnchorElement>) => {
+              event.preventDefault()
+              event.stopPropagation()
+              if (isOpenLinkClick(event)) openLink(href)
+            }}
+            onAuxClick={(event) => event.preventDefault()}
+          >
+            {label}
+          </a>
         )
+      }
       case 'image':
         return <ArticleImage key={key} src={node.src} alt={node.alt} accountId={accountId} inline />
     }
   })
 }
 
-function renderBlock(block: ArticleBlock, index: number, accountId: string | null): ReactNode {
+function renderBlock(
+  block: ArticleBlock,
+  index: number,
+  accountId: string | null,
+  openLink: (url: string) => void
+): ReactNode {
   const key = `block-${index}`
   switch (block.type) {
     case 'heading': {
@@ -126,23 +155,25 @@ function renderBlock(block: ArticleBlock, index: number, accountId: string | nul
         Tag = `h${level}` as 'h2' | 'h3' | 'h4' | 'h5' | 'h6'
       return (
         <Tag key={key} className="article-heading">
-          {renderInline(block.children, key, accountId)}
+          {renderInline(block.children, key, accountId, openLink)}
         </Tag>
       )
     }
     case 'paragraph':
       return (
         <p key={key} className="article-paragraph">
-          {renderInline(block.children, key, accountId)}
+          {renderInline(block.children, key, accountId, openLink)}
         </p>
       )
     case 'image':
       return <ArticleImage key={key} src={block.src} alt={block.alt} accountId={accountId} />
     case 'quote':
-      return <blockquote key={key}>{renderInline(block.children, key, accountId)}</blockquote>
+      return <blockquote key={key}>{renderInline(block.children, key, accountId, openLink)}</blockquote>
     case 'list': {
       const items = block.items.map((item, itemIndex) => (
-        <li key={`${key}-${itemIndex}`}>{renderInline(item, `${key}-${itemIndex}`, accountId)}</li>
+        <li key={`${key}-${itemIndex}`}>
+          {renderInline(item, `${key}-${itemIndex}`, accountId, openLink)}
+        </li>
       ))
       return block.ordered ? <ol key={key}>{items}</ol> : <ul key={key}>{items}</ul>
     }
@@ -166,8 +197,10 @@ export function ArticleSheet({
   onBack,
   accountId,
   openAuthor,
-  copyAuthor
+  copyAuthor,
+  openLink
 }: Props) {
+  const handleOpenLink = (url: string) => (openLink ? openLink(url) : openExternalLink(url))
   const blocks = useMemo(() => parseArticleMarkdown(caption), [caption])
   const date = work.publishedAt > 0 ? new Date(work.publishedAt * 1000) : null,
     validDate = date && Number.isFinite(date.getTime()) ? date : null
@@ -200,7 +233,7 @@ export function ArticleSheet({
         </header>
         <div className="article-body">
           {blocks.length ? (
-            blocks.map((block, index) => renderBlock(block, index, accountId))
+            blocks.map((block, index) => renderBlock(block, index, accountId, handleOpenLink))
           ) : (
             <>
               <p className="article-empty">该文字作品暂时没有可显示的正文。</p>

@@ -151,17 +151,11 @@ it('hydrates from SQLite and uploads legacy localStorage entries missing there',
   expect(readLibrarySortPreference('drawer:local-a').sort).toBe('digg')
   expect(readLibrarySortPreference('drawer:local-b').sort).toBe('name')
   expect(readLibrarySortPreference('drawer:local-legacy').sort).toBe('liked')
+  // Only the scope migrated from legacy storage is uploaded; scopes already in
+  // SQLite stay untouched, so a slow startup cannot clobber other drawers.
   expect(invoke).toHaveBeenCalledWith('appPreferences', {
     preferences: {
       librarySort: {
-        'drawer:local-a': {
-          sort: 'digg',
-          directions: { ...defaults.directions, digg: 'asc' }
-        },
-        'drawer:local-b': {
-          sort: 'name',
-          directions: { ...defaults.directions, name: 'asc' }
-        },
         'drawer:local-legacy': {
           sort: 'liked',
           directions: { ...defaults.directions, liked: 'asc' }
@@ -198,4 +192,33 @@ it('keeps a change made before hydration and uploads it', async () => {
       }
     }
   })
+})
+
+it('only uploads the scope that changed so unvisited drawer scopes are never erased', async () => {
+  const invoke = vi.fn(async (_command: string, _input: unknown) => ({ ok: true, data: {} }))
+  stubStorage({}, invoke)
+  const { hydrateLibrarySortPreferences, readLibrarySortPreference, updateLibrarySortPreference } =
+    await import('../../src/renderer/src/library-sort-preference')
+
+  hydrateLibrarySortPreferences({
+    likes: { sort: 'published', directions: { ...defaults.directions } },
+    favorites: { sort: 'published', directions: { ...defaults.directions } },
+    'drawer:local-50d32430': { sort: 'digg', directions: { ...defaults.directions, digg: 'asc' } }
+  })
+  await flush()
+  invoke.mockClear()
+
+  // The drawer list has not been opened this session; its scope is not in memory as
+  // a "changed" entry, yet toggling likes must still leave it intact in SQLite.
+  updateLibrarySortPreference('likes', (old) => ({
+    ...old,
+    directions: { ...old.directions, published: 'asc' }
+  }))
+  await flush()
+
+  const last = invoke.mock.calls.at(-1)
+  expect(last?.[0]).toBe('appPreferences')
+  const payload = last?.[1] as { preferences: { librarySort: Record<string, unknown> } }
+  expect(Object.keys(payload.preferences.librarySort)).toEqual(['likes'])
+  expect(readLibrarySortPreference('drawer:local-50d32430').sort).toBe('digg')
 })

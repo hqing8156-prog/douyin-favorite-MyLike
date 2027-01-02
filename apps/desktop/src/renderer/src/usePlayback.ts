@@ -116,12 +116,24 @@ export function usePlayback(
       })
     return entry.promise
   }
+  // The media cache on disk only keeps the current work and the next one
+  // (older works are deleted as the queue advances), so the in-memory media
+  // entries for other works must be dropped before the disk cache behind their
+  // local URLs disappears.
+  const retainCachedMedia = (queue: QueueState) => {
+    const keep = new Set([`${queue.accountId}:${queue.work.id}`])
+    if (queue.next && !queue.completed) keep.add(`${queue.accountId}:${queue.next.id}`)
+    for (const cachedKey of Array.from(cache.current.keys())) {
+      if (!keep.has(cachedKey)) cache.current.delete(cachedKey)
+    }
+  }
   const load = async (queue: QueueState, seq: number) => {
     if (seq !== intent.current) return
     activeIntent.current = seq
     if (position.current?.key !== key(queue)) sequence.current = 0
     lastSave.current = 0
     position.current = { key: key(queue), value: queue.position }
+    retainCachedMedia(queue)
     set({ queue, media: null, error: '' })
     try {
       let media: Media | undefined
@@ -165,6 +177,9 @@ export function usePlayback(
   const start = async (source: QueueCreate['source'], mode: QueueCreate['mode'], startWorkId?: string) => {
     if (!accountId) return
     warmup.current!.clear()
+    // A new playback session starts fresh: disk retention only follows the
+    // new queue, so old in-memory entries may point at deleted local files.
+    cache.current.clear()
     const seq = ++intent.current
     const queue = await call(window.mylike.invoke('queueCreate', { accountId, source, mode, startWorkId }))
     if (seq === intent.current) await load(queue, seq)
@@ -184,7 +199,10 @@ export function usePlayback(
       const value =
         latest.queue.work.id === next.work.id ? (readPosition() ?? latest.queue.position) : next.position
       position.current = { key: key(latest.queue), value }
-      set({ ...latest, queue: { ...next, position: value } })
+      const merged = { ...next, position: value }
+      // Reordering changes which work plays next; keep only those two cached.
+      retainCachedMedia(merged)
+      set({ ...latest, queue: merged })
     } catch (error) {
       onError(error instanceof Error ? error.message : '未能切换播放顺序。')
     }
@@ -271,6 +289,7 @@ export function usePlayback(
     const seq = ++intent.current
     reader.current?.suspend()
     warmup.current!.clear()
+    cache.current.clear()
     // 保存进度和取消取链都在主进程的独占队列里排队；主进程正忙（比如抖音页面
     // 正在重连）时它们可能要等很久，不能让这挡住返回：先把界面关掉，命令在后台
     // 收尾。

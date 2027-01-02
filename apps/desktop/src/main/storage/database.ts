@@ -780,8 +780,18 @@ export class Store {
         return this.events.append(input.accountId, input.event)
       case 'appPreferences': {
         if (input.preferences) {
-          const current = this.call('appPreferences', {})
-          const preferences = appPreferencesSchema.parse({ ...current, ...input.preferences })
+          const current = this.call('appPreferences', {}) as Record<string, unknown>
+          const patch = { ...(input.preferences as Record<string, unknown>) }
+          // `librarySort` arrives as a per-list partial update; merge by scope so
+          // writing one list does not drop scopes stored by other lists.
+          if (patch.librarySort && typeof patch.librarySort === 'object' && !Array.isArray(patch.librarySort)) {
+            const existing = current.librarySort
+            patch.librarySort = {
+              ...(existing && typeof existing === 'object' && !Array.isArray(existing) ? existing : {}),
+              ...(patch.librarySort as Record<string, unknown>)
+            }
+          }
+          const preferences = appPreferencesSchema.parse({ ...current, ...patch })
           this.db
             .prepare(
               "INSERT INTO settings VALUES('application',?) ON CONFLICT(key) DO UPDATE SET value=excluded.value"

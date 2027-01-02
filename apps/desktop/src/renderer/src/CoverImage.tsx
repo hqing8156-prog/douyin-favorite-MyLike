@@ -18,12 +18,19 @@ const coverOrigin = (): string =>
     ? 'mylike://'
     : 'http://mylike.localhost/'
 
-export const cachedCoverUrl = (url: string, accountId?: string | null): string =>
-  isAppResource(url)
-    ? url
+export const cachedCoverUrl = (url: string, accountId?: string | null): string => {
+  // Local works imported under the Electron shell stored `mylike://local/…`
+  // addresses; WebView2 can only load the HTTP origin, so rewrite them there.
+  const resolved =
+    url.startsWith('mylike://') && coverOrigin() !== 'mylike://'
+      ? `${coverOrigin()}${url.slice('mylike://'.length)}`
+      : url
+  return isAppResource(resolved)
+    ? resolved
     : `${coverOrigin()}cover/?url=${encodeURIComponent(url)}${
         accountId ? `&account=${encodeURIComponent(accountId)}` : ''
       }`
+}
 
 export function CoverImage({
   url,

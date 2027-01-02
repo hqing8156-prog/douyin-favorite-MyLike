@@ -13,8 +13,10 @@ use mylike_services::media_cache::{RangeBody, RangeResponse};
 use tauri::http::{Method, Request};
 use tauri::{AppHandle, Manager, WebviewWindow};
 use webview2_com::Microsoft::Web::WebView2::Win32::{
-    ICoreWebView2Deferral, ICoreWebView2Environment, ICoreWebView2WebResourceRequest,
-    ICoreWebView2WebResourceRequestedEventArgs, ICoreWebView2WebResourceResponse, ICoreWebView2_2,
+    ICoreWebView2Deferral, ICoreWebView2Environment, ICoreWebView2HttpRequestHeaders,
+    ICoreWebView2WebResourceRequest, ICoreWebView2WebResourceRequestedEventArgs,
+    ICoreWebView2WebResourceResponse, ICoreWebView2_2, COREWEBVIEW2_WEB_RESOURCE_CONTEXT_ALL,
+    COREWEBVIEW2_WEB_RESOURCE_CONTEXT_IMAGE, COREWEBVIEW2_WEB_RESOURCE_CONTEXT_MEDIA,
 };
 use webview2_com::WebResourceRequestedEventHandler;
 use windows::core::{implement, Interface, PCWSTR, PWSTR};
@@ -30,6 +32,15 @@ use crate::protocol::ProtocolResponse;
 const FILTER: &str = "http://mylike.localhost/*";
 /// Folio's isolated origin is fulfilled by the same native responder.
 const FOLIO_FILTER: &str = "http://folio.mylike.localhost/*";
+/// Direct CDN media (video, live-photo clips, music, cover images) loaded by
+/// the renderer without going through `mylike.localhost`. The request is not
+/// answered here: it only receives the Referer header Douyin's CDN expects.
+const MEDIA_FILTER: &str = "https://*/*";
+/// What Electron's `uiSession.webRequest.onBeforeSendHeaders` put on every
+/// image/media request to the Douyin CDN. Without it WebView2 sends this
+/// window's origin (`http://mylike.localhost/`) as Referer, which the CDN's
+/// hotlink check refuses, so every remote video/audio element fails to load.
+const MEDIA_REFERER: &str = "https://www.douyin.com/";
 
 /// WebView2 COM objects are agile, but windows-rs conservatively does not mark
 /// them Send. We only move ownership to another thread; every COM call still
@@ -58,8 +69,17 @@ pub fn register(window: &WebviewWindow) -> Result<(), String> {
                         let filter = windows::core::HSTRING::from(pattern);
                         core.AddWebResourceRequestedFilter(
                             PCWSTR(filter.as_ptr()),
-                            webview2_com::Microsoft::Web::WebView2::Win32::COREWEBVIEW2_WEB_RESOURCE_CONTEXT_ALL,
+                            COREWEBVIEW2_WEB_RESOURCE_CONTEXT_ALL,
                         )?;
+                    }
+                    // Media/image loads from the Douyin CDN only have their
+                    // Referer rewritten, then continue to the network stack.
+                    let media = windows::core::HSTRING::from(MEDIA_FILTER);
+                    for context in [
+                        COREWEBVIEW2_WEB_RESOURCE_CONTEXT_IMAGE,
+                        COREWEBVIEW2_WEB_RESOURCE_CONTEXT_MEDIA,
+                    ] {
+                        core.AddWebResourceRequestedFilter(PCWSTR(media.as_ptr()), context)?;
                     }
                 }
                 let handler = WebResourceRequestedEventHandler::create(Box::new(
@@ -89,9 +109,16 @@ fn dispatch(
     window: &WebviewWindow,
     args: &ICoreWebView2WebResourceRequestedEventArgs,
 ) -> windows::core::Result<()> {
-    let request = parse_request(unsafe { args.Request()? })?;
+    let raw = unsafe { args.Request()? };
+    let uri = raw_uri(&raw)?;
+    // A direct CDN media request: add the same-site Referer Electron's UI
+    // session attached, then let WebView2 send it unchanged otherwise.
+    if is_direct_media(&uri) {
+        set_media_referer(&raw)?;
+        return Ok(());
+    }
+    let request = parse_request(&raw)?;
     let head = request.method() == Method::HEAD;
-    let uri = request.uri().to_string();
     let deferral = unsafe { args.GetDeferral()? };
     // Cloning the COM event arguments AddRefs them, so the deferred response
     // remains valid after this callback returns.
@@ -126,8 +153,31 @@ fn dispatch(
     Ok(())
 }
 
+/// Whether a request targets a Douyin CDN URL loaded directly by the renderer
+/// (`safe_media_url` admits only https on the CDN allow-list, so the app's own
+/// `mylike.localhost` origins never match).
+fn is_direct_media(uri: &str) -> bool {
+    mylike_core::safe_media_url(uri).is_some()
+}
+
+fn raw_uri(request: &ICoreWebView2WebResourceRequest) -> windows::core::Result<String> {
+    unsafe {
+        let mut uri = PWSTR::null();
+        request.Uri(&mut uri)?;
+        Ok(webview2_com::take_pwstr(uri))
+    }
+}
+
+/// Mirrors Electron's `onBeforeSendHeaders` hook for media/image loads.
+fn set_media_referer(request: &ICoreWebView2WebResourceRequest) -> windows::core::Result<()> {
+    let headers: ICoreWebView2HttpRequestHeaders = unsafe { request.Headers()? };
+    let name = windows::core::HSTRING::from("Referer");
+    let value = windows::core::HSTRING::from(MEDIA_REFERER);
+    unsafe { headers.SetHeader(PCWSTR(name.as_ptr()), PCWSTR(value.as_ptr())) }
+}
+
 fn parse_request(
-    request: ICoreWebView2WebResourceRequest,
+    request: &ICoreWebView2WebResourceRequest,
 ) -> windows::core::Result<Request<Vec<u8>>> {
     unsafe {
         let mut uri = PWSTR::null();
@@ -552,6 +602,17 @@ mod tests {
         let hr = unsafe { stream.Read(buffer.as_mut_ptr().cast(), size as u32, Some(&mut read)) };
         buffer.truncate(read as usize);
         (hr, buffer)
+    }
+
+    #[test]
+    fn only_douyin_cdn_https_urls_get_the_media_referer() {
+        assert!(is_direct_media("https://v26-web.douyinvod.com/abc/video.mp4?sign=1"));
+        assert!(is_direct_media("https://p3-pc-sign.douyinpic.com/cover.jpg"));
+        // App origins are answered by this responder, never rewritten.
+        assert!(!is_direct_media("http://mylike.localhost/ui/index.html"));
+        assert!(!is_direct_media("http://folio.mylike.localhost/index.html"));
+        assert!(!is_direct_media("https://example.com/video.mp4"));
+        assert!(!is_direct_media("http://v26-web.douyinvod.com/video.mp4"));
     }
 
     #[test]

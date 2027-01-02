@@ -1,4 +1,4 @@
-//! The 133-command whitelist and the three gate tables of
+//! The 134-command whitelist and the three gate tables of
 //! `Application.execute` (`src/main/application.ts:3190-3288`).
 //!
 //! Every list here is transcribed from the TypeScript source; the unit tests at
@@ -106,6 +106,7 @@ pub const COMMANDS: &[&str] = &[
     "openAuthorProfile",
     "copyDiagnostics",
     "openReleases",
+    "openExternalUrl",
     "checkUpdate",
     "downloadUpdate",
     "backup",
@@ -291,10 +292,10 @@ mod tests {
     use std::collections::BTreeSet;
 
     #[test]
-    fn whitelist_has_the_133_contract_commands() {
-        assert_eq!(COMMANDS.len(), 133);
+    fn whitelist_has_the_134_contract_commands() {
+        assert_eq!(COMMANDS.len(), 134);
         let unique: BTreeSet<&&str> = COMMANDS.iter().collect();
-        assert_eq!(unique.len(), 133, "duplicate command names");
+        assert_eq!(unique.len(), 134, "duplicate command names");
     }
 
     #[test]

@@ -10,9 +10,10 @@
 
 上游原版的收藏夹与云端保持一致；本仓库新增了只保存在本机的收藏夹，可按需写回抖音，并提供 AI 自动分类。
 
+> **v2.4.0 起使用 Rust / Tauri 新外壳**：登录态无法从旧版 Electron 迁移，首次启动请在「账号」里重新扫码登录；本地数据库、已缓存的封面与下载的文件都不受影响。
+
 [![Release](https://img.shields.io/github/v/release/hqing8156-prog/douyin-favorite-MyLike?style=flat-square&color=ff5c8a)](https://github.com/hqing8156-prog/douyin-favorite-MyLike/releases/latest)
 [![Windows x64](https://img.shields.io/badge/Windows-x64-5865f2?style=flat-square)](https://github.com/hqing8156-prog/douyin-favorite-MyLike/releases/latest)
-[![Build](https://github.com/hqing8156-prog/douyin-favorite-MyLike/actions/workflows/desktop.yml/badge.svg?branch=main)](https://github.com/hqing8156-prog/douyin-favorite-MyLike/actions/workflows/desktop.yml)
 [![License: MIT](https://img.shields.io/badge/License-MIT-6bb99b?style=flat-square)](LICENSE)
 
 [![Stars](https://img.shields.io/github/stars/hqing8156-prog/douyin-favorite-MyLike?style=flat-square&logo=github&label=Stars&color=f5c451)](https://github.com/hqing8156-prog/douyin-favorite-MyLike/stargazers)
@@ -86,9 +87,11 @@
 
 所有版本都兼容本地数据，首次启动会自动升级上游的数据库。升级前请退出旧版，再使用新版 EXE；数据库升级是单向的，升级后旧版无法再打开该数据目录。旧 WPF 版的数据与登录态不迁移，首次使用新版需重新登录和采集。
 
+2.4.0 起支持应用内检查更新：安装版下载 setup 安装包并在退出后静默安装，便携版下载新的便携程序并在退出后启动。从 2.3.2（Electron 外壳）升级时推荐直接下载并运行 2.4.0 安装包覆盖安装；旧版内更新若下载完成后没有自动拉起新版，手动运行新版程序即可。登录态不随外壳迁移，首次启动新版需重新扫码，`%APPDATA%\MyLikeElectron` 中的本地数据不受影响。
+
 ## 本地数据与升级
 
-本地数据保存在 `%APPDATA%\MyLikeElectron`，数据库随版本自动升级，原有的账号、喜欢、收藏与收藏夹记录都会保留。当前版本把本地数据库升级到 v28。`works` 表新增以下字段：
+本地数据保存在 `%APPDATA%\MyLikeElectron`，数据库随版本自动升级，原有的账号、喜欢、收藏与收藏夹记录都会保留。当前版本把本地数据库升级到 v30。`works` 表新增以下字段：
 
 | 字段 | 内容 | 用途 |
 | --- | --- | --- |
@@ -99,7 +102,7 @@
 | `unavailableAt` | 确认不可访问的时间 | 记录详情接口明确确认作品不可访问的时间；可在设置中自动隐藏这类作品 |
 | `unavailableCoverCached` | 不可访问时是否已有封面缓存 | 设置为保留已缓存封面的不可访问作品时，用于判断是否显示 |
 
-数据库还会保存抽屉与收藏夹的归组、抖音合集来源及导入内容来源，并保留播放队列位置；这些记录用于区分本地导入内容和抖音云端收藏。v25–v28 新增了“复检不可见”和“补齐点赞顺序”的断点记录，以及本地视频夹的扫描结果（`local_works` 表，按作品保存视频分段、图片组和封面路径），并在抽屉上标记本地视频夹。封面、时长和作者信息补全任务会保存进度，方便中断后继续处理。不可访问状态只在平台明确返回作品不可访问时记录；普通请求失败或需要验证不会据此隐藏作品。
+数据库还会保存抽屉与收藏夹的归组、抖音合集来源及导入内容来源，并保留播放队列位置；这些记录用于区分本地导入内容和抖音云端收藏。v25–v30 新增了“复检不可见”和“补齐点赞顺序”的断点记录，以及本地视频夹的扫描结果（`local_works` 表，按作品保存视频分段、图片组、文字作品路径和封面路径，v30 起支持本地文字作品），并在抽屉上标记本地视频夹。封面、时长和作者信息补全任务会保存进度，方便中断后继续处理。不可访问状态只在平台明确返回作品不可访问时记录；普通请求失败或需要验证不会据此隐藏作品。
 
 升级只会新增空字段，不会自动为旧作品拉取数据。需要补齐时，任选一种方式：
 
@@ -127,7 +130,7 @@
 - **本地视频夹**：在“收藏柜 → 新建抽屉 → 导入本地视频夹”选择本机文件夹，每个文件夹生成一个抽屉、二级文件夹作为子收藏夹；文件名按“作者名（作者id）-标题”解析，文件名中的日期作为发布时间；同名编号视频合并为一个作品按顺序播放，图片按图集分组。之后可点“更新本地文件夹”重新扫描新增、删除和重新分组的作品；移除本地视频夹只删除应用内记录，磁盘上的原始文件保留。
 - **随手找到**：标题 / 作者搜索，类型、可自定义分钟阈值的视频时长与年月筛选，喜欢、收藏与抽屉合集均可按发布时间 / 点赞时间 / 点赞量 / 时长排序，排序支持升序/降序，触底自动加载，长列表流畅浏览。
 - **沉浸回看**：顺序 / 洗牌、断点续播、视频 / 图集 / 实况原声混音、文字作品阅读器、弹幕、播放器内评论、倍速、全屏、清屏、播放列表与自定义快捷键。
-- **本地视频转写**：播放器底部点击转写按钮，优先提取视频内嵌字幕轨；烧录在画面上的字幕由本机 OCR 与 SenseVoice 语音识别并行识别，并按音视频流起始时间和时间段对齐。点开新视频的转写会中断上一个任务；被中断的视频会保留已完成的识别片段，切回后从未完成的音频窗口继续，不用从头再来。首次使用可在设置 → 通用中一键下载 SenseVoiceSmall 模型（约 240 MB）。
+- **本地视频转写**：播放器底部点击转写按钮，优先提取视频内嵌字幕轨；烧录在画面上的字幕由本机 OCR 与 SenseVoice 语音识别并行识别，并按音视频流起始时间和时间段对齐。点开新视频的转写会中断上一个任务；被中断的视频会保留已完成的识别片段，切回后从未完成的音频窗口继续，不用从头再来。首次使用可在设置 → 通用中一键下载 SenseVoiceSmall 模型（约 240 MB）。本机 OCR 使用 ONNX Runtime 与 PP-OCRv4 模型，安装包默认不捆绑这两项资源（缺少时转写自动只用 SenseVoice 语音识别）：把 `onnxruntime.dll` 放到安装目录（或 `ocr/models`），把 `ch_PP-OCRv4_det_infer.onnx`、`ch_PP-OCRv4_rec_infer.onnx`、`ppocr_keys_v1.txt` 放到安装目录的 `ocr/models`，重启应用即自动启用字幕 OCR，无需配置环境变量。
 - **边采边看**：后台采集或取消点赞、收藏时继续播放，任务进度和异常集中管理，统一核验登录、喜欢与收藏状态。
 - **本地管理**：多账号隔离、账号改名与删除、批量整理与关键操作自动备份。
 - **旧作品时长补全**：设置 → 备份与维护中可批量读取当前账号缺失时长的视频详情（不含图集、文字），已确认不可见的作品会被跳过，支持查看进度、停止及断点续同步。
@@ -158,6 +161,7 @@
 | **按需写回抖音** | 需要时在收藏页选择范围写回；弹窗只列出数量不一致或仍有待写回改动的收藏夹，只处理所选范围，核对并补写云端缺少的作品，不可见作品跳过并在结果中统计；可点开单个收藏夹只读核对本地与云端的差异（本地有、云端无 = 将补写；云端有、本地无 = 不会删除） |
 | **本地收藏夹管理** | 管理弹窗支持新建、改名、删除；本地创建的收藏夹只影响本机，已关联云端的收藏夹改名或删除会同步到抖音，删除只移除分组及其关联，作品仍保留在默认收藏列表 |
 | **本地视频夹** | 从本机文件夹生成抽屉，直接播放本地视频或浏览图片图集；只保存在本机，可重新扫描文件夹 |
+| **本机视频转写** | 内嵌字幕优先；烧录字幕由本机原生 PP-OCRv4（ONNX Runtime）与 SenseVoice 语音并行识别，OCR 资源缺失时自动回退为纯语音 |
 | **不可访问作品与点赞排序** | 记录平台明确确认不可访问的作品并可自动隐藏；喜欢、收藏与抽屉都支持按点赞量、点赞时间与发布时间排序 |
 | **作者名快捷操作** | 播放页左键作者名打开主页，右键复制作者名称 |
 | **封面本地缓存** | 浏览时按需下载封面；启动时及采集/更新保存作品后会自动把即将过期的封面（图集与图文签名约两周）预缓存到本机，避免链接过期后列表空白或必须逐条请求详情接口；缓存目录可在“设置 → 数据与存储”自定义 |
@@ -182,15 +186,68 @@
 
 ## 开发
 
-使用 Electron + TypeScript + React + SQLite。需要 Node.js 24.12+、pnpm 11.22。
+当前版本使用 **Tauri 2 + WebView2（Rust）+ TypeScript / React + SQLite**：React 前端仍由 Vite 构建，外壳、主进程与业务逻辑在 [`apps/desktop-rs/`](apps/desktop-rs/)。Electron 版源码、测试和构建流程保存在 [`legacy/`](legacy/) 与 `apps/desktop/package.json`，不再用于发行版。需要 Node.js 24.12+、pnpm 11.22、Rust MSVC 工具链（`stable-x86_64-pc-windows-msvc`）与 Tauri CLI 2.13。
 
-```powershell
-cd apps/desktop
-pnpm install --frozen-lockfile
-pnpm dev
+### 1. 让终端找到 cargo
+
+Rust 安装后需把 `%USERPROFILE%\.cargo\bin`（Git Bash 为 `~/.cargo/bin`）加入 PATH，否则执行 `cargo` 会报 `command not found`。
+
+当前 Git Bash 会话临时生效：
+
+```bash
+export PATH="$HOME/.cargo/bin:$PATH"
 ```
 
-`pnpm test` 运行单元测试，`pnpm test:e2e` 运行桌面集成测试，`pnpm package:win` 生成 Windows 发行包。旧版源码、测试和构建流程统一保存在 [`legacy/`](legacy/)。
+永久生效（PowerShell，执行后**重开终端**）：
+
+```powershell
+[Environment]::SetEnvironmentVariable("Path", [Environment]::GetEnvironmentVariable("Path", "User") + ";$env:USERPROFILE\.cargo\bin", "User")
+```
+
+若尚未安装 Tauri CLI：`cargo install tauri-cli --version "^2.13" --locked`。
+
+### 2. 启动调试
+
+调试入口已不是 `pnpm dev`，而是 `cargo tauri dev`（或 `cargo run -p mylike-desktop`，两者均为 dev 模式）。Tauri 直接读取构建好的前端 `apps/desktop/out/renderer`，没有 Vite 热更新：只改 Rust 代码可直接启动；改了 React/TSX 要先重建前端。
+
+以 Git Bash 为例，按本机 VS Build Tools、Windows SDK 与磁盘路径替换下列值（也可在 `vcvars64.bat` 环境中打开终端；MSVC 的具体说明见 [`apps/desktop-rs/README.md`](apps/desktop-rs/README.md)）：
+
+```bash
+export RUSTUP_TOOLCHAIN="stable-x86_64-pc-windows-msvc"
+export PATH="/d/VS2022/BuildTools/VC/Tools/MSVC/14.44.35207/bin/HostX64/x64:/c/Program Files (x86)/Windows Kits/10/bin/10.0.26100.0/x64:$HOME/.cargo/bin:$HOME/.workbuddy/binaries/mingw64/bin:$PATH"
+export INCLUDE='D:/VS2022/BuildTools/VC/Tools/MSVC/14.44.35207/include;C:/Program Files (x86)\Windows Kits\10\Include\10.0.26100.0\ucrt;C:/Program Files (x86)\Windows Kits\10\Include\10.0.26100.0\um;C:/Program Files (x86)\Windows Kits\10\Include\10.0.26100.0\shared;C:/Program Files (x86)\Windows Kits\10\Include\10.0.26100.0\winrt'
+export LIB='D:/VS2022/BuildTools/VC/Tools/MSVC/14.44.35207/lib/x64;C:/Program Files (x86)\Windows Kits\10\Lib\10.0.26100.0\um\x64;C:/Program Files (x86)\Windows Kits\10\Lib\10.0.26100.0\ucrt\x64'
+export CARGO_TARGET_DIR="D:/cargo-target/mylike-desktop-rs"
+
+cd apps/desktop-rs/src-tauri
+cargo tauri dev
+```
+
+若编译时出现 `failed to remove file ... MyLike.exe` / `拒绝访问 (os error 5)`，说明上一次启动的 `MyLike.exe` 仍在运行、占用了可执行文件；先正常关闭应用窗口（或结束 `MyLike` 进程），再重新执行 `cargo tauri dev`。
+
+改了前端时，先在 `apps/desktop` 重建 `out/renderer`，再启动上面的 `cargo tauri dev`：
+
+```bash
+cd apps/desktop
+pnpm install --frozen-lockfile
+pnpm exec electron-vite build --config electron.vite.tauri.config.ts
+```
+
+其中 `electron.vite.tauri.config.ts` 是带 `renderer: { build: { emptyOutDir: false } }` 的临时构建配置（避免 Vite 清空 `out/renderer/folio` 触发批量删除守卫），完整内容见 [`docs/rust-migration/s5b-handoff.md`](docs/rust-migration/s5b-handoff.md) §9。
+
+调试辅助环境变量：`MYLIKE_TRACE=1` 将命令分发与协议请求输出到 stderr；`MYLIKE_USER_DATA=<目录>` 使用独立数据目录，不改动真实的 `%APPDATA%\MyLikeElectron`；`MYLIKE_HEADLESS=1` 用于无头验收。例如 `MYLIKE_TRACE=1 MYLIKE_USER_DATA="D:/mylike-dev/user-data" cargo tauri dev`。
+
+桌面壳默认启用原生 OCR（`mylike-app` 的 `native-ocr` feature，动态加载 `onnxruntime.dll`）。开发调试时把 `onnxruntime.dll` 与三份 PP-OCRv4 模型按上文放进可执行文件目录或其 `ocr/models`，或用 `MYLIKE_ONNXRUNTIME_DLL`、`MYLIKE_OCR_MODEL_DIR` 指定；需要回退到 Node/CLI OCR 时可配置 `MYLIKE_OCR_WORKER_SCRIPT` / `MYLIKE_OCR_BINARY`。默认单测不启用 `native-ocr`，需要时给 `mylike-services` / `mylike-app` 加 `--features native-ocr`。
+
+### 3. 测试与打包
+
+```bash
+# Rust 全量测试（在 apps/desktop-rs 目录）
+cargo test -p mylike-core -p mylike-storage -p mylike-douyin -p mylike-services -p mylike-app -p mylike-desktop
+
+# 生成 Windows 发行包（NSIS 安装器 + 便携版）
+node apps/desktop-rs/scripts/package.mjs
+```
 
 ## 免责声明
 

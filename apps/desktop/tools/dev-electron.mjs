@@ -119,10 +119,15 @@ function main() {
     'bin',
     'electron-vite.js'
   )
+  // Electron 宿主（IDE、代理终端等）注入的这两个变量会让 electron.exe 以 Node
+  // 模式启动而打不开窗口；启动 electron-vite 前从子进程环境里清掉。
+  const childEnv = { ...process.env, ELECTRON_EXEC_PATH: executable }
+  delete childEnv.ELECTRON_RUN_AS_NODE
+  delete childEnv.NODE_OPTIONS
   const child = spawn(process.execPath, [electronViteBin, command, ...rest], {
     cwd: process.cwd(),
     stdio: 'inherit',
-    env: { ...process.env, ELECTRON_EXEC_PATH: executable }
+    env: childEnv
   })
   child.on('exit', (code, signal) => process.exit(code ?? (signal ? 1 : 0)))
 }

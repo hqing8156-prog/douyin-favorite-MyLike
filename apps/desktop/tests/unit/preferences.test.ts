@@ -170,6 +170,7 @@ it('persists application and playback preferences across restart without changin
     rememberWindow: false,
     sidebarCollapsed: false,
     libraryMode: 'scroll',
+    librarySort: {},
     hideUnavailableWorks: false,
     hideUnavailableIncludeCovers: true,
     deepseekApiKey: '',

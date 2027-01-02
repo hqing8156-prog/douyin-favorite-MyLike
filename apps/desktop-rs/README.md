@@ -74,3 +74,71 @@ MYLIKE_SPIKE_REPORT="C:/Users/zwy0824/Documents/Codex/2026-10-28/wo/work/douyin-
 - ~~多账号隔离~~：已完成（见上表第 8 项：两个独立 profile 同进程同时在线，`sec_uid` 不同、Cookie 隔离）。同 profile 仍不可被两个进程同时打开（`0x8007139F`）。
 - 注册/登录窗口在 Tauri 里的实现（`probe_douyin` 那种独立 profile 窗口 + 手动扫码已够用，正式版要处理单实例与 profile 锁）。
 - 再往后：`printToPDF`、OCR（ONNX/tesseract）、SenseVoice（sherpa-onnx）在 Rust 侧的绑定；随后是正式的 storage → engine → services → shell 迁移评估。
+
+## S5b 壳（`src-tauri`）构建与验收（2026-12-31）
+
+壳是 `apps/desktop-rs/src-tauri`（package `mylike-desktop`，bin `MyLike`），与顶层 spike package（`mylike-desktop-rs`）并存，互不影响。
+
+```bash
+cd apps/desktop-rs
+# 若从仓库根目录用 --manifest-path 调用 cargo，rustup 不会自动发现子目录的
+# rust-toolchain.toml；必须显式设置 RUSTUP_TOOLCHAIN，否则会误用默认 GNU 工具链。
+export RUSTUP_TOOLCHAIN="stable-x86_64-pc-windows-msvc"
+# MSVC 环境：不调用 vcvars64.bat（沙箱会拦 reg.exe），直接给 INCLUDE / LIB
+export PATH="/d/VS2022/BuildTools/VC/Tools/MSVC/14.44.35207/bin/HostX64/x64:/c/Program Files (x86)/Windows Kits/10/bin/10.0.26100.0/x64:/c/Users/zwy0824/.cargo/bin:$PATH"
+export INCLUDE='D:/VS2022/BuildTools/VC/Tools/MSVC/14.44.35207/include;C:/Program Files (x86)\Windows Kits\10\Include\10.0.26100.0\ucrt;C:/Program Files (x86)\Windows Kits\10\Include\10.0.26100.0\um;C:/Program Files (x86)\Windows Kits\10\Include\10.0.26100.0\shared;C:/Program Files (x86)\Windows Kits\10\Include\10.0.26100.0\winrt'
+export LIB='D:/VS2022/BuildTools/VC/Tools/MSVC/14.44.35207/lib/x64;C:/Program Files (x86)\Windows Kits\10\Lib\10.0.26100.0\um\x64;C:/Program Files (x86)\Windows Kits\10\Lib\10.0.26100.0\ucrt\x64'
+# C 盘只剩 1~2 GB 时必须把构建产物放到 D 盘，否则 tao / link.exe 报「磁盘空间不足」(os error 112)
+export CARGO_TARGET_DIR="D:/cargo-target/mylike-desktop-rs"
+cargo build -p mylike-desktop
+
+# 验收（复制一份真实库做验证，不动 %APPDATA%\MyLikeElectron）
+MYLIKE_USER_DATA="D:/mylike-acceptance/user-data" MYLIKE_HEADLESS=1 MYLIKE_TRACE=1 \
+  "$CARGO_TARGET_DIR/debug/MyLike.exe"
+```
+
+- `MYLIKE_TRACE=1` 把每条命令与协议请求打到 stderr（`[mylike] snapshot ok=true`、`[mylike] protocol mylike://localhost/ui/index.html -> 200`）。
+- reqwest 用 `rustls-no-provider` + ring（`ReqwestHttpClient::new` 里安装 provider），不再需要 NASM / cmake。
+- `tauri::generate_context!` 在编译期内嵌 `apps/desktop/out/renderer`；前端重建后要 touch `src-tauri/src/main.rs` 才会重新内嵌。
+- vite 默认会清空 `out/renderer/folio`（472 个文件），批量删除守卫会拦截；用 `apps/desktop/electron.vite.tauri.config.ts`（`emptyOutDir: false`）原地构建。
+- `pnpm exec tsc --noEmit` 目前有 2 条**既有**错误（`tests/oracle/storage-oracle.test.ts:79` 的 `'line' is of type 'unknown'`），与本次改动无关。
+
+### S5b-2 正式打包与冒烟（2026-12-31）
+
+先按上面的 MSVC 环境设置 `PATH` / `INCLUDE` / `LIB`，然后：
+
+```bash
+export CARGO_TARGET_DIR="D:/cargo-target/mylike-desktop-rs"
+export CARGO_BUILD_JOBS=2
+cargo install tauri-cli --version "^2.13" --locked
+node scripts/package.mjs
+
+MYLIKE_USER_DATA="D:/mylike-acceptance/user-data" \
+MYLIKE_EXE="$CARGO_TARGET_DIR/release/MyLike.exe" \
+  node scripts/tauri-smoke.mjs
+```
+
+- `package.mjs` 必须从 `src-tauri` 调用 Tauri CLI，避免误打包 workspace 顶层的 spike bin。
+- staging 由 `scripts/stage-frontend.mjs` 生成，明确排除 `folio` 与 `main`；阅读器保持按需下载。
+- 首版产物：NSIS `MyLike-2.3.2-win-x64-setup.exe`（6.9 MiB）、便携 `MyLike-2.3.2-win-x64-portable.exe`（27.3 MiB）。
+- 冒烟覆盖启动/协议/查询/旧库/PDF/WM_CLOSE 退出；物理键盘缩放在无头环境只验证偏好命令，未验证真实按键。
+- 已知限制：media/local 仍整体缓冲（Tauri responder 无流式接口）；子 frame IPC 仅初始化脚本毒化；真实账号和在线更新安装未验收。详见 `docs/rust-migration/s5b-handoff.md` §14。
+
+### S5b-3 原生流式与剩余验收（2026-12-31）
+
+- media/local 由 WebView2 COM `WebResourceRequested` + 有界文件 `IStream` 服务；512 MiB Range/字节/内存、真实 H.264 播放/seek、ffmpeg 本地封面通过。JS `fetch().arrayBuffer()` 仍会缓冲完整 body，不能宣称 fetch 端到端流式。
+- 命令改走私有 WebMessage：顶层精确主文档 + 每进程 nonce，子 frame 由 `ICoreWebView2Frame2::WebMessageReceived` 原生拒绝。同源 iframe 调用 `top.mylike` 的跨 Realm 残留仍需 sandbox/独立 origin。
+- 真实账号健康、单轮采集、云收藏夹 create/read-back/delete/read-back、已安装 Folio 目录通过；真实更新检查为 2.3.2→2.3.2，无新版本可验安装。
+- 物理键盘有一次通过，自动重跑受窗口焦点影响；`zoom-smoke.mjs` 需交互桌面复跑。
+- 五 crate `11 + 15 + 69 + 200 + 76`、desktop 6 条测试、check/build 通过。现有 S5b-2 release 产物未重建，发布前需重新打包。详见 `docs/rust-migration/s5b-handoff.md` §15。
+
+### S5b-4 发布前收口（2026-12-31）
+
+- Folio iframe 改为独立 origin `http://folio.mylike.localhost/index.html`；主文档 CSP 与主 bundle 的唯一 iframe 地址在服务时定向改写，未新增 TS/TSX 改动。独立 origin 保留 Folio 的 localStorage/IndexedDB，同时用 SOP 阻断 `window.top.mylike`。
+- `frame-smoke.mjs` 真实回归：`topBridge=BLOCKED:SecurityError`、`nativeChild=REJECTED`、`directTauri=NOT_EXECUTED`、`mainBridge=ACCEPTED`、`folioStorage=OK`、`folioIndexedDb=OK/AVAILABLE`、`bridgeAbsent=OK`。
+- 最终产物已重建：NSIS `MyLike-2.3.2-win-x64-setup.exe` **7,240,432 字节**（SHA-256 `f59f8f68253b28553829f1ea7fe884985f026ed7028be5b9bcac6f05869b3b45`）；便携 `MyLike-2.3.2-win-x64-portable.exe` **28,466,688 字节**（SHA-256 `6d4b0d39e088d540a606c0d612949a42fb8004b3b2015342cb7b6431ae5540b3`）。
+- 同一份 release 通过 `tauri-smoke`、`frame-smoke`、`stream-smoke`、`local-media-smoke`、`folio-smoke`、`update-smoke`；512 MiB Range 宿主内存增长 0.9 MiB，WM_CLOSE 优雅退出，PDF/旧库/查询/本地播放/封面/Folio 全通过。
+- 物理键盘在可见桌面通过：Ctrl+= `1.0→1.1→1.25`、Ctrl+- `→1.1`、Ctrl+0 `→1.0`，全部持久化。
+- 真实更新检查仍为 `2.3.2→2.3.2 / available=false`，下载安装闭环保持阻塞。发布策略已于 2027-01-01 定为**一次性替换、不保留 Electron**；发布版本已定 **2.4.0**（2027-01-01 确认）。
+- 2027-01-01：版本定 **2.4.0**（`tauri.conf.json` / `src-tauri/Cargo.toml`）；写回关闭提示改用 TaskDialog（`后台继续进行` / `关闭本次同步`，ESC/关窗=继续后台），`scripts/dialog-smoke.ps1` 三项通过；真实账号写回归通过（含作品级 收藏→读回→取消→读回）。2.4.0 发版候选：NSIS `7,229,886` 字节 SHA-256 `9d2f566e2c1c34553a2972086c122db73a531d2a200a5e1bff90aa10ef304362`，便携 `28,559,872` 字节 SHA-256 `9d7aebf51b617cb59a757f77526965411e92b9e801748ae78c2a22da0dd7033d`；打包版 6 项冒烟 + dialog-smoke 全过。详见 `s5b-handoff.md` §17.8。
+- 五 crate `11 + 15 + 69 + 200 + 76`、desktop **9** 条测试、check/build 通过。详见 `docs/rust-migration/s5b-handoff.md` §17。

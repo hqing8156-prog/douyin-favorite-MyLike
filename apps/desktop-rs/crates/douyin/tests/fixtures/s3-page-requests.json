@@ -1,0 +1,21 @@
+{
+  "requests": [
+    { "name": "likes_token", "request": { "id": "token", "operation": "likes", "parameters": { "max_cursor": "10" }, "timeout": 1000 } },
+    { "name": "detail_token", "request": { "id": "detail-token", "operation": "detail", "parameters": { "aweme_id": "123" }, "timeout": 1000 } },
+    { "name": "danmaku", "request": { "id": "danmaku", "operation": "danmaku", "parameters": { "group_id": "123", "item_id": "123", "start_time": "32000", "end_time": "64000", "duration": "91818000", "authentication_token": "token-1" }, "timeout": 1000 } },
+    { "name": "detail_fallback", "request": { "id": "detail-fallback", "operation": "detail", "parameters": { "aweme_id": "123" }, "timeout": 1000 } },
+    { "name": "hostile", "request": { "id": "r1", "operation": "detail", "parameters": { "aweme_id": "');globalThis.injected=true;//</script>\u2028" }, "timeout": 1000 } },
+    { "name": "favoriteAdd", "request": { "id": "favoriteAdd", "operation": "favoriteAdd", "parameters": { "aweme_id": "123", "aweme_type": "68" }, "timeout": 1000 } },
+    { "name": "favoriteFolderAdd", "request": { "id": "favoriteFolderAdd", "operation": "favoriteFolderAdd", "parameters": { "aweme_id": "123", "item_ids": "123", "item_type": "2", "to_collects_id": "9007199254740993999", "collects_name": "旅行 & 生活" }, "timeout": 1000 } },
+    { "name": "favoriteFolderRemove", "request": { "id": "favoriteFolderRemove", "operation": "favoriteFolderRemove", "parameters": { "aweme_id": "123", "item_ids": "123", "item_type": "2", "from_collects_id": "9007199254740993999", "collects_name": "旅行 & 生活" }, "timeout": 1000 } },
+    { "name": "favoriteFolderCreate", "request": { "id": "favoriteFolderCreate", "operation": "favoriteFolderCreate", "parameters": { "action": "1", "collects_name": "新收藏夹", "secret": "1" }, "timeout": 1000 } },
+    { "name": "favoriteRemove", "request": { "id": "favoriteRemove", "operation": "favoriteRemove", "parameters": { "aweme_id": "123", "aweme_type": "68", "action": "1" }, "timeout": 1000 } },
+    { "name": "favorites", "request": { "id": "favorites", "operation": "favorites", "parameters": { "cursor": "9" }, "timeout": 1000 } },
+    { "name": "folders", "request": { "id": "folders", "operation": "folders", "parameters": { "cursor": "9" }, "timeout": 1000 } },
+    { "name": "folderItems", "request": { "id": "folderItems", "operation": "folderItems", "parameters": { "cursor": "9", "collects_id": "8" }, "timeout": 1000 } },
+    { "name": "comments", "request": { "id": "comments", "operation": "comments", "parameters": { "aweme_id": "123", "cursor": "9", "count": "20", "item_type": "0" }, "timeout": 1000 } },
+    { "name": "commentReplies", "request": { "id": "comment-replies", "operation": "commentReplies", "parameters": { "item_id": "123", "comment_id": "456", "cursor": "10", "count": "20", "item_type": "0" }, "timeout": 1000 } },
+    { "name": "mixItems", "request": { "id": "mix", "operation": "mixItems", "parameters": { "mix_id": "7300000000000000001", "cursor": "0", "count": "20" }, "timeout": 1000 } },
+    { "name": "self_timeout", "request": { "id": "r2", "operation": "self", "parameters": {}, "timeout": 5 } }
+  ]
+}

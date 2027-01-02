@@ -6,11 +6,22 @@ import { mediaUrlExpired } from '../../shared/media-url'
 /**
  * Covers are served through the app protocol so they can be cached on disk:
  * remote signed URLs expire, local copies keep the list readable.
+ *
+ * The Electron shell serves them from `mylike://cover/…`; the Rust (Tauri)
+ * shell from `http://mylike.localhost/cover/…`, because WebView2 can only
+ * load custom protocols through that origin.
  */
+const isAppResource = (value: string): boolean =>
+  value.startsWith('mylike://') || value.startsWith('http://mylike.localhost/')
+const coverOrigin = (): string =>
+  typeof window !== 'undefined' && window.location.protocol === 'mylike:'
+    ? 'mylike://'
+    : 'http://mylike.localhost/'
+
 export const cachedCoverUrl = (url: string, accountId?: string | null): string =>
-  url.startsWith('mylike://')
+  isAppResource(url)
     ? url
-    : `mylike://cover/?url=${encodeURIComponent(url)}${
+    : `${coverOrigin()}cover/?url=${encodeURIComponent(url)}${
         accountId ? `&account=${encodeURIComponent(accountId)}` : ''
       }`
 

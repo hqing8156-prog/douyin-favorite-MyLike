@@ -1,0 +1,1869 @@
+{
+  "accountId": "11111111-1111-4111-8111-111111111111",
+  "steps": [
+    [
+      "accounts",
+      {}
+    ],
+    [
+      "createAccount",
+      {
+        "id": "11111111-1111-4111-8111-111111111111",
+        "name": "主号"
+      }
+    ],
+    [
+      "bindAccount",
+      {
+        "accountId": "11111111-1111-4111-8111-111111111111",
+        "remoteId": "remote-a",
+        "nickname": "昵称",
+        "avatarUrl": null
+      }
+    ],
+    [
+      "setting",
+      {
+        "key": "activeAccount",
+        "value": "11111111-1111-4111-8111-111111111111"
+      }
+    ],
+    [
+      "setting",
+      {
+        "key": "theme",
+        "value": "dark"
+      }
+    ],
+    [
+      "favoriteLocalFolderCreate",
+      {
+        "accountId": "11111111-1111-4111-8111-111111111111",
+        "remoteId": "remote-a",
+        "id": "local-folder-1",
+        "title": "美食",
+        "private": false,
+        "queueWrite": true
+      }
+    ],
+    [
+      "favoriteFolders",
+      {
+        "accountId": "11111111-1111-4111-8111-111111111111"
+      }
+    ],
+    [
+      "favoriteWriteOps",
+      {
+        "accountId": "11111111-1111-4111-8111-111111111111"
+      }
+    ],
+    [
+      "favoriteWritePending",
+      {
+        "accountId": "11111111-1111-4111-8111-111111111111"
+      }
+    ],
+    [
+      "favoriteWritebackPending",
+      {
+        "accountId": "11111111-1111-4111-8111-111111111111"
+      }
+    ],
+    [
+      "favoriteLocalFolderEdit",
+      {
+        "accountId": "11111111-1111-4111-8111-111111111111",
+        "folderId": "local-folder-1",
+        "title": "美食2"
+      }
+    ],
+    [
+      "favoriteLocalFolderCreate",
+      {
+        "accountId": "11111111-1111-4111-8111-111111111111",
+        "remoteId": "remote-a",
+        "id": "local-folder-x",
+        "title": "美食2",
+        "private": false,
+        "queueWrite": false
+      }
+    ],
+    [
+      "favoriteConfirm",
+      {
+        "accountId": "11111111-1111-4111-8111-111111111111",
+        "remoteId": "remote-a",
+        "work": {
+          "id": "100000000000000001",
+          "title": "收藏一",
+          "author": "作者",
+          "authorId": "MS4wLjABAAAA1234",
+          "publishedAt": 1700000000,
+          "coverUrl": "https://p3.douyinpic.com/f1.jpg",
+          "mediaType": "video",
+          "isLive": false,
+          "durationMs": 12000,
+          "awemeType": 0,
+          "diggCount": 10
+        },
+        "folder": {
+          "id": "local-folder-1",
+          "title": "美食2",
+          "remoteId": null,
+          "localOnly": true,
+          "managedLocally": true,
+          "remoteCount": 0,
+          "localCount": 0,
+          "private": false
+        },
+        "queueWrite": true,
+        "favoriteAddIntent": true
+      }
+    ],
+    [
+      "favoriteFolders",
+      {
+        "accountId": "11111111-1111-4111-8111-111111111111"
+      }
+    ],
+    [
+      "favoriteFolderMemberships",
+      {
+        "accountId": "11111111-1111-4111-8111-111111111111",
+        "workIds": [
+          "100000000000000001",
+          "100000000000000002"
+        ]
+      }
+    ],
+    [
+      "favoriteStatus",
+      {
+        "accountId": "11111111-1111-4111-8111-111111111111",
+        "workId": "100000000000000001"
+      }
+    ],
+    [
+      "favoriteWritePending",
+      {
+        "accountId": "11111111-1111-4111-8111-111111111111"
+      }
+    ],
+    [
+      "favoriteWriteOps",
+      {
+        "accountId": "11111111-1111-4111-8111-111111111111"
+      }
+    ],
+    [
+      "favoriteWritebackPending",
+      {
+        "accountId": "11111111-1111-4111-8111-111111111111"
+      }
+    ],
+    [
+      "favoriteWriteComplete",
+      {
+        "accountId": "11111111-1111-4111-8111-111111111111",
+        "operationId": {
+          "$ref": "17.0.id"
+        }
+      }
+    ],
+    [
+      "favoriteWriteOps",
+      {
+        "accountId": "11111111-1111-4111-8111-111111111111"
+      }
+    ],
+    [
+      "favoriteConfirm",
+      {
+        "accountId": "11111111-1111-4111-8111-111111111111",
+        "remoteId": "remote-a",
+        "work": {
+          "id": "100000000000000001",
+          "title": "收藏一",
+          "author": "作者",
+          "authorId": "MS4wLjABAAAA1234",
+          "publishedAt": 1700000000,
+          "coverUrl": "https://p3.douyinpic.com/f1.jpg",
+          "mediaType": "video",
+          "isLive": false,
+          "durationMs": 12000,
+          "awemeType": 0,
+          "diggCount": 10
+        },
+        "folder": {
+          "id": "local-folder-1",
+          "title": "美食2",
+          "remoteId": null,
+          "localOnly": true,
+          "managedLocally": true,
+          "remoteCount": 0,
+          "localCount": 0,
+          "private": false
+        }
+      }
+    ],
+    [
+      "favoriteForgetFolderWork",
+      {
+        "accountId": "11111111-1111-4111-8111-111111111111",
+        "remoteId": "remote-a",
+        "folderId": "local-folder-1",
+        "workId": "100000000000000001",
+        "synced": false
+      }
+    ],
+    [
+      "favoriteConfirm",
+      {
+        "accountId": "11111111-1111-4111-8111-111111111111",
+        "remoteId": "remote-a",
+        "work": {
+          "id": "100000000000000001",
+          "title": "收藏一",
+          "author": "作者",
+          "authorId": "MS4wLjABAAAA1234",
+          "publishedAt": 1700000000,
+          "coverUrl": "https://p3.douyinpic.com/f1.jpg",
+          "mediaType": "video",
+          "isLive": false,
+          "durationMs": 12000,
+          "awemeType": 0,
+          "diggCount": 10
+        },
+        "folder": {
+          "id": "local-folder-1",
+          "title": "美食2",
+          "remoteId": null,
+          "localOnly": true,
+          "managedLocally": true,
+          "remoteCount": 0,
+          "localCount": 0,
+          "private": false
+        }
+      }
+    ],
+    [
+      "favoriteConfirm",
+      {
+        "accountId": "11111111-1111-4111-8111-111111111111",
+        "remoteId": "remote-a",
+        "work": {
+          "id": "100000000000000002",
+          "title": "收藏二",
+          "author": "作者",
+          "authorId": "MS4wLjABAAAA1234",
+          "publishedAt": 1700000000,
+          "coverUrl": "https://p3.douyinpic.com/f2.jpg",
+          "mediaType": "gallery",
+          "isLive": false,
+          "durationMs": 0,
+          "awemeType": 68,
+          "diggCount": 10
+        },
+        "folder": {
+          "id": "local-folder-1",
+          "title": "美食2",
+          "remoteId": null,
+          "localOnly": true,
+          "managedLocally": true,
+          "remoteCount": 0,
+          "localCount": 0,
+          "private": false
+        },
+        "favoriteAddIntent": true
+      }
+    ],
+    [
+      "favoriteRememberFolder",
+      {
+        "accountId": "11111111-1111-4111-8111-111111111111",
+        "remoteId": "remote-a",
+        "folder": {
+          "id": "remote-folder-1",
+          "title": "云端夹",
+          "remoteId": "remote-folder-1",
+          "localOnly": false,
+          "managedLocally": false,
+          "remoteCount": 5,
+          "private": false
+        }
+      }
+    ],
+    [
+      "favoriteFolders",
+      {
+        "accountId": "11111111-1111-4111-8111-111111111111"
+      }
+    ],
+    [
+      "favoriteLinkFolder",
+      {
+        "accountId": "11111111-1111-4111-8111-111111111111",
+        "folderId": "local-folder-2",
+        "remoteId": "remote-folder-1",
+        "title": "链接夹",
+        "remoteCount": 3,
+        "private": true
+      }
+    ],
+    [
+      "favoriteFolders",
+      {
+        "accountId": "11111111-1111-4111-8111-111111111111"
+      }
+    ],
+    [
+      "favoriteFolderSetRemoteCount",
+      {
+        "accountId": "11111111-1111-4111-8111-111111111111",
+        "accountRemoteId": "remote-a",
+        "folderId": "local-folder-2",
+        "folderRemoteId": "remote-folder-1",
+        "remoteCount": 7,
+        "remoteReadCount": 6
+      }
+    ],
+    [
+      "favoriteFolders",
+      {
+        "accountId": "11111111-1111-4111-8111-111111111111"
+      }
+    ],
+    [
+      "favoriteCloudFolderEdit",
+      {
+        "accountId": "11111111-1111-4111-8111-111111111111",
+        "folderId": "local-folder-2",
+        "title": "云端改名"
+      }
+    ],
+    [
+      "favoriteCloudFolderDelete",
+      {
+        "accountId": "11111111-1111-4111-8111-111111111111",
+        "folderId": "local-folder-2"
+      }
+    ],
+    [
+      "favoriteFolders",
+      {
+        "accountId": "11111111-1111-4111-8111-111111111111"
+      }
+    ],
+    [
+      "favoriteHiddenFolderIds",
+      {
+        "accountId": "11111111-1111-4111-8111-111111111111"
+      }
+    ],
+    [
+      "favoriteFoldersReconcile",
+      {
+        "accountId": "11111111-1111-4111-8111-111111111111",
+        "liveRemoteIds": [
+          "remote-folder-1"
+        ]
+      }
+    ],
+    [
+      "favoriteFolders",
+      {
+        "accountId": "11111111-1111-4111-8111-111111111111",
+        "includeContainers": true
+      }
+    ],
+    [
+      "favoriteDrawerCreate",
+      {
+        "accountId": "11111111-1111-4111-8111-111111111111",
+        "remoteId": "remote-a",
+        "title": "抽屉1"
+      }
+    ],
+    [
+      "favoriteDrawers",
+      {
+        "accountId": "11111111-1111-4111-8111-111111111111"
+      }
+    ],
+    [
+      "favoriteDrawerAddFolders",
+      {
+        "accountId": "11111111-1111-4111-8111-111111111111",
+        "drawerId": {
+          "$ref": "37.id"
+        },
+        "folderIds": [
+          "local-folder-1"
+        ]
+      }
+    ],
+    [
+      "favoriteDrawerRename",
+      {
+        "accountId": "11111111-1111-4111-8111-111111111111",
+        "drawerId": {
+          "$ref": "37.id"
+        },
+        "title": "抽屉改名"
+      }
+    ],
+    [
+      "favoriteDrawerRemoveFolders",
+      {
+        "accountId": "11111111-1111-4111-8111-111111111111",
+        "drawerId": {
+          "$ref": "37.id"
+        },
+        "folderIds": [
+          "local-folder-1"
+        ]
+      }
+    ],
+    [
+      "favoriteDrawerAddFolders",
+      {
+        "accountId": "11111111-1111-4111-8111-111111111111",
+        "drawerId": {
+          "$ref": "37.id"
+        },
+        "folderIds": [
+          "local-folder-1"
+        ]
+      }
+    ],
+    [
+      "favoriteDrawerSource",
+      {
+        "accountId": "11111111-1111-4111-8111-111111111111",
+        "drawerId": {
+          "$ref": "37.id"
+        }
+      }
+    ],
+    [
+      "favoriteDrawerImport",
+      {
+        "accountId": "11111111-1111-4111-8111-111111111111",
+        "remoteId": "remote-a",
+        "title": "合集导入",
+        "source": {
+          "kind": "mix",
+          "id": "12345"
+        },
+        "works": [
+          {
+            "id": "100000000000000002",
+            "title": "收藏二",
+            "author": "作者",
+            "authorId": "MS4wLjABAAAA1234",
+            "publishedAt": 1700000000,
+            "coverUrl": "https://p3.douyinpic.com/f2.jpg",
+            "mediaType": "gallery",
+            "isLive": false,
+            "durationMs": 0,
+            "awemeType": 68,
+            "diggCount": 10
+          },
+          {
+            "id": "100000000000000003",
+            "title": "收藏三",
+            "author": "作者",
+            "authorId": "MS4wLjABAAAA1234",
+            "publishedAt": 1700000000,
+            "coverUrl": null,
+            "mediaType": "video",
+            "isLive": false,
+            "durationMs": 12000,
+            "awemeType": 0,
+            "diggCount": 10
+          }
+        ]
+      }
+    ],
+    [
+      "favoriteDrawers",
+      {
+        "accountId": "11111111-1111-4111-8111-111111111111"
+      }
+    ],
+    [
+      "favoriteDrawerImport",
+      {
+        "accountId": "11111111-1111-4111-8111-111111111111",
+        "remoteId": "remote-a",
+        "drawerId": {
+          "$ref": "44.drawer.id"
+        },
+        "works": [
+          {
+            "id": "100000000000000002",
+            "title": "收藏二",
+            "author": "作者",
+            "authorId": "MS4wLjABAAAA1234",
+            "publishedAt": 1700000000,
+            "coverUrl": "https://p3.douyinpic.com/f2.jpg",
+            "mediaType": "gallery",
+            "isLive": false,
+            "durationMs": 0,
+            "awemeType": 68,
+            "diggCount": 10
+          }
+        ]
+      }
+    ],
+    [
+      "favoriteDrawerDelete",
+      {
+        "accountId": "11111111-1111-4111-8111-111111111111",
+        "drawerId": {
+          "$ref": "37.id"
+        }
+      }
+    ],
+    [
+      "favoriteDrawers",
+      {
+        "accountId": "11111111-1111-4111-8111-111111111111"
+      }
+    ],
+    [
+      "localFolderRegister",
+      {
+        "accountId": "11111111-1111-4111-8111-111111111111",
+        "remoteId": "remote-a",
+        "folders": [
+          {
+            "title": "本地视频夹",
+            "children": [
+              "子夹A",
+              "子夹B"
+            ]
+          }
+        ]
+      }
+    ],
+    [
+      "localFolderAddWorks",
+      {
+        "accountId": "11111111-1111-4111-8111-111111111111",
+        "folderId": {
+          "$ref": "49.drawers.0.childIds.0"
+        },
+        "works": [
+          {
+            "work": {
+              "id": "local-10000000-0000-4000-8000-000000000001",
+              "title": "本地视频一",
+              "author": "作者",
+              "authorId": "MS4wLjABAAAA1234",
+              "publishedAt": 1700000000,
+              "coverUrl": null,
+              "mediaType": "video",
+              "isLive": false,
+              "durationMs": 12000,
+              "awemeType": 0,
+              "diggCount": 10
+            },
+            "kind": "video",
+            "videoPath": "C://v//a.mp4",
+            "videoPaths": [
+              "C://v//a.mp4"
+            ],
+            "imagePaths": [],
+            "coverPath": null,
+            "folderPath": "C://v//sub"
+          }
+        ]
+      }
+    ],
+    [
+      "localWorkMedia",
+      {
+        "workId": "local-10000000-0000-4000-8000-000000000001"
+      }
+    ],
+    [
+      "localFolderSource",
+      {
+        "accountId": "11111111-1111-4111-8111-111111111111",
+        "drawerId": {
+          "$ref": "49.drawers.0.id"
+        }
+      }
+    ],
+    [
+      "localFolderSync",
+      {
+        "accountId": "11111111-1111-4111-8111-111111111111",
+        "drawerId": {
+          "$ref": "49.drawers.0.id"
+        },
+        "rootPath": "C://v",
+        "works": [
+          {
+            "kind": "video",
+            "title": "视频B",
+            "author": "",
+            "authorId": null,
+            "publishedAt": 1700001000,
+            "videoPath": "C://v//b.mp4",
+            "videoPaths": [
+              "C://v//b.mp4"
+            ]
+          }
+        ],
+        "children": [
+          {
+            "title": "子夹A",
+            "path": "C://v//sub",
+            "works": [
+              {
+                "kind": "gallery",
+                "title": "图集一",
+                "author": "某人",
+                "authorId": null,
+                "publishedAt": 1700001100,
+                "imagePaths": [
+                  "C://v//sub//i1.jpg",
+                  "C://v//sub//i2.jpg"
+                ]
+              },
+              {
+                "kind": "text",
+                "title": "文本",
+                "author": "作者",
+                "authorId": null,
+                "publishedAt": 1700001200,
+                "textPath": "C://v//sub//t.epub"
+              }
+            ]
+          },
+          {
+            "title": "子夹C",
+            "path": "C://v//c",
+            "works": []
+          }
+        ]
+      }
+    ],
+    [
+      "localFolderSource",
+      {
+        "accountId": "11111111-1111-4111-8111-111111111111",
+        "drawerId": {
+          "$ref": "49.drawers.0.id"
+        }
+      }
+    ],
+    [
+      "favoriteFolders",
+      {
+        "accountId": "11111111-1111-4111-8111-111111111111",
+        "includeContainers": true
+      }
+    ],
+    [
+      "localWorkCover",
+      {
+        "workId": "local-10000000-0000-4000-8000-000000000001",
+        "coverPath": "C://covers//a.jpg"
+      }
+    ],
+    [
+      "favoriteLocalMediaRemoveWorks",
+      {
+        "accountId": "11111111-1111-4111-8111-111111111111",
+        "folderId": {
+          "$ref": "49.drawers.0.childIds.0"
+        },
+        "workIds": [
+          "nonexistent"
+        ]
+      }
+    ],
+    [
+      "favoriteLocalFolderImport",
+      {
+        "accountId": "11111111-1111-4111-8111-111111111111",
+        "remoteId": "remote-a",
+        "folders": [
+          {
+            "title": "导入夹",
+            "folderPath": "D://imp",
+            "works": [
+              {
+                "work": {
+                  "id": "local-10000000-0000-4000-8000-000000000002",
+                  "title": "本地导入",
+                  "author": "作者",
+                  "authorId": "MS4wLjABAAAA1234",
+                  "publishedAt": 1700000000,
+                  "coverUrl": null,
+                  "mediaType": "video",
+                  "isLive": false,
+                  "durationMs": 12000,
+                  "awemeType": 0,
+                  "diggCount": 10
+                },
+                "kind": "gallery",
+                "videoPath": null,
+                "videoPaths": [],
+                "imagePaths": [
+                  "D://imp//1.jpg"
+                ],
+                "textPath": null,
+                "coverPath": "D://imp//c.jpg",
+                "folderPath": "D://imp"
+              }
+            ],
+            "children": [
+              {
+                "title": "子",
+                "works": []
+              }
+            ]
+          }
+        ]
+      }
+    ],
+    [
+      "favoriteDrawers",
+      {
+        "accountId": "11111111-1111-4111-8111-111111111111"
+      }
+    ],
+    [
+      "favoritesTask",
+      {
+        "accountId": "11111111-1111-4111-8111-111111111111"
+      }
+    ],
+    [
+      "favoritesStart",
+      {
+        "accountId": "11111111-1111-4111-8111-111111111111",
+        "id": "fav-task-1"
+      }
+    ],
+    [
+      "favoritesTask",
+      {
+        "accountId": "11111111-1111-4111-8111-111111111111"
+      }
+    ],
+    [
+      "favoritesUpdate",
+      {
+        "accountId": "11111111-1111-4111-8111-111111111111",
+        "taskId": "fav-task-1",
+        "status": "paused",
+        "reason": "手动暂停"
+      }
+    ],
+    [
+      "favoritesTask",
+      {
+        "accountId": "11111111-1111-4111-8111-111111111111"
+      }
+    ],
+    [
+      "favoritesStart",
+      {
+        "accountId": "11111111-1111-4111-8111-111111111111",
+        "id": "fav-task-1"
+      }
+    ],
+    [
+      "favoritesSave",
+      {
+        "accountId": "11111111-1111-4111-8111-111111111111",
+        "taskId": "fav-task-1",
+        "remoteId": "remote-a",
+        "stage": "all",
+        "folderId": null,
+        "requestCursor": "0",
+        "cursor": "5",
+        "hasMore": false,
+        "items": [
+          {
+            "id": "100000000000000001",
+            "title": "收藏一",
+            "author": "作者",
+            "authorId": "MS4wLjABAAAA1234",
+            "publishedAt": 1700000000,
+            "coverUrl": "https://p3.douyinpic.com/f1.jpg",
+            "mediaType": "video",
+            "isLive": false,
+            "durationMs": 12000,
+            "awemeType": 0,
+            "diggCount": 10
+          },
+          {
+            "id": "100000000000000002",
+            "title": "收藏二",
+            "author": "作者",
+            "authorId": "MS4wLjABAAAA1234",
+            "publishedAt": 1700000000,
+            "coverUrl": "https://p3.douyinpic.com/f2.jpg",
+            "mediaType": "gallery",
+            "isLive": false,
+            "durationMs": 0,
+            "awemeType": 68,
+            "diggCount": 10
+          }
+        ],
+        "folders": [],
+        "syncFavorites": false
+      }
+    ],
+    [
+      "favoritesTask",
+      {
+        "accountId": "11111111-1111-4111-8111-111111111111"
+      }
+    ],
+    [
+      "favoritesSave",
+      {
+        "accountId": "11111111-1111-4111-8111-111111111111",
+        "taskId": "fav-task-1",
+        "remoteId": "remote-a",
+        "stage": "folders",
+        "folderId": null,
+        "requestCursor": "0",
+        "cursor": "3",
+        "hasMore": false,
+        "items": [],
+        "folders": [
+          {
+            "id": "remote-folder-2",
+            "title": "云端二",
+            "remoteCount": 4,
+            "private": false
+          }
+        ]
+      }
+    ],
+    [
+      "favoritesTask",
+      {
+        "accountId": "11111111-1111-4111-8111-111111111111"
+      }
+    ],
+    [
+      "favoritesSave",
+      {
+        "accountId": "11111111-1111-4111-8111-111111111111",
+        "taskId": "fav-task-1",
+        "remoteId": "remote-a",
+        "stage": "folder",
+        "folderId": "remote-folder-2",
+        "requestCursor": "0",
+        "cursor": "2",
+        "hasMore": false,
+        "items": [
+          {
+            "id": "100000000000000003",
+            "title": "收藏三",
+            "author": "作者",
+            "authorId": "MS4wLjABAAAA1234",
+            "publishedAt": 1700000000,
+            "coverUrl": null,
+            "mediaType": "video",
+            "isLive": false,
+            "durationMs": 12000,
+            "awemeType": 0,
+            "diggCount": 10
+          }
+        ],
+        "folders": []
+      }
+    ],
+    [
+      "favoritesTask",
+      {
+        "accountId": "11111111-1111-4111-8111-111111111111"
+      }
+    ],
+    [
+      "favoriteFolders",
+      {
+        "accountId": "11111111-1111-4111-8111-111111111111"
+      }
+    ],
+    [
+      "favoritesStart",
+      {
+        "accountId": "11111111-1111-4111-8111-111111111111",
+        "id": "fav-task-2"
+      }
+    ],
+    [
+      "favoritesUpdate",
+      {
+        "accountId": "11111111-1111-4111-8111-111111111111",
+        "taskId": "fav-task-2",
+        "status": "completed",
+        "reason": null
+      }
+    ],
+    [
+      "favoritesUpdate",
+      {
+        "accountId": "11111111-1111-4111-8111-111111111111",
+        "taskId": "fav-task-2",
+        "status": "running",
+        "reason": null
+      }
+    ],
+    [
+      "favoritesStart",
+      {
+        "accountId": "11111111-1111-4111-8111-111111111111",
+        "id": "fav-task-3",
+        "mode": "update"
+      }
+    ],
+    [
+      "favoritesTask",
+      {
+        "accountId": "11111111-1111-4111-8111-111111111111",
+        "mode": "update"
+      }
+    ],
+    [
+      "favoritesSave",
+      {
+        "accountId": "11111111-1111-4111-8111-111111111111",
+        "taskId": "fav-task-3",
+        "mode": "update",
+        "remoteId": "remote-a",
+        "stage": "all",
+        "folderId": null,
+        "requestCursor": "0",
+        "cursor": "2",
+        "hasMore": false,
+        "items": [
+          {
+            "id": "100000000000000006",
+            "title": "新增收藏",
+            "author": "作者",
+            "authorId": "MS4wLjABAAAA1234",
+            "publishedAt": 1700000000,
+            "coverUrl": null,
+            "mediaType": "video",
+            "isLive": false,
+            "durationMs": 12000,
+            "awemeType": 0,
+            "diggCount": 10
+          }
+        ],
+        "folders": [],
+        "syncFavorites": false
+      }
+    ],
+    [
+      "favoritesTask",
+      {
+        "accountId": "11111111-1111-4111-8111-111111111111",
+        "mode": "update"
+      }
+    ],
+    [
+      "favoritesDefer",
+      {
+        "accountId": "11111111-1111-4111-8111-111111111111",
+        "taskId": "not-exist",
+        "folderId": "remote-folder-2",
+        "requestCursor": "0",
+        "reason": "x",
+        "errorCode": "RATE_LIMITED"
+      }
+    ],
+    [
+      "favoritesStart",
+      {
+        "accountId": "11111111-1111-4111-8111-111111111111",
+        "id": "fav-folder",
+        "stage": "folder",
+        "folderId": "remote-folder-2"
+      }
+    ],
+    [
+      "favoritesTask",
+      {
+        "accountId": "11111111-1111-4111-8111-111111111111"
+      }
+    ],
+    [
+      "favoritesDefer",
+      {
+        "accountId": "11111111-1111-4111-8111-111111111111",
+        "taskId": "fav-task-2",
+        "folderId": "remote-folder-2",
+        "requestCursor": "0",
+        "reason": "平台限流",
+        "errorCode": "RATE_LIMITED"
+      }
+    ],
+    [
+      "favoritesTask",
+      {
+        "accountId": "11111111-1111-4111-8111-111111111111"
+      }
+    ],
+    [
+      "favoritesUpdate",
+      {
+        "accountId": "11111111-1111-4111-8111-111111111111",
+        "taskId": "fav-task-2",
+        "status": "running",
+        "reason": null
+      }
+    ],
+    [
+      "favoritesTask",
+      {
+        "accountId": "11111111-1111-4111-8111-111111111111"
+      }
+    ],
+    [
+      "favoritesSave",
+      {
+        "accountId": "11111111-1111-4111-8111-111111111111",
+        "taskId": "fav-task-2",
+        "remoteId": "remote-a",
+        "stage": "folder",
+        "folderId": "remote-folder-2",
+        "requestCursor": "0",
+        "cursor": "1",
+        "hasMore": false,
+        "items": [],
+        "folders": []
+      }
+    ],
+    [
+      "favoritesTask",
+      {
+        "accountId": "11111111-1111-4111-8111-111111111111"
+      }
+    ],
+    [
+      "collection",
+      {
+        "accountId": "11111111-1111-4111-8111-111111111111"
+      }
+    ],
+    [
+      "collectionEstimate",
+      {
+        "accountId": "11111111-1111-4111-8111-111111111111"
+      }
+    ],
+    [
+      "startCollection",
+      {
+        "accountId": "11111111-1111-4111-8111-111111111111",
+        "id": "col-1",
+        "mode": "full"
+      }
+    ],
+    [
+      "collection",
+      {
+        "accountId": "11111111-1111-4111-8111-111111111111"
+      }
+    ],
+    [
+      "saveCollectionPage",
+      {
+        "accountId": "11111111-1111-4111-8111-111111111111",
+        "taskId": "col-1",
+        "remoteId": "remote-a",
+        "requestCursor": "0",
+        "items": [
+          {
+            "id": "100000000000000011",
+            "title": "Alpha 视频",
+            "author": "作者",
+            "authorId": "MS4wLjABAAAA1234",
+            "publishedAt": 1700000010,
+            "coverUrl": null,
+            "mediaType": "video",
+            "isLive": false,
+            "durationMs": 12000,
+            "awemeType": 0,
+            "diggCount": 10
+          },
+          {
+            "id": "100000000000000012",
+            "title": "Beta 视频",
+            "author": "作者",
+            "authorId": "MS4wLjABAAAA1234",
+            "publishedAt": 1700000020,
+            "coverUrl": null,
+            "mediaType": "video",
+            "isLive": false,
+            "durationMs": 12000,
+            "awemeType": 0,
+            "diggCount": 10
+          }
+        ],
+        "cursor": "2",
+        "hasMore": true
+      }
+    ],
+    [
+      "collection",
+      {
+        "accountId": "11111111-1111-4111-8111-111111111111"
+      }
+    ],
+    [
+      "saveCollectionPage",
+      {
+        "accountId": "11111111-1111-4111-8111-111111111111",
+        "taskId": "col-1",
+        "remoteId": "remote-a",
+        "requestCursor": "2",
+        "items": [
+          {
+            "id": "100000000000000013",
+            "title": "Gamma 图集",
+            "author": "作者",
+            "authorId": "MS4wLjABAAAA1234",
+            "publishedAt": 1700000030,
+            "coverUrl": null,
+            "mediaType": "gallery",
+            "isLive": false,
+            "durationMs": 0,
+            "awemeType": 68,
+            "diggCount": 10
+          }
+        ],
+        "cursor": "3",
+        "hasMore": false
+      }
+    ],
+    [
+      "collection",
+      {
+        "accountId": "11111111-1111-4111-8111-111111111111"
+      }
+    ],
+    [
+      "saveCollectionPage",
+      {
+        "accountId": "11111111-1111-4111-8111-111111111111",
+        "taskId": "col-1",
+        "remoteId": "remote-a",
+        "requestCursor": "3",
+        "items": [],
+        "cursor": "3",
+        "hasMore": false
+      }
+    ],
+    [
+      "startCollection",
+      {
+        "accountId": "11111111-1111-4111-8111-111111111111",
+        "id": "col-2",
+        "mode": "incremental"
+      }
+    ],
+    [
+      "updateCollection",
+      {
+        "accountId": "11111111-1111-4111-8111-111111111111",
+        "taskId": "col-2",
+        "status": "paused",
+        "reason": "手动暂停",
+        "errorCode": null
+      }
+    ],
+    [
+      "collection",
+      {
+        "accountId": "11111111-1111-4111-8111-111111111111"
+      }
+    ],
+    [
+      "startCollection",
+      {
+        "accountId": "11111111-1111-4111-8111-111111111111",
+        "id": "col-3",
+        "mode": "update"
+      }
+    ],
+    [
+      "updateCollection",
+      {
+        "accountId": "11111111-1111-4111-8111-111111111111",
+        "taskId": "col-2",
+        "status": "running",
+        "reason": null
+      }
+    ],
+    [
+      "saveCollectionPage",
+      {
+        "accountId": "11111111-1111-4111-8111-111111111111",
+        "taskId": "col-2",
+        "remoteId": "remote-a",
+        "requestCursor": "0",
+        "items": [
+          {
+            "id": "100000000000000014",
+            "title": "Delta 视频",
+            "author": "作者",
+            "authorId": "MS4wLjABAAAA1234",
+            "publishedAt": 1700000040,
+            "coverUrl": null,
+            "mediaType": "video",
+            "isLive": false,
+            "durationMs": 12000,
+            "awemeType": 0,
+            "diggCount": 10
+          }
+        ],
+        "cursor": "9",
+        "hasMore": false
+      }
+    ],
+    [
+      "collection",
+      {
+        "accountId": "11111111-1111-4111-8111-111111111111"
+      }
+    ],
+    [
+      "startCollection",
+      {
+        "accountId": "11111111-1111-4111-8111-111111111111",
+        "id": "col-4",
+        "mode": "recheck"
+      }
+    ],
+    [
+      "unlikeTask",
+      {
+        "accountId": "11111111-1111-4111-8111-111111111111"
+      }
+    ],
+    [
+      "unlikeCreate",
+      {
+        "accountId": "11111111-1111-4111-8111-111111111111",
+        "id": "un-1",
+        "workIds": [
+          "100000000000000011"
+        ],
+        "mode": "single",
+        "source": "likes"
+      }
+    ],
+    [
+      "unlikeTask",
+      {
+        "accountId": "11111111-1111-4111-8111-111111111111"
+      }
+    ],
+    [
+      "unlikeNext",
+      {
+        "accountId": "11111111-1111-4111-8111-111111111111",
+        "taskId": "un-1"
+      }
+    ],
+    [
+      "unlikeReserve",
+      {
+        "accountId": "11111111-1111-4111-8111-111111111111",
+        "taskId": "un-1",
+        "workId": "100000000000000011"
+      }
+    ],
+    [
+      "unlikeFinish",
+      {
+        "accountId": "11111111-1111-4111-8111-111111111111",
+        "taskId": "un-1",
+        "workId": "100000000000000011",
+        "status": "success",
+        "reason": null,
+        "errorCode": null
+      }
+    ],
+    [
+      "unlikeFinish",
+      {
+        "accountId": "11111111-1111-4111-8111-111111111111",
+        "taskId": "un-1",
+        "workId": "100000000000000011",
+        "status": "failed",
+        "reason": "x",
+        "errorCode": "X"
+      }
+    ],
+    [
+      "unlikeUpdate",
+      {
+        "accountId": "11111111-1111-4111-8111-111111111111",
+        "taskId": "un-1",
+        "status": "completed",
+        "reason": null,
+        "errorCode": null
+      }
+    ],
+    [
+      "unlikeCreate",
+      {
+        "accountId": "11111111-1111-4111-8111-111111111111",
+        "id": "un-bad",
+        "workIds": [
+          "100000000000000011"
+        ],
+        "mode": "single",
+        "source": "likes"
+      }
+    ],
+    [
+      "unlikeCreate",
+      {
+        "accountId": "11111111-1111-4111-8111-111111111111",
+        "id": "un-2",
+        "workIds": [
+          "100000000000000012",
+          "100000000000000013"
+        ],
+        "mode": "batch",
+        "source": "likes"
+      }
+    ],
+    [
+      "unlikeUpdate",
+      {
+        "accountId": "11111111-1111-4111-8111-111111111111",
+        "taskId": "un-2",
+        "status": "paused",
+        "reason": "暂停",
+        "errorCode": null
+      }
+    ],
+    [
+      "unlikeTask",
+      {
+        "accountId": "11111111-1111-4111-8111-111111111111"
+      }
+    ],
+    [
+      "unlikeResolve",
+      {
+        "accountId": "11111111-1111-4111-8111-111111111111",
+        "taskId": "un-2",
+        "workId": "100000000000000012",
+        "liked": true
+      }
+    ],
+    [
+      "unlikeItems",
+      {
+        "accountId": "11111111-1111-4111-8111-111111111111",
+        "taskId": "un-2",
+        "limit": 10,
+        "offset": 0
+      }
+    ],
+    [
+      "unlikeCreate",
+      {
+        "accountId": "11111111-1111-4111-8111-111111111111",
+        "id": "un-fav",
+        "workIds": [
+          "100000000000000001"
+        ],
+        "mode": "single",
+        "source": "favorites"
+      }
+    ],
+    [
+      "unlikeUpdate",
+      {
+        "accountId": "11111111-1111-4111-8111-111111111111",
+        "taskId": "un-fav",
+        "status": "running",
+        "reason": null
+      }
+    ],
+    [
+      "unlikeNext",
+      {
+        "accountId": "11111111-1111-4111-8111-111111111111",
+        "taskId": "un-fav"
+      }
+    ],
+    [
+      "unlikeSkip",
+      {
+        "accountId": "11111111-1111-4111-8111-111111111111",
+        "taskId": "un-fav",
+        "workId": "100000000000000001",
+        "reason": "手动跳过"
+      }
+    ],
+    [
+      "unlikeTask",
+      {
+        "accountId": "11111111-1111-4111-8111-111111111111"
+      }
+    ],
+    [
+      "unlikeUpdate",
+      {
+        "accountId": "11111111-1111-4111-8111-111111111111",
+        "taskId": "un-fav",
+        "status": "stopped",
+        "reason": "停止",
+        "errorCode": null
+      }
+    ],
+    [
+      "unlikeCreate",
+      {
+        "accountId": "11111111-1111-4111-8111-111111111111",
+        "id": "un-fav2",
+        "workIds": [
+          "100000000000000001"
+        ],
+        "mode": "single",
+        "source": "favorites"
+      }
+    ],
+    [
+      "unlikeDropUnsynced",
+      {
+        "accountId": "11111111-1111-4111-8111-111111111111",
+        "taskId": "un-fav2",
+        "workId": "100000000000000001",
+        "reason": "未发送"
+      }
+    ],
+    [
+      "unlikeDropUnsynced",
+      {
+        "accountId": "11111111-1111-4111-8111-111111111111",
+        "taskId": "un-fav2",
+        "workId": "100000000000000001",
+        "reason": "未发送"
+      }
+    ],
+    [
+      "unlikeUpdate",
+      {
+        "accountId": "11111111-1111-4111-8111-111111111111",
+        "taskId": "un-fav2",
+        "status": "stopped",
+        "reason": "停止",
+        "errorCode": null
+      }
+    ],
+    [
+      "unlikeHistory",
+      {
+        "accountId": "11111111-1111-4111-8111-111111111111"
+      }
+    ],
+    [
+      "unlikeItems",
+      {
+        "accountId": "11111111-1111-4111-8111-111111111111",
+        "taskId": "un-1",
+        "limit": 10,
+        "offset": 0
+      }
+    ],
+    [
+      "unlikeCreate",
+      {
+        "accountId": "11111111-1111-4111-8111-111111111111",
+        "id": "un-bad2",
+        "workIds": [
+          "100000000000000013"
+        ],
+        "mode": "single",
+        "source": "other"
+      }
+    ],
+    [
+      "unlikeCreate",
+      {
+        "accountId": "11111111-1111-4111-8111-111111111111",
+        "id": "un-bad3",
+        "workIds": [
+          "100000000000000013",
+          "100000000000000014"
+        ],
+        "mode": "single",
+        "source": "likes"
+      }
+    ],
+    [
+      "playbackPreferences",
+      {}
+    ],
+    [
+      "playbackPreferences",
+      {
+        "preferences": {
+          "volume": 0.5,
+          "danmakuFontSize": 24,
+          "memo": "x"
+        }
+      }
+    ],
+    [
+      "playbackPreferences",
+      {}
+    ],
+    [
+      "playbackPreferences",
+      {
+        "preferences": {
+          "volume": 2
+        }
+      }
+    ],
+    [
+      "snapshot",
+      {}
+    ],
+    [
+      "queueCreate",
+      {
+        "accountId": "11111111-1111-4111-8111-111111111111",
+        "source": {
+          "type": "filter",
+          "filter": {
+            "search": "",
+            "mediaType": "all",
+            "year": null,
+            "month": null,
+            "sort": "published",
+            "direction": "desc",
+            "source": "likes"
+          }
+        },
+        "mode": "sequence",
+        "startWorkId": "100000000000000014"
+      }
+    ],
+    [
+      "queueItems",
+      {
+        "accountId": "11111111-1111-4111-8111-111111111111",
+        "queueId": {
+          "$ref": "139.queueId"
+        },
+        "offset": 0,
+        "limit": 10
+      }
+    ],
+    [
+      "queueProgress",
+      {
+        "accountId": "11111111-1111-4111-8111-111111111111",
+        "queueId": {
+          "$ref": "139.queueId"
+        },
+        "revision": {
+          "$ref": "139.revision"
+        },
+        "position": {
+          "seconds": 12.5,
+          "slide": 1,
+          "musicSeconds": 3
+        },
+        "sequence": 1
+      }
+    ],
+    [
+      "queueProgress",
+      {
+        "accountId": "11111111-1111-4111-8111-111111111111",
+        "queueId": {
+          "$ref": "139.queueId"
+        },
+        "revision": {
+          "$ref": "139.revision"
+        },
+        "position": {
+          "seconds": 99.5,
+          "slide": 2,
+          "musicSeconds": 4
+        },
+        "sequence": 1
+      }
+    ],
+    [
+      "queueMove",
+      {
+        "accountId": "11111111-1111-4111-8111-111111111111",
+        "queueId": {
+          "$ref": "139.queueId"
+        },
+        "target": "next"
+      }
+    ],
+    [
+      "queueProgress",
+      {
+        "accountId": "11111111-1111-4111-8111-111111111111",
+        "queueId": {
+          "$ref": "139.queueId"
+        },
+        "revision": 0,
+        "position": {
+          "seconds": 1,
+          "slide": 0,
+          "musicSeconds": 0
+        },
+        "sequence": 2
+      }
+    ],
+    [
+      "queueEnd",
+      {
+        "accountId": "11111111-1111-4111-8111-111111111111",
+        "queueId": {
+          "$ref": "139.queueId"
+        },
+        "revision": {
+          "$ref": "143.revision"
+        },
+        "advance": true,
+        "position": {
+          "seconds": 0,
+          "slide": 0,
+          "musicSeconds": 0
+        }
+      }
+    ],
+    [
+      "queueEnd",
+      {
+        "accountId": "11111111-1111-4111-8111-111111111111",
+        "queueId": {
+          "$ref": "139.queueId"
+        },
+        "revision": {
+          "$ref": "145.revision"
+        },
+        "advance": true,
+        "position": {
+          "seconds": 7,
+          "slide": 0,
+          "musicSeconds": 0
+        }
+      }
+    ],
+    [
+      "queueReplay",
+      {
+        "accountId": "11111111-1111-4111-8111-111111111111",
+        "queueId": {
+          "$ref": "139.queueId"
+        },
+        "revision": {
+          "$ref": "146.revision"
+        }
+      }
+    ],
+    [
+      "queueResume",
+      {
+        "accountId": "11111111-1111-4111-8111-111111111111",
+        "queueId": {
+          "$ref": "139.queueId"
+        }
+      }
+    ],
+    [
+      "queueMode",
+      {
+        "accountId": "11111111-1111-4111-8111-111111111111",
+        "queueId": {
+          "$ref": "139.queueId"
+        },
+        "mode": "reverse"
+      }
+    ],
+    [
+      "queueDismiss",
+      {
+        "accountId": "11111111-1111-4111-8111-111111111111",
+        "queueId": {
+          "$ref": "139.queueId"
+        },
+        "revision": {
+          "$ref": "149.revision"
+        }
+      }
+    ],
+    [
+      "queueState",
+      {
+        "accountId": "11111111-1111-4111-8111-111111111111"
+      }
+    ],
+    [
+      "queueCreate",
+      {
+        "accountId": "11111111-1111-4111-8111-111111111111",
+        "source": {
+          "type": "ids",
+          "source": "likes",
+          "ids": [
+            "100000000000000012",
+            "100000000000000013"
+          ],
+          "sort": "name",
+          "direction": "asc"
+        },
+        "mode": "sequence"
+      }
+    ],
+    [
+      "queueCreate",
+      {
+        "accountId": "11111111-1111-4111-8111-111111111111",
+        "source": {
+          "type": "ids",
+          "source": "likes",
+          "ids": [
+            "100000000000000012"
+          ],
+          "sort": "published",
+          "direction": "desc"
+        },
+        "mode": "sequence",
+        "startWorkId": "100000000000000013"
+      }
+    ],
+    [
+      "queueCreate",
+      {
+        "accountId": "11111111-1111-4111-8111-111111111111",
+        "source": {
+          "type": "filter",
+          "filter": {
+            "search": "不存在xyz",
+            "mediaType": "all",
+            "year": null,
+            "month": null,
+            "sort": "published",
+            "direction": "desc"
+          }
+        },
+        "mode": "sequence"
+      }
+    ],
+    [
+      "runtimeEvents",
+      {
+        "accountId": "11111111-1111-4111-8111-111111111111"
+      }
+    ],
+    [
+      "appendRuntimeEvent",
+      {
+        "accountId": "11111111-1111-4111-8111-111111111111",
+        "event": {
+          "kind": "task",
+          "message": "自定义事件",
+          "code": "CUSTOM_CODE",
+          "durationMs": 12,
+          "count": 2
+        }
+      }
+    ],
+    [
+      "runtimeEvents",
+      {
+        "accountId": "11111111-1111-4111-8111-111111111111"
+      }
+    ],
+    [
+      "appendRuntimeEvent",
+      {
+        "accountId": "11111111-1111-4111-8111-111111111111",
+        "event": {
+          "kind": "task",
+          "message": "坏事件",
+          "rule": "unknown.rule"
+        }
+      }
+    ],
+    [
+      "appendRuntimeEvent",
+      {
+        "accountId": "11111111-1111-4111-8111-111111111111",
+        "event": {
+          "kind": "task",
+          "message": "取消",
+          "code": "CANCELLED"
+        }
+      }
+    ],
+    [
+      "runtimeEvents",
+      {
+        "accountId": "11111111-1111-4111-8111-111111111111"
+      }
+    ],
+    [
+      "createAccount",
+      {
+        "id": "22222222-2222-4222-8222-222222222222",
+        "name": "副号"
+      }
+    ],
+    [
+      "backup",
+      {
+        "reason": "manual"
+      }
+    ],
+    [
+      "removeAccount",
+      {
+        "accountId": "11111111-1111-4111-8111-111111111111"
+      }
+    ],
+    [
+      "accounts",
+      {}
+    ],
+    [
+      "setting",
+      {
+        "key": "activeAccount"
+      }
+    ],
+    [
+      "snapshot",
+      {}
+    ],
+    [
+      "runtimeEvents",
+      {
+        "accountId": "11111111-1111-4111-8111-111111111111"
+      }
+    ]
+  ]
+}

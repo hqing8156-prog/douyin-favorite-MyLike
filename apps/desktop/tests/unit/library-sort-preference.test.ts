@@ -12,16 +12,21 @@ const defaults = {
   }
 }
 
-function stubStorage(initial: Record<string, string> = {}) {
+function stubStorage(initial: Record<string, string> = {}, invoke?: (command: string, input: unknown) => Promise<unknown>) {
   const values = new Map(Object.entries(initial))
-  vi.stubGlobal('window', {
-    localStorage: {
-      getItem: (key: string) => values.get(key) ?? null,
-      setItem: (key: string, value: string) => void values.set(key, value)
-    }
-  })
+  const localStorage = {
+    get length() {
+      return values.size
+    },
+    key: (index: number) => [...values.keys()][index] ?? null,
+    getItem: (key: string) => values.get(key) ?? null,
+    setItem: (key: string, value: string) => void values.set(key, value)
+  }
+  vi.stubGlobal('window', { localStorage, mylike: invoke ? { invoke } : undefined })
   return values
 }
+
+const flush = () => new Promise((resolve) => setTimeout(resolve, 0))
 
 afterEach(() => {
   vi.unstubAllGlobals()
@@ -91,4 +96,106 @@ it('keeps each list scope separate', async () => {
   expect(readLibrarySortPreference('favorites').sort).toBe('duration')
   expect(readLibrarySortPreference('favorites').directions.digg).toBe('desc')
   expect(readLibrarySortPreference('drawer:abc').sort).toBe('published')
+})
+
+it('writes sort changes through appPreferences so both shells share them', async () => {
+  const invoke = vi.fn(async () => ({ ok: true, data: {} }))
+  stubStorage({}, invoke)
+  const { updateLibrarySortPreference, readLibrarySortPreference } =
+    await import('../../src/renderer/src/library-sort-preference')
+
+  updateLibrarySortPreference('drawer:local-a', (old) => ({
+    sort: 'collected',
+    directions: { ...old.directions, collected: 'asc' }
+  }))
+  await flush()
+
+  expect(invoke).toHaveBeenCalledWith('appPreferences', {
+    preferences: {
+      librarySort: {
+        'drawer:local-a': {
+          sort: 'collected',
+          directions: { ...defaults.directions, collected: 'asc' }
+        }
+      }
+    }
+  })
+  expect(readLibrarySortPreference('drawer:local-a').sort).toBe('collected')
+})
+
+it('hydrates from SQLite and uploads legacy localStorage entries missing there', async () => {
+  const invoke = vi.fn(async () => ({ ok: true, data: {} }))
+  stubStorage(
+    {
+      'mylike:librarySort:drawer:local-a': JSON.stringify({
+        sort: 'collected',
+        directions: { ...defaults.directions, collected: 'asc' }
+      }),
+      'mylike:librarySort:drawer:local-legacy': JSON.stringify({
+        sort: 'liked',
+        directions: { ...defaults.directions, liked: 'asc' }
+      })
+    },
+    invoke
+  )
+  const { hydrateLibrarySortPreferences, readLibrarySortPreference } =
+    await import('../../src/renderer/src/library-sort-preference')
+
+  hydrateLibrarySortPreferences({
+    'drawer:local-a': { sort: 'digg', directions: { ...defaults.directions, digg: 'asc' } },
+    'drawer:local-b': { sort: 'name', directions: { ...defaults.directions, name: 'asc' } }
+  })
+  await flush()
+
+  // SQLite wins for scopes present in both, and missing scopes come from either side.
+  expect(readLibrarySortPreference('drawer:local-a').sort).toBe('digg')
+  expect(readLibrarySortPreference('drawer:local-b').sort).toBe('name')
+  expect(readLibrarySortPreference('drawer:local-legacy').sort).toBe('liked')
+  expect(invoke).toHaveBeenCalledWith('appPreferences', {
+    preferences: {
+      librarySort: {
+        'drawer:local-a': {
+          sort: 'digg',
+          directions: { ...defaults.directions, digg: 'asc' }
+        },
+        'drawer:local-b': {
+          sort: 'name',
+          directions: { ...defaults.directions, name: 'asc' }
+        },
+        'drawer:local-legacy': {
+          sort: 'liked',
+          directions: { ...defaults.directions, liked: 'asc' }
+        }
+      }
+    }
+  })
+
+  // Later snapshots must not undo changes made after hydration.
+  hydrateLibrarySortPreferences({ 'drawer:local-a': { sort: 'published' } })
+  expect(readLibrarySortPreference('drawer:local-a').sort).toBe('digg')
+})
+
+it('keeps a change made before hydration and uploads it', async () => {
+  const invoke = vi.fn(async () => ({ ok: true, data: {} }))
+  stubStorage({}, invoke)
+  const { hydrateLibrarySortPreferences, readLibrarySortPreference, updateLibrarySortPreference } =
+    await import('../../src/renderer/src/library-sort-preference')
+
+  updateLibrarySortPreference('likes', (old) => ({
+    sort: 'duration',
+    directions: { ...old.directions, duration: 'asc' }
+  }))
+  hydrateLibrarySortPreferences({
+    likes: { sort: 'digg', directions: { ...defaults.directions, digg: 'asc' } }
+  })
+  await flush()
+
+  expect(readLibrarySortPreference('likes').sort).toBe('duration')
+  expect(invoke).toHaveBeenLastCalledWith('appPreferences', {
+    preferences: {
+      librarySort: {
+        likes: { sort: 'duration', directions: { ...defaults.directions, duration: 'asc' } }
+      }
+    }
+  })
 })

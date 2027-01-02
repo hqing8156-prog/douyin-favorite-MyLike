@@ -36,6 +36,7 @@ import { SettingsPanel } from './SettingsPanel'
 import { AccountDialog } from './AccountDialog'
 import { ConfirmDialog } from './ConfirmDialog'
 import { useLibrary } from './useLibrary'
+import { hydrateLibrarySortPreferences } from './library-sort-preference'
 import { usePlayback } from './usePlayback'
 import { usePlayerPresentation } from './usePlayerPresentation'
 import { usePlaybackPreferences } from './usePlaybackPreferences'
@@ -147,6 +148,11 @@ export function App() {
   )
   const preferences = usePlaybackPreferences(snapshot?.playbackPreferences, setError)
   const libraryMode = snapshot?.appPreferences.libraryMode ?? 'scroll'
+  useEffect(() => {
+    // Sort choices live in SQLite (AppPreferences) so both shells share them;
+    // hydrate the renderer store as soon as the startup snapshot arrives.
+    if (snapshot) hydrateLibrarySortPreferences(snapshot.appPreferences.librarySort)
+  }, [snapshot])
   // Folio's 3D reader is only used for text works in the double-page mode: only
   // when that mode is on and the library actually has text works does its iframe
   // preload while the app is idle (see ArticleView's `preload`). Single-page

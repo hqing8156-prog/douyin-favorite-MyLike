@@ -61,6 +61,15 @@ type WorkPlayback = (filter: Filter, mode: QueueMode, work?: Work) => void
 /** Address-bar text may omit the scheme; Douyin host paths still count as a link. */
 const looksLikeDouyinLink = (value: string): boolean =>
   /(?:https?:\/\/|(?:www\.|v\.)?(?:douyin\.com|iesdouyin\.com)\/)/i.test(value)
+/**
+ * Local media is served by the app protocol: `mylike://local/…` under Electron,
+ * `http://mylike.localhost/local/…` under the Rust (Tauri) shell, because
+ * WebView2 can only load custom protocols through that origin.
+ */
+const localMediaOrigin = (): string =>
+  typeof window !== 'undefined' && window.location.protocol === 'mylike:'
+    ? 'mylike://'
+    : 'http://mylike.localhost/'
 /** 收藏 → 合集页：输入框留空（只显示灰色提示）时按 Enter 也按此链接搜索收藏的合集。 */
 const FAVORITE_MIXES_PAGE_URL =
   'https://www.douyin.com/user/self?showSubTab=compilation&showTab=favorite_collection'
@@ -2609,7 +2618,7 @@ function probeLocalVideoSegment(workId: string, index: number): Promise<number> 
       finish(Number.isFinite(video.duration) ? Math.round(video.duration * 1000) : 0)
     video.onerror = () => finish(0)
     window.setTimeout(() => finish(0), 15_000)
-    video.src = `mylike://local/video/${encodeURIComponent(workId)}/${index}`
+    video.src = `${localMediaOrigin()}local/video/${encodeURIComponent(workId)}/${index}`
   })
 }
 

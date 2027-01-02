@@ -23,7 +23,8 @@ test('opens the same library in released v2.0.2 and the new package, preserving 
       timeout: testTimeout(30000)
     })
     page = await app.firstWindow()
-    await expect(page.getByRole('heading', { name: '喜欢的内容', exact: true })).toBeVisible()
+    // v2.0.2 旧版标题为“喜欢的内容”，新版为“喜欢”，兼容测试两者都会启动。
+    await expect(page.getByRole('heading', { name: /^(喜欢|喜欢的内容)$/ })).toBeVisible()
   }
   const invoke = async (command: Command, input: any = {}) =>
     page.evaluate(({ command, input }) => window.mylike.invoke(command, input), {
@@ -79,7 +80,7 @@ test('opens the same library in released v2.0.2 and the new package, preserving 
     app = undefined
     await launch(process.env.MYLIKE_EXECUTABLE!)
     await expect(page!.locator('.list-caption')).toContainText('2 条内容')
-    await page!.getByRole('button', { name: '收藏的内容', exact: true }).click()
+    await page!.getByRole('button', { name: '收藏', exact: true }).click()
     await expect(page!.locator('.list-caption')).toContainText('2 条内容')
     expect((await invoke('renameAccount', { accountId, name: '新版改名' })).ok).toBe(true)
     await app!.close()
@@ -89,7 +90,8 @@ test('opens the same library in released v2.0.2 and the new package, preserving 
       '新版改名'
     )
     await expect(page!.locator('.list-caption')).toContainText('2 条内容')
-    await page!.getByRole('button', { name: '收藏的内容', exact: true }).click()
+    // v2.0.2 旧版侧边栏为“收藏的内容”，新版为“收藏”，两者都接受。
+    await page!.getByRole('button', { name: /^(收藏|收藏的内容)$/ }).click()
     await expect(page!.locator('.list-caption')).toContainText('2 条内容')
     expect((await invoke('renameAccount', { accountId, name: '旧版改名' })).ok).toBe(true)
     await app!.close()

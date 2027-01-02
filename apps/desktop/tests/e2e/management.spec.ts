@@ -20,7 +20,7 @@ async function launch() {
   await app.evaluate(({ BrowserWindow }) =>
     BrowserWindow.getAllWindows()[0]!.webContents.setBackgroundThrottling(false)
   )
-  await expect(page.getByRole('heading', { name: '喜欢的内容' })).toBeVisible()
+  await expect(page.getByRole('heading', { name: '喜欢' })).toBeVisible()
 }
 async function invoke(command: string, input: unknown = {}): Promise<any> {
   return page.evaluate(async ({ command, input }) => (window.mylike.invoke as any)(command, input), {

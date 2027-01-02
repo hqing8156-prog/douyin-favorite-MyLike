@@ -1,0 +1,6 @@
+[toolchain]
+# 正式构建必须用 MSVC：WebView2 / windows crate 只在 MSVC 目标上链接正常，
+# 探针阶段的 x86_64-pc-windows-gnu 工具链只用于 spike。
+# 链接器找不到 kernel32.lib 时，在 VS Build Tools 的 vcvars64.bat 环境里跑 cargo，
+# 或临时设置 LIB（见 apps/desktop-rs/README.md「MSVC 构建」）。
+channel = "stable-x86_64-pc-windows-msvc"

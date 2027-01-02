@@ -1,0 +1,6 @@
+{
+  "identifier": "default",
+  "description": "主窗口：只开放事件监听（window.mylike 桥接用）。应用命令走原生 frame 校验通道，不注册 Tauri 命令。",
+  "windows": ["main"],
+  "permissions": ["core:event:allow-listen", "core:event:allow-unlisten"]
+}

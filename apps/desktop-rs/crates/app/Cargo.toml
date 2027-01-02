@@ -1,0 +1,23 @@
+[package]
+name = "mylike-app"
+version = "0.1.0"
+edition = "2021"
+description = "MyLike application layer: command dispatch, gates, snapshot and progress events (port of src/main/application.ts + index.ts entry)"
+
+[features]
+# Native PP-OCRv4 (ort + image) wired into the production OCR pool. Off by
+# default so the baseline app tests stay on the lightweight CLI fallback.
+native-ocr = ["mylike-services/native-ocr"]
+
+[dependencies]
+mylike-core = { path = "../core" }
+mylike-douyin = { path = "../douyin" }
+mylike-services = { path = "../services" }
+mylike-storage = { path = "../storage" }
+serde = { version = "1", features = ["derive"] }
+serde_json = { version = "1", features = ["arbitrary_precision"] }
+tokio = { version = "1", features = ["sync", "time", "rt", "macros", "fs"] }
+tempfile = "3"
+
+[dev-dependencies]
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "time", "sync", "test-util"] }

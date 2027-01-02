@@ -990,7 +990,9 @@ export function SettingsPanel({
           confirmLabel="恢复默认"
           cancel={() => setReset(null)}
           confirm={() => {
-            if (reset === 'general') updateApplication(appPreferencesSchema.parse({}))
+            // List sort choices are not part of the general settings form; keep them.
+            if (reset === 'general')
+              updateApplication({ ...appPreferencesSchema.parse({}), librarySort: application.librarySort })
             else if (reset === 'shortcuts')
               updatePreferences({ shortcuts: playbackPreferencesSchema.parse({}).shortcuts })
             else

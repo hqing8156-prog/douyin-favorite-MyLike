@@ -43,7 +43,7 @@ async function launch() {
   const context = browser.contexts()[0]
   const page = context.pages()[0] ?? (await context.waitForEvent('page', { timeout: 15_000 }))
   await page.waitForFunction(() => !!window.mylike)
-  await expect(page.getByRole('heading', { name: '喜欢的内容' })).toBeVisible()
+  await expect(page.getByRole('heading', { name: '喜欢' })).toBeVisible()
   return page
 }
 

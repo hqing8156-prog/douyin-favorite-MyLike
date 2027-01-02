@@ -1,0 +1,25 @@
+{
+  "$schema": "https://schema.tauri.app/config/2",
+  "productName": "MyLike",
+  "version": "2.4.0",
+  "identifier": "io.mylike.desktop",
+  "build": {
+    "frontendDist": "../../desktop/out/renderer"
+  },
+  "app": {
+    "withGlobalTauri": true,
+    "windows": [],
+    "security": {
+      "csp": null,
+      "capabilities": ["default"]
+    }
+  },
+  "bundle": {
+    "active": false,
+    "icon": ["icons/icon.ico", "icons/icon.png"],
+    "resources": {
+      "resources/ocr/ocr-cli.cjs": "ocr/ocr-cli.cjs",
+      "resources/ocr/ocr-worker.cjs": "ocr/ocr-worker.cjs"
+    }
+  }
+}

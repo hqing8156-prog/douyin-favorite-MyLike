@@ -47,7 +47,9 @@ fn app_data_root() -> PathBuf {
 fn existing_mylike_db() -> PathBuf {
     if let Ok(v) = std::env::var("APPDATA") {
         if !v.is_empty() {
-            return PathBuf::from(v).join("MyLikeElectron").join("mylike.sqlite");
+            return PathBuf::from(v)
+                .join("MyLikeElectron")
+                .join("mylike.sqlite");
         }
     }
     PathBuf::from("mylike.sqlite")
@@ -105,7 +107,9 @@ fn probe_sqlite_impl() -> Value {
         for table in &tables {
             let escaped = table.replace('"', "\"\"");
             let rows: i64 = conn
-                .query_row(&format!("select count(*) from \"{escaped}\""), [], |r| r.get(0))
+                .query_row(&format!("select count(*) from \"{escaped}\""), [], |r| {
+                    r.get(0)
+                })
                 .unwrap_or(-1);
             counts.push(json!({ "table": table, "rows": rows }));
         }
@@ -161,7 +165,10 @@ fn serve_range_probe(request: &tauri::http::Request<Vec<u8>>) -> Response<Vec<u8
         ("Access-Control-Allow-Origin", "*"),
         ("Access-Control-Allow-Methods", "GET, HEAD, OPTIONS"),
         ("Access-Control-Allow-Headers", "range"),
-        ("Access-Control-Expose-Headers", "Content-Range, Content-Length, Accept-Ranges"),
+        (
+            "Access-Control-Expose-Headers",
+            "Content-Range, Content-Length, Accept-Ranges",
+        ),
     ];
     if request.method() == Method::OPTIONS {
         let mut builder = Response::builder().status(StatusCode::NO_CONTENT);
@@ -216,7 +223,10 @@ fn serve_range_probe(request: &tauri::http::Request<Vec<u8>>) -> Response<Vec<u8
         }
         return builder
             .status(StatusCode::PARTIAL_CONTENT)
-            .header(header::CONTENT_RANGE, format!("bytes {start}-{end}/{total}"))
+            .header(
+                header::CONTENT_RANGE,
+                format!("bytes {start}-{end}/{total}"),
+            )
             .header(header::CONTENT_LENGTH, len)
             .body(buf)
             .unwrap();
@@ -311,7 +321,11 @@ async fn probe_douyin(app: AppHandle, state: State<'_, ProbeState>) -> Result<Va
     }
     builder
         .on_page_load(move |window, payload| {
-            let phase = if payload.event() == PageLoadEvent::Finished { "finished" } else { "started" };
+            let phase = if payload.event() == PageLoadEvent::Finished {
+                "finished"
+            } else {
+                "started"
+            };
             eprintln!("[spike] douyin page {phase} url={}", payload.url());
             if payload.event() != PageLoadEvent::Finished {
                 return;
@@ -335,7 +349,8 @@ async fn probe_douyin(app: AppHandle, state: State<'_, ProbeState>) -> Result<Va
             let handle = window.app_handle().clone();
             let _ = window.eval_with_callback(script, move |raw| {
                 println!("[spike] douyin eval raw: {raw}");
-                let parsed: Value = serde_json::from_str(&raw).unwrap_or_else(|_| json!({ "raw": raw }));
+                let parsed: Value =
+                    serde_json::from_str(&raw).unwrap_or_else(|_| json!({ "raw": raw }));
                 let parsed = match parsed {
                     Value::String(inner) => {
                         serde_json::from_str(&inner).unwrap_or(Value::String(inner))
@@ -429,7 +444,9 @@ async fn ensure_douyin_window_labeled(
 async fn wait_page_ready(window: &tauri::WebviewWindow, tries: usize) -> Value {
     let mut page = Value::Null;
     for _ in 0..tries {
-        page = eval_js(window, PAGE_STATE_SCRIPT).await.unwrap_or(Value::Null);
+        page = eval_js(window, PAGE_STATE_SCRIPT)
+            .await
+            .unwrap_or(Value::Null);
         if page["ready"] == Value::Bool(true) {
             break;
         }
@@ -466,7 +483,9 @@ async fn probe_collection(app: AppHandle) -> Result<Value, String> {
     let window = ensure_douyin_window(&app).await?;
     let mut page = Value::Null;
     for _ in 0..45 {
-        page = eval_js(&window, PAGE_STATE_SCRIPT).await.unwrap_or(Value::Null);
+        page = eval_js(&window, PAGE_STATE_SCRIPT)
+            .await
+            .unwrap_or(Value::Null);
         if page["ready"] == Value::Bool(true) {
             break;
         }
@@ -476,7 +495,9 @@ async fn probe_collection(app: AppHandle) -> Result<Value, String> {
         return Ok(json!({ "ok": false, "stage": "page-not-ready", "page": page }));
     }
     eprintln!("[spike] collection probe page ready: {}", page["title"]);
-    let started = eval_js(&window, COLLECTION_PROBE_SCRIPT).await.unwrap_or(Value::Null);
+    let started = eval_js(&window, COLLECTION_PROBE_SCRIPT)
+        .await
+        .unwrap_or(Value::Null);
     eprintln!("[spike] collection probe script started: {started}");
     let mut result = Value::Null;
     let mut rust_aborts: u32 = 0;
@@ -530,7 +551,10 @@ async fn probe_collection(app: AppHandle) -> Result<Value, String> {
     let login_ok = result["self"]["statusCode"].as_i64() == Some(0);
     let risk_after = result["riskAfter"]["captcha"].as_bool().unwrap_or(false);
     let ok = finished && login_ok && failed.is_empty() && !steps.is_empty() && !risk_after;
-    let pages = result["likesPages"]["pages"].as_array().cloned().unwrap_or_default();
+    let pages = result["likesPages"]["pages"]
+        .as_array()
+        .cloned()
+        .unwrap_or_default();
     eprintln!(
         "[spike] collection probe done: ok={ok} finished={finished} login_ok={login_ok} passed={passed}/{} skipped={skipped} failed={} risk={risk_after} pages={}",
         steps.len(),
@@ -576,7 +600,9 @@ async fn probe_likes(app: AppHandle) -> Result<Value, String> {
     let window = ensure_douyin_window(&app).await?;
     let mut page = Value::Null;
     for _ in 0..45 {
-        page = eval_js(&window, PAGE_STATE_SCRIPT).await.unwrap_or(Value::Null);
+        page = eval_js(&window, PAGE_STATE_SCRIPT)
+            .await
+            .unwrap_or(Value::Null);
         if page["ready"] == Value::Bool(true) {
             break;
         }
@@ -586,7 +612,9 @@ async fn probe_likes(app: AppHandle) -> Result<Value, String> {
         return Ok(json!({ "ok": false, "stage": "page-not-ready", "page": page }));
     }
     eprintln!("[spike] likes probe page ready: {page}");
-    let started = eval_js(&window, LIKES_PROBE_SCRIPT).await.unwrap_or(Value::Null);
+    let started = eval_js(&window, LIKES_PROBE_SCRIPT)
+        .await
+        .unwrap_or(Value::Null);
     eprintln!("[spike] likes probe script started: {started}");
     let mut result = Value::Null;
     for _ in 0..40 {
@@ -640,7 +668,9 @@ async fn probe_hang(app: AppHandle, url: String) -> Result<Value, String> {
     let window = ensure_douyin_window(&app).await?;
     let mut page = Value::Null;
     for _ in 0..45 {
-        page = eval_js(&window, PAGE_STATE_SCRIPT).await.unwrap_or(Value::Null);
+        page = eval_js(&window, PAGE_STATE_SCRIPT)
+            .await
+            .unwrap_or(Value::Null);
         if page["ready"] == Value::Bool(true) {
             break;
         }
@@ -721,7 +751,9 @@ async fn probe_hang(app: AppHandle, url: String) -> Result<Value, String> {
     let finished = !state.is_null() && state["running"] == Value::Bool(false);
     let ms = state["ms"].as_i64().unwrap_or(0);
     let ok = finished && rust_aborts == 1 && ms > 0 && ms <= 18_000;
-    eprintln!("[spike] hang probe done: ok={ok} finished={finished} ms={ms} rust_aborts={rust_aborts}");
+    eprintln!(
+        "[spike] hang probe done: ok={ok} finished={finished} ms={ms} rust_aborts={rust_aborts}"
+    );
     Ok(json!({
         "ok": ok,
         "url": url,
@@ -833,10 +865,19 @@ async fn probe_write(app: AppHandle) -> Result<Value, String> {
         return Ok(json!({ "ok": false, "stage": "page-not-ready", "page": page }));
     }
     eprintln!("[spike] write probe page ready: {}", page["title"]);
-    if std::env::var("MYLIKE_SPIKE_SKIP_UNLIKE").map(|v| v == "1").unwrap_or(false) {
-        let _ = eval_js(&window, "(() => { window.__mylikeSkipUnlike = true; return true; })()").await;
+    if std::env::var("MYLIKE_SPIKE_SKIP_UNLIKE")
+        .map(|v| v == "1")
+        .unwrap_or(false)
+    {
+        let _ = eval_js(
+            &window,
+            "(() => { window.__mylikeSkipUnlike = true; return true; })()",
+        )
+        .await;
     }
-    let started = eval_js(&window, WRITE_PROBE_SCRIPT).await.unwrap_or(Value::Null);
+    let started = eval_js(&window, WRITE_PROBE_SCRIPT)
+        .await
+        .unwrap_or(Value::Null);
     eprintln!("[spike] write probe script started: {started}");
     let mut result = Value::Null;
     let mut rust_aborts: u32 = 0;
@@ -866,7 +907,10 @@ async fn probe_write(app: AppHandle) -> Result<Value, String> {
     let finished = !result.is_null() && result["running"] == Value::Bool(false);
     let logged_in = result["loggedIn"] == Value::Bool(true);
     let steps = result["steps"].as_array().cloned().unwrap_or_default();
-    let passed = steps.iter().filter(|s| s["ok"] == Value::Bool(true)).count();
+    let passed = steps
+        .iter()
+        .filter(|s| s["ok"] == Value::Bool(true))
+        .count();
     let skipped = steps
         .iter()
         .filter(|s| s["ok"] != Value::Bool(true) && s["note"].is_string())
@@ -902,7 +946,10 @@ async fn probe_write(app: AppHandle) -> Result<Value, String> {
 fn main() {
     eprintln!("[spike] main start");
     ensure_range_probe_file();
-    eprintln!("[spike] probe file ready at {}", range_probe_file().display());
+    eprintln!(
+        "[spike] probe file ready at {}",
+        range_probe_file().display()
+    );
     tauri::Builder::default()
         .manage(ProbeState::default())
         .register_uri_scheme_protocol("mylike", |_ctx, request| {
@@ -935,10 +982,13 @@ fn main() {
             // setup 钩子里只做同步初始化，不阻塞事件循环启动。
             let handle = app.handle().clone();
             tauri::async_runtime::spawn(async move {
-                let mut builder =
-                    WebviewWindowBuilder::new(&handle, "main", WebviewUrl::App("index.html".into()))
-                        .title("MyLike · Rust/Tauri 可行性探针")
-                        .inner_size(1040.0, 780.0);
+                let mut builder = WebviewWindowBuilder::new(
+                    &handle,
+                    "main",
+                    WebviewUrl::App("index.html".into()),
+                )
+                .title("MyLike · Rust/Tauri 可行性探针")
+                .inner_size(1040.0, 780.0);
                 if let Some(args) = spike_browser_args() {
                     builder = builder.additional_browser_args(args);
                 }

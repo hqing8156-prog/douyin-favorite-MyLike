@@ -15,7 +15,7 @@ test('settles an inflight write even when optional window preferences are corrup
       env: { ...process.env, MYLIKE_HEADLESS: '1', MYLIKE_USER_DATA: profile }
     })
     const page = await app.firstWindow()
-    await expect(page.getByRole('heading', { name: '喜欢的内容', exact: true })).toBeVisible()
+    await expect(page.getByRole('heading', { name: '喜欢', exact: true })).toBeVisible()
     return page
   }
   try {

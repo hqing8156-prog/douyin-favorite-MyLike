@@ -12,7 +12,7 @@ test('zoom shortcuts step through the persisted levels', async () => {
   try {
     const page = await app.firstWindow()
     await page.waitForLoadState('domcontentloaded')
-    await expect(page.getByRole('heading', { name: '喜欢的内容' })).toBeVisible()
+    await expect(page.getByRole('heading', { name: '喜欢' })).toBeVisible()
     const factor = () =>
       app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0]!.webContents.getZoomFactor())
     const storedZoom = async () =>

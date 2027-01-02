@@ -1,0 +1,47 @@
+[package]
+name = "mylike-desktop"
+version = "2.4.0"
+edition = "2021"
+description = "MyLike desktop shell: Tauri 2 + WebView2 replacing the Electron main process"
+publish = false
+
+[[bin]]
+name = "MyLike"
+path = "src/main.rs"
+
+[features]
+# `tauri build` turns this on; it flips `tauri::is_dev()` (and therefore
+# `AppConfig.packaged`) for the packaged app.
+custom-protocol = ["tauri/custom-protocol"]
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+tauri = { version = "2", features = [] }
+mylike-core = { path = "../crates/core" }
+mylike-storage = { path = "../crates/storage" }
+mylike-douyin = { path = "../crates/douyin", features = ["webview"] }
+mylike-services = { path = "../crates/services", features = ["http"] }
+mylike-app = { path = "../crates/app", features = ["native-ocr"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = { version = "1", features = ["arbitrary_precision"] }
+tokio = { version = "1", features = ["sync", "time", "rt", "macros", "fs", "io-util", "process"] }
+url = "2"
+percent-encoding = "2"
+
+[target.'cfg(windows)'.dependencies]
+webview2-com = "0.39"
+windows-core = "0.62"
+windows = { version = "0.62", features = [
+    "Win32_Foundation",
+    "Win32_Security",
+    "Win32_System_Com",
+    "Win32_System_DataExchange",
+    "Win32_System_Memory",
+    "Win32_System_Ole",
+    "Win32_System_Threading",
+    "Win32_UI_Controls",
+    "Win32_UI_Shell",
+    "Win32_UI_WindowsAndMessaging",
+] }

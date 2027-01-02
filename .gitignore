@@ -21,6 +21,7 @@ docs/
 !/README.md
 NVIDIA Corporation/
 exports/
+.workbuddy/
 
 
 .pnpm-store/

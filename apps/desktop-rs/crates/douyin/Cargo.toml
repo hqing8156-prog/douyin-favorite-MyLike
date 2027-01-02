@@ -1,0 +1,29 @@
+[package]
+name = "mylike-douyin"
+version = "0.1.0"
+edition = "2021"
+description = "MyLike Douyin engine: page requests, parsing, response policy, authentication and recovery"
+
+[features]
+default = []
+webview = ["dep:tauri"]
+
+[dependencies]
+mylike-core = { path = "../core" }
+serde = { version = "1", features = ["derive"] }
+serde_json = { version = "1", features = ["arbitrary_precision"] }
+tokio = { version = "1", features = ["sync", "time", "rt", "macros"] }
+url = "2"
+regex = "1"
+base64 = "0.23"
+tauri = { version = "2", optional = true }
+
+[build-dependencies]
+tauri-build = { version = "2" }
+
+[dev-dependencies]
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "time", "sync", "test-util"] }
+
+[[example]]
+name = "webview_smoke"
+required-features = ["webview"]

@@ -7,3 +7,9 @@ sandbox-test/
 !README.md
 !MIGRATION.md
 
+
+/crates/douyin/gen/
+# tauri-build 生成的权限 schema（每次构建都会重写）
+/src-tauri/gen/
+# 打包用前端暂存目录（scripts/stage-frontend.mjs 生成）
+/src-tauri/dist/

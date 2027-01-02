@@ -159,6 +159,27 @@ export function stepAppZoom(current: number, direction: 'in' | 'out' | 'reset'):
   if (direction === 'in') return appZoomLevels.find((level) => level > current + epsilon) ?? 1.5
   return [...appZoomLevels].reverse().find((level) => level < current - epsilon) ?? 0.9
 }
+export const librarySortFields = ['published', 'collected', 'liked', 'digg', 'duration', 'name'] as const
+export const librarySortDirections = ['asc', 'desc'] as const
+const librarySortDirectionSchema = z.enum(librarySortDirections)
+/**
+ * Which field and direction one list (likes, favorites, a drawer…) is sorted by.
+ * Stored per shell in SQLite so every window shell shares the same preference.
+ */
+export const librarySortPreferenceSchema = z.object({
+  sort: z.enum(librarySortFields).default('published'),
+  directions: z
+    .object({
+      published: librarySortDirectionSchema.default('desc'),
+      collected: librarySortDirectionSchema.default('desc'),
+      liked: librarySortDirectionSchema.default('desc'),
+      digg: librarySortDirectionSchema.default('desc'),
+      duration: librarySortDirectionSchema.default('desc'),
+      name: librarySortDirectionSchema.default('desc')
+    })
+    .prefault({})
+})
+export type LibrarySortPreferenceValue = z.infer<typeof librarySortPreferenceSchema>
 export const appPreferencesSchema = z.object({
   startupPage: z.enum(['library', 'dashboard', 'favorites', 'tasks']).default('library'),
   zoom: z.literal(appZoomLevels).default(1),
@@ -171,6 +192,8 @@ export const appPreferencesSchema = z.object({
    * batch as the list scrolls to the bottom.
    */
   libraryMode: z.enum(['paged', 'scroll']).default('scroll'),
+  /** Sort choice remembered for each list scope (likes, favorites, drawer:<id>). */
+  librarySort: z.record(z.string().max(200), librarySortPreferenceSchema).default({}),
   /** Hide works whose detail endpoint explicitly reported them as unavailable. */
   hideUnavailableWorks: z.boolean().default(false),
   /** Whether the unavailable filter also hides works whose cover is still cached locally. */
@@ -219,6 +242,7 @@ export const appPreferencesPatchSchema = z.object({
   sidebarCollapsed: appPreferencesSchema.shape.sidebarCollapsed.removeDefault().optional(),
   motion: appPreferencesSchema.shape.motion.removeDefault().optional(),
   libraryMode: appPreferencesSchema.shape.libraryMode.removeDefault().optional(),
+  librarySort: appPreferencesSchema.shape.librarySort.removeDefault().optional(),
   hideUnavailableWorks: appPreferencesSchema.shape.hideUnavailableWorks.removeDefault().optional(),
   hideUnavailableIncludeCovers: appPreferencesSchema.shape.hideUnavailableIncludeCovers
     .removeDefault()

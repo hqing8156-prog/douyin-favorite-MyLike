@@ -1,0 +1,66 @@
+[package]
+name = "mylike-services"
+version = "0.1.0"
+edition = "2021"
+description = "MyLike business services (port of src/main/*.ts service layer)"
+
+[features]
+default = []
+# R4 spike: real WebView2 CookieManager export (needs Tauri + webview2-com).
+webview = ["dep:tauri", "dep:webview2-com", "dep:windows"]
+# R4/R6: reqwest-backed HTTP client (rustls + ring, no OpenSSL, no NASM/cmake).
+http = ["dep:reqwest", "dep:rustls"]
+# Native PP-OCRv4 via ONNX Runtime (`ort`, dynamic loading; image decode via
+# `image`). Off by default so the baseline build does not pull these crates.
+native-ocr = ["dep:ort", "dep:image"]
+
+[dependencies]
+mylike-core = { path = "../core" }
+mylike-storage = { path = "../storage" }
+mylike-douyin = { path = "../douyin" }
+serde = { version = "1", features = ["derive"] }
+serde_json = { version = "1", features = ["arbitrary_precision"] }
+tokio = { version = "1", features = ["sync", "time", "rt", "macros", "fs", "io-util", "process"] }
+sha2 = "0.10"
+base64 = "0.22"
+tempfile = "3"
+regex = "1"
+flate2 = "1"
+url = "2"
+unicode-normalization = "0.1"
+chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
+# `rustls-no-provider`: reqwest's plain `rustls` feature pulls aws-lc-sys, which
+# needs NASM (or cmake for the no-asm build) on Windows. The crypto provider is
+# installed by `ReqwestHttpClient::new` instead.
+reqwest = { version = "0.13", default-features = false, features = [
+    "rustls-no-provider",
+    "webpki-roots",
+    "stream",
+    "json",
+], optional = true }
+rustls = { version = "0.23", default-features = false, features = [
+    "ring",
+    "std",
+    "tls12",
+    "logging",
+], optional = true }
+tauri = { version = "2", optional = true }
+ort = { version = "=2.0.0-rc.15", default-features = false, features = ["std", "load-dynamic"], optional = true }
+image = { version = "0.25", default-features = false, features = ["jpeg"], optional = true }
+webview2-com = { version = "0.39", optional = true }
+windows = { version = "0.62", features = ["Win32_System_Com"], optional = true }
+
+[dev-dependencies]
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "time", "sync", "test-util"] }
+
+[[example]]
+name = "r4_http_probe"
+required-features = ["http"]
+
+[[example]]
+name = "native_ocr_smoke"
+required-features = ["native-ocr"]
+
+[[example]]
+name = "native_transcribe"
+required-features = ["native-ocr"]

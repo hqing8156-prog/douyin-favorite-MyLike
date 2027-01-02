@@ -1964,12 +1964,6 @@ export function Player({
             >
               <SkipForward size={19} />
             </button>
-            <span
-              className="player-queue-position"
-              title={queue.mode === 'shuffle' ? '洗牌播放' : queue.mode === 'reverse' ? '倒序播放' : '顺序播放'}
-            >
-              {queue.index + 1} / {queue.total}
-            </span>
             {!article && (!gallery || source) && (
               <span className="player-time">
                 {clock(videoTime)} / {clock(displayDuration)}
@@ -2115,6 +2109,12 @@ export function Player({
               </>
             )}
           </div>
+          <span
+            className="player-queue-position"
+            title={queue.mode === 'shuffle' ? '洗牌播放' : queue.mode === 'reverse' ? '倒序播放' : '顺序播放'}
+          >
+            {queue.index + 1} / {queue.total}
+          </span>
           <div className="player-tools">
             {musicWarning && (
               <span className="music-warning" role="status">
